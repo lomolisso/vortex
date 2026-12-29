@@ -45,7 +45,7 @@ it serves as the RTL oracle for cycle-parity debugging.
   wheel plus immediate/delta event queues. Each `tick()` settles delta
   events, ticks every active object in creation order, settles deltas
   again, advances the cycle, then fires wheel events for that cycle.
-  With `SIMX_MT > 1` (a build define set via `CONFIGS`) the engine
+  With `SIMX_MT > 1` (set via `CONFIGS`; default from 16 SMs on) the engine
   executes execution domains (one per socket, uncore = domain 0) on
   parallel workers in cycle lockstep, with results bit-identical to
   serial execution.

@@ -23,6 +23,11 @@ module VX_wallace_mul #(
     input wire [N-1:0]  b,
     output wire [P-1:0] p
 );
+`ifdef PLAIN_ARITH
+    `UNUSED_PARAM (CPA_KS)
+    wire [2*N-1:0] p_full = (2*N)'(a) * (2*N)'(b);
+    assign p = P'(p_full);
+`else
     wire [N-1:0][2*N-1:0] pp;    //partial products, double width (shifted)
 
     for (genvar g = 0; g < N; g++) begin: g_pp_loop
@@ -57,6 +62,7 @@ module VX_wallace_mul #(
         .sum(p),
         `UNUSED_PIN(cout)
     );
+`endif
 
 endmodule
 `TRACING_ON

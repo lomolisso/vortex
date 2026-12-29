@@ -21,16 +21,19 @@ A debug trace `run.log` is generated in the current directory during the program
 
 ### Multi-threaded SimX
 
-SimX runs its execution domains (one per socket, plus the uncore) on
-multiple host threads when the build defines `SIMX_MT` (default serial).
+SimX runs its execution domains (one per GPC in the H100 organization, one
+per socket otherwise, plus the uncore) on several host threads. The default is
+serial below 16 SMs and one thread per GPC, at most 8, from 16 SMs on;
+`SIMX_MT` in the build sets another count.
 Cycle results are bit-identical for every thread count, so multi-threading
 is safe for any correctness or performance investigation.
 
     // Run sgemm on 4 host threads (8-core config with a shared L2)
     $ CONFIGS="-DSIMX_MT=4" ./ci/blackbox.sh --driver=simx --app=sgemm --cores=8 --l2cache
 
-Debug tracing (`--debug=<level>`) requires a serial build — leave `SIMX_MT`
-unset (or 0/1) when generating traces. If a configuration contains an
+Debug tracing (`--debug=<level>`) requires a serial build: a DEBUG build is serial
+unless `SIMX_MT` says otherwise. The boundary audit (`VX_SIMX_AUDIT_BOUNDARY=1`)
+always runs serially. If a configuration contains an
 unregistered cross-domain edge, SimX prints a `SIMX-MT:` notice and falls
 back to one thread rather than risking a race.
 

@@ -129,8 +129,15 @@ tests:
   - id: hw-tcu
     via: script
     run: "make -C hw/unittest run-tcu"
-    touches: [hw/rtl/tcu, hw/unittest/tcu_fedp, sw/common/tcu_fedp_ref.h, hw/dpi/dpi_tcu.cpp,
+    touches: &tcu_touches [hw/rtl/tcu, hw/rtl/libs/VX_wallace_mul.sv, hw/rtl/libs/VX_ks_adder.sv,
+              hw/rtl/libs/VX_csa_tree.sv, hw/rtl/VX_platform.vh, hw/unittest/tcu_fedp, sw/common/tcu_fedp_ref.h, hw/dpi/dpi_tcu.cpp,
               hw/dpi/dpi_tcu.vh, hw/rtl/VX_define.vh, hw/rtl/VX_gpu_pkg.sv, VX_config.toml]
+  # The same TFR formats with the plain arithmetic of the other simulations;
+  # hw-tcu runs the structural multipliers and adders that synthesis builds.
+  - id: hw-tcu-plain
+    via: script
+    run: "make -C hw/unittest run-tcu-plain"
+    touches: *tcu_touches
   # Same native-TFR formats with the multipliers mapped onto DSP48 (USE_DSP=1) —
   # the FPGA-synthesis path, off by default in sim. Bit-identical to LUT by
   # contract, so a mismatch is a DSP-packing bug.

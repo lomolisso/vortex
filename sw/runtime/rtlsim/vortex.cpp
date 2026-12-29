@@ -79,6 +79,10 @@ public:
   }
   int cp_reg_read(uint32_t off, uint32_t* value) {
     for (int i = 0; i < 256 && cp_.busy(); ++i) cp_.tick();
+    // Still busy: the caller polls while the model runs in its own thread.
+    // Park on the run so that the poll does not burn a second core.
+    if (cp_.busy() && future_.valid())
+      future_.wait_for(std::chrono::milliseconds(1));
     *value = cp_.mmio_read(off);
     return 0;
   }

@@ -6,7 +6,7 @@ include ../common.mk
 # cross-compilers.
 HOST_ARCH ?= x86_64
 
-DESTDIR ?= $(CURDIR)/..
+DESTDIR ?= $(abspath $(CURDIR)/..)
 
 SRC_DIR := $(VORTEX_HOME)/sw/runtime/gem5
 

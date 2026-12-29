@@ -831,6 +831,13 @@ run-tcu:
 	$(call tcu_h100_suite,TFR)
 	$(call tcu_h100_suite,DPI)
 
+# The native TFR formats again with the plain arithmetic that every other
+# simulation uses in place of the bit-level multipliers and adders.
+run-tcu-plain: export ARITH := plain
+run-tcu-plain:
+	$(call tcu_tfr_suite)
+	$(call tcu_h100_suite,TFR)
+
 # Same native-TFR formats as run-tcu, but with the multipliers mapped onto DSP48
 # (USE_DSP=1). USE_DSP is bit-identical to the LUT path by contract, so the same
 # references apply — a mismatch here is a DSP-packing bug.

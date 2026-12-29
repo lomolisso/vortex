@@ -1,6 +1,6 @@
 include ../common.mk
 
-DESTDIR ?= $(CURDIR)/..
+DESTDIR ?= $(abspath $(CURDIR)/..)
 
 CONFIG_FILE := $(DESTDIR)/simx_rt_config.stamp
 SRC_DIR := $(VORTEX_HOME)/sw/runtime/simx

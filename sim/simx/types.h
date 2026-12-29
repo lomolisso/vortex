@@ -54,12 +54,6 @@
 #endif
 #include "fe_types.h"
 
-// Worker-thread count for the lockstep executor (CONFIGS="-DSIMX_MT=4"; 0 or 1
-// selects serial execution), resolved here into a typed constant handed to the
-// kernel at platform setup; the kernel headers themselves are knob-free.
-#ifndef SIMX_MT
-#define SIMX_MT 0
-#endif
 #include "constants.h"
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
 // PTX atomics beyond RISC-V A (name, MemOp value), in amo_ref op order from
@@ -93,7 +87,18 @@
 
 namespace vortex {
 
+// Worker-thread count for the lockstep executor, handed to the kernel at
+// platform setup; cycles do not depend on it. CONFIGS="-DSIMX_MT=4" sets it (0
+// or 1 is serial). By default a GPU of 16 SMs or more runs one thread per GPC,
+// at most 8; a DEBUG build stays serial, as its trace needs one writer.
+#if defined(SIMX_MT)
 constexpr uint32_t SIMX_NUM_WORKERS = (SIMX_MT > 1) ? SIMX_MT : 1;
+#elif defined(NDEBUG)
+constexpr uint32_t SIMX_NUM_WORKERS =
+  (VX_CFG_NUM_SMS < 16) ? 1 : ((VX_CFG_NUM_CLUSTERS < 8) ? VX_CFG_NUM_CLUSTERS : 8);
+#else
+constexpr uint32_t SIMX_NUM_WORKERS = 1;
+#endif
 
 // One memory block (a cache line / DRAM transfer unit). Carried by
 // MemReq/MemRsp in TLM data-path mode. Use `shared_ptr<mem_block_t>` so

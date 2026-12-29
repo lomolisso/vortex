@@ -27,7 +27,13 @@ module VX_ks_adder #(
     output wire [N-1:0] sum,
     output wire         cout
 );
-    if (BYPASS) begin : g_bypass
+`ifdef PLAIN_ARITH
+    `UNUSED_PARAM (BYPASS)
+    localparam PLAIN = 1;
+`else
+    localparam PLAIN = BYPASS;
+`endif
+    if (PLAIN) begin : g_bypass
 
         assign {cout, sum} = dataa + datab + N'(cin);
 

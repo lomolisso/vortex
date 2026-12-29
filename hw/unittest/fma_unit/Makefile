@@ -5,6 +5,9 @@ LATENCY ?= 7
 
 PROJECT := fma_unit
 
+# This bench checks the multiplier that synthesis builds (VX_platform.vh).
+VL_FLAGS += -DSTRUCTURAL_ARITH
+
 RTL_DIR := $(VORTEX_HOME)/hw/rtl
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 

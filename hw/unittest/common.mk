@@ -47,13 +47,18 @@ THREADS ?= $(shell python3 -c 'import multiprocessing as mp; print(mp.cpu_count(
 VL_FLAGS += -j $(THREADS)
 #VL_FLAGS += --threads $(THREADS)
 
+# Generated code: -O1 for the per-cycle files, -O0 for the run-once ones, which
+# are a third of the compile time. Verilator puts these before CXXFLAGS, so a
+# -O there would override both.
+VL_FLAGS += -MAKEFLAGS 'OPT_FAST=-O1 OPT_SLOW=-O0 OPT_GLOBAL=-O2'
+
 # Debugging
 ifdef DEBUG
 	VL_FLAGS += $(DBG_FLAGS)
 	CXXFLAGS += -g -O0 $(DBG_FLAGS)
 else
 	VL_FLAGS += -DNDEBUG
-	CXXFLAGS += -O2 -DNDEBUG
+	CXXFLAGS += -DNDEBUG
 endif
 
 # Enable perf counters

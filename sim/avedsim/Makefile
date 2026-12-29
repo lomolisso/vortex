@@ -183,7 +183,9 @@ ifdef DEBUG
 	CXXFLAGS += -g -O0 $(DBG_FLAGS)
 else
 	VL_FLAGS += -DNDEBUG
-	CXXFLAGS += -O2 -DNDEBUG
+	CXXFLAGS += -DNDEBUG
+	# See sim/rtlsim/Makefile.
+	VL_FLAGS += -MAKEFLAGS 'OPT_FAST=-O1 OPT_SLOW=-O0 OPT_GLOBAL=-O2'
 endif
 
 # Enable scope analyzer

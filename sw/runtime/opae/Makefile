@@ -2,7 +2,7 @@ include ../common.mk
 
 TARGET ?= opaesim
 
-DESTDIR ?= $(CURDIR)/..
+DESTDIR ?= $(abspath $(CURDIR)/..)
 
 SYN_DIR := $(HW_DIR)/syn/altera/opae
 CONFIG_FILE := $(DESTDIR)/opae_config.stamp

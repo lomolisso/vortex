@@ -2,7 +2,7 @@ include ../common.mk
 
 TARGET ?= xrtsim
 
-DESTDIR ?= $(CURDIR)/..
+DESTDIR ?= $(abspath $(CURDIR)/..)
 
 CONFIG_FILE := $(DESTDIR)/xrt_config.stamp
 SRC_DIR := $(VORTEX_HOME)/sw/runtime/xrt

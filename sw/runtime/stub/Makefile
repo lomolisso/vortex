@@ -5,7 +5,7 @@ include ../common.mk
 # native build in $(DESTDIR)/, so both share the same dlopen target name.
 HOST_ARCH ?= x86_64
 
-DESTDIR ?= $(CURDIR)/..
+DESTDIR ?= $(abspath $(CURDIR)/..)
 
 SRC_DIR := $(VORTEX_HOME)/sw/runtime/stub
 

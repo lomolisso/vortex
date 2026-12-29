@@ -6,6 +6,13 @@ NUM_REGS ?= 2
 # the native TFR datapath has this parameter; ignored for the other TCU types.
 USE_DSP  ?= 0
 
+# structural = the bit-level multipliers and adders that synthesis builds;
+# plain = the arithmetic every other simulation uses (VX_platform.vh).
+ARITH ?= structural
+ifeq ($(ARITH),structural)
+VL_FLAGS += -DSTRUCTURAL_ARITH
+endif
+
 PROJECT := tcu_fedp
 
 RTL_DIR := $(VORTEX_HOME)/hw/rtl

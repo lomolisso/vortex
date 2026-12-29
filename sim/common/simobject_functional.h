@@ -29,6 +29,7 @@
 #include <mutex>
 #include <new>
 #include <sstream>
+#include <chrono>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -554,10 +555,19 @@ private:
       on_release();
       barrier_epoch_.store(epoch + 1, std::memory_order_release);
     } else {
+      // A cycle's barrier releases within microseconds. Past that, some thread
+      // has no core (yield it ours) or the platform sits between runs (sleep).
+      uint32_t spins = 0;
       while (barrier_epoch_.load(std::memory_order_acquire) == epoch) {
-      #if defined(__x86_64__)
-        __builtin_ia32_pause();
-      #endif
+        if (++spins < 4096) {
+        #if defined(__x86_64__)
+          __builtin_ia32_pause();
+        #endif
+        } else if (spins < 32768) {
+          std::this_thread::yield();
+        } else {
+          std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
       }
     }
   }
@@ -589,10 +599,10 @@ private:
   void init_mt(uint32_t num_workers) {
     mt_init_done_ = true;
     uint32_t count = std::min({std::max(1u, num_workers), num_domains_, mt_max_threads_});
-    if (count < 2) {
+    count = std::min(count, std::max(1u, std::thread::hardware_concurrency()));
+    if (count < 2 || audit_requested_) { // the audit histogram is not thread-safe
       return;
     }
-    audit_enabled_ = false;   // the audit histogram is not thread-safe
     mt_threads_ = count;
     // Materialize every domain and inbox up front: workers must never resize
     // these containers or construct a slot concurrently.

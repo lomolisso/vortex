@@ -43,8 +43,8 @@
    Useful configure options: `--xlen={32,64}` selects the ISA width and
    `--prefix=<path>` the install location. Two SimX build knobs are plain
    config defines, passed like any `VX_CFG_*` option through `CONFIGS`:
-   `-DSIMX_MT=<T>` runs the simulator on `T` host threads (default serial;
-   cycle results are bit-identical for every thread count), and
+   `-DSIMX_MT=<T>` runs the simulator on `T` host threads (default: serial
+   below 16 SMs, else one thread per GPC, at most 8; cycle results are bit-identical for every thread count), and
    `-DSIMX_FUNCTIONAL` builds the **functional** simulation kernel (timing
    disabled, for full-speed architectural runs such as conformance suites —
    functional cycle counts are non-physical and must never be used for

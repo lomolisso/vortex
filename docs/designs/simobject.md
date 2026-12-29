@@ -460,7 +460,8 @@ uncore/default domain (memory system, KMU, host-facing blocks); each socket
 gets its own domain. Leaf modules never manage domains themselves.
 
 Defining `SIMX_MT=<T>` in the build's `CONFIGS` runs the domains on `T`
-lockstep worker threads (default serial). The kernel headers carry no build
+lockstep worker threads (default: serial below 16 SMs, else one per GPC, at
+most 8). The kernel headers carry no build
 knobs: `sim/simx/types.h` resolves the macro once into the
 `SIMX_NUM_WORKERS` constant, and the application hands it to
 `SimPlatform::set_num_workers()` before the first tick.

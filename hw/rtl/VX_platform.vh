@@ -20,6 +20,14 @@
 
 `ifdef SIMULATION
 
+// The bit-level multipliers and adders (VX_wallace_mul, VX_ks_adder,
+// VX_csa_tree) simulate as plain arithmetic: written out per bit they are most
+// of a tensor model's code and run time. Synthesis always builds the
+// structural form; a bench that must exercise it defines STRUCTURAL_ARITH.
+`ifndef STRUCTURAL_ARITH
+`define PLAIN_ARITH
+`endif
+
 `define STATIC_ASSERT(cond, msg) \
     /* verilator lint_off GENUNNAMED */ \
     initial if (!(cond)) begin \

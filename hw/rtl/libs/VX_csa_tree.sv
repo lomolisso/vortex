@@ -115,6 +115,20 @@ module VX_csa_tree #(
     output wire [S-1:0]        carry
 );
 
+`ifdef PLAIN_ARITH
+    `UNUSED_PARAM (K)
+    `UNUSED_PARAM (BAL)
+    logic [S-1:0] acc;
+    always @(*) begin
+        acc = '0;
+        for (integer i = 0; i < N; ++i) begin
+            acc = acc + S'(operands[i]);
+        end
+    end
+    assign sum   = acc;
+    assign carry = '0;
+`else
+
     localparam CLUSTER_W    = (K == 1) ? W : (W + K + 2);
     localparam NUM_CLUSTERS = (K == 1) ? N : ((N + K - 1) / K);
     localparam TOP_N        = (K == 1) ? N : (NUM_CLUSTERS * 2);
@@ -336,5 +350,6 @@ module VX_csa_tree #(
     assign sum   = S'(tree_sig[DEPTH][0]);
     assign carry = (get_cnt_at_lev(DEPTH, TOP_N) > 1) ? S'(tree_sig[DEPTH][1]) : '0;
 
+`endif
 endmodule
 `TRACING_ON

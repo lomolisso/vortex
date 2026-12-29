@@ -4,7 +4,7 @@ include ../common.mk
 # avedsim links the in-process model instead.
 TARGET ?= avedsim
 
-DESTDIR ?= $(CURDIR)/..
+DESTDIR ?= $(abspath $(CURDIR)/..)
 
 CONFIG_FILE := $(DESTDIR)/aved_config.stamp
 SRC_DIR := $(VORTEX_HOME)/sw/runtime/aved
