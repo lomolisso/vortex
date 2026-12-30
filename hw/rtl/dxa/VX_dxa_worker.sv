@@ -310,7 +310,9 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     assign gmem_bus_if.req_valid = gr_bus_if.req_valid || st_bus_if.req_valid;
     assign gmem_bus_if.req_data  = st_bus_if.req_valid ? st_bus_if.req_data : gr_bus_if.req_data;
-    assign gr_bus_if.req_ready   = gmem_bus_if.req_ready;
+    // A store ends once its last request is in its output buffer, so the next
+    // load's reads can meet that request here: the older one leaves first.
+    assign gr_bus_if.req_ready   = gmem_bus_if.req_ready && ~st_bus_if.req_valid;
     assign st_bus_if.req_ready   = gmem_bus_if.req_ready;
     // A store fence's tag sets the tensor-map fetch's bit, which no line slot
     // reaches: its answer goes to the fence table whatever the worker runs now.

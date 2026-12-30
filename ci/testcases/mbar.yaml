@@ -1380,6 +1380,24 @@ tests:
               sim/simx/decode.cpp, hw/rtl/cache/VX_cache_amo.sv, hw/rtl/core/VX_bg_unit.sv,
               hw/rtl/core/VX_lsu_slice.sv, sim/simx/bg_unit, sim/simx/lsu_unit, sim/simx/mem/cache.cpp]
     args: "-m edge"
+  # Bulk loads and bulk stores of one core at the same time (dxa_bulk_mix): some warps
+  # load blocks and wait on their mbarrier, others store blocks and wait for their bulk
+  # groups. A line request lost where the engine changes from a store to a load leaves
+  # a warp waiting for good. Every loaded and every stored word is checked.
+  - id: dxa_bulk_mix
+    app: dxa_bulk_mix
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
+    touches: &dxa_bulk_mix_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/mem, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/core/VX_bg_unit.sv, sim/simx/bg_unit, sim/simx/socket, sim/simx/mem/sm_sram,
+              sw/kernel/include/vx_dxa.h, sw/kernel/include/vx_mbar.h, tests/regression/dxa_bulk_mix]
+  - id: dxa_bulk_mix-org
+    app: dxa_bulk_mix
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+    touches: *dxa_bulk_mix_touches
+    args: "-l 4 -s 4 -r 8 -c 4 -b 2048"
   # Signed coordinates, boxes starting at -1 (and further) in dims 0 and 1.
   - id: dxa_load-halo
     app: dxa_load

@@ -1911,6 +1911,208 @@ static bool run_store_all() {
     return ok;
 }
 
+// Bulk loads and bulk stores in turn, back to back: each kind starts while the
+// port still holds the requests of the one before. A step is a load if x.bload.
+// Every line a load asks for must reach the port once and its bytes the local memory,
+// every line of a store the global memory, and every copy reports its end.
+static bool run_mix(const char* name, const std::vector<St>& steps, int ready_pct, int max_lat) {
+    if (const char* only = std::getenv("DXA_ONLY")) {
+        if (!strstr(name, only))
+            return true;
+    }
+    rng_state = 1;
+    for (const char* c = name; *c; ++c)
+        rng_state = rng_state * 131 + uint8_t(*c);
+    std::vector<uint8_t> mem(LMEM_BYTES), exp(LMEM_BYTES);
+    for (int i = 0; i < LMEM_BYTES; ++i)
+        mem[i] = exp[i] = pattern(i);
+    std::map<uint64_t, uint8_t> gmem, gexp;
+    std::multiset<uint64_t> want_rd;      // the lines the loads must ask for
+    uint64_t exp_wr = 0, stores = 0, loads = 0;
+    for (auto& s : steps) {
+        const Xfer& x = s.x;
+        const uint64_t l0 = x.base / CL, l1 = (x.base + x.bytes - 1) / CL;
+        for (uint32_t i = 0; i < x.bytes; ++i) {
+            if (x.bload) exp[x.smem + i] = gmem_byte(x.base + i);
+            else         gexp[x.base + i] = mem[x.smem + i];
+        }
+        if (x.bload) {
+            ++loads;
+            for (uint64_t l = l0; l <= l1; ++l) want_rd.insert(l);
+        } else {
+            ++stores;
+            exp_wr += l1 - l0 + 1;
+        }
+    }
+
+    struct Rsp { uint64_t line, tag, due; bool fence; };
+    std::vector<Rsp> grsps;
+    std::deque<RdRsp> lrsps;
+    size_t next = 0;
+    uint64_t cyc = 0, idle = 0, reads = 0, gwrites = 0, fences = 0, lasts = 0, rd_done = 0, wr_done = 0;
+    bool ok = true;
+    auto issue_next = [&]() {
+        if (next >= steps.size())      dut->dxa_req_valid = 0;
+        else if (steps[next].x.bload)  load_xfer(uint32_t(next % 16), steps[next].x);
+        else                           load_st(uint32_t(next % 16), steps[next]);
+    };
+    dut->row_out_ready = 1;
+    issue_next();
+    while (cyc < 400000) {
+        std::vector<int> ready;
+        for (size_t i = 0; i < grsps.size(); ++i)
+            if (grsps[i].due <= cyc) ready.push_back(int(i));
+        int pick = (!ready.empty() && (rnd() % 100) < 80) ? ready[rnd() % ready.size()] : -1;
+        dut->gmem_rsp_valid = (pick >= 0);
+        if (pick >= 0) {
+            for (int w = 0; w < GLINE / 4; ++w)
+                dut->gmem_rsp_data[w] = 0xdeadbeef;   // the line's other blocks
+            for (int w = 0; w < CL / 4 && !grsps[pick].fence; ++w) {
+                uint32_t v = 0;
+                for (int b = 0; b < 4; ++b)
+                    v |= uint32_t(gmem_byte(grsps[pick].line * CL + w * 4 + b)) << (8 * b);
+                dut->gmem_rsp_data[int(grsps[pick].line % GPARTS) * (CL / 4) + w] = v;
+            }
+            port_set(dut->gmem_rsp_tag, 0, 64, grsps[pick].tag);
+        }
+        const bool lrsp = !lrsps.empty() && lrsps.front().due <= cyc;
+        dut->lmem_rsp_valid = lrsp;
+        if (lrsp) {
+            for (int w = 0; w < WORD_BYTES / 4; ++w) {
+                uint32_t v = 0;
+                for (int b = 0; b < 4; ++b)
+                    v |= uint32_t(mem[lrsps.front().addr * WORD_BYTES + w * 4 + b]) << (8 * b);
+                dut->lmem_rsp_data[w] = v;
+            }
+            dut->lmem_rsp_tag = lrsps.front().tag;
+        }
+        dut->gmem_req_ready = (int(rnd() % 100) < ready_pct) ? 1 : 0;
+        dut->lmem_req_ready = (int(rnd() % 100) < ready_pct) ? 1 : 0;
+        dut->eval();
+        const bool req_taken = dut->dxa_req_valid && dut->dxa_req_ready;
+        if (lrsp) {
+            if (!(dut->lmem_rsp_ready & 1)) { printf("%s: read response refused\n", name); ok = false; }
+            lrsps.pop_front();
+        }
+        if ((dut->lmem_req_valid & 1) && (dut->lmem_req_ready & 1)) {
+            const uint32_t addr = uint32_t(dut->lmem_req_addr);
+            if (dut->lmem_req_rw & 1) {
+                for (int b = 0; b < WORD_BYTES; ++b)
+                    if (port_bit(dut->lmem_req_byteen, b))
+                        mem[addr * WORD_BYTES + b] = uint8_t(dut->lmem_req_data[b / 4] >> (8 * (b % 4)));
+                lasts += field(dut->lmem_req_attr, A_LAST, 1);
+            } else {
+                const uint64_t prev = lrsps.empty() ? cyc : lrsps.back().due, due = cyc + 1 + rnd() % 4;
+                lrsps.push_back({addr, (uint64_t)dut->lmem_req_tag, due > prev ? due : prev});
+            }
+        }
+        if ((dut->gmem_req_valid & 1) && (dut->gmem_req_ready & 1)) {
+            const uint64_t line = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(GLINE));
+            const uint64_t tag  = port_bits(dut->gmem_req_tag, 0, 64);
+            if (dut->gmem_req_rw & 1) {
+                ++gwrites;
+                for (int b = 0; b < GLINE; ++b)
+                    if (port_bit(dut->gmem_req_byteen, b))
+                        gmem[line * GLINE + b] = uint8_t(dut->gmem_req_data[b / 4] >> (8 * (b % 4)));
+            } else if (port_bits(dut->gmem_req_attr, ATTR_FENCE, 1)) {
+                ++fences;
+                grsps.push_back({0, tag, cyc + 2 + rnd() % (max_lat - 1), true});
+            } else {
+                uint64_t blk = 0;
+                ++reads;
+                auto it = req_block(blk) ? want_rd.find(blk) : want_rd.end();
+                if (it == want_rd.end()) {
+                    printf("%s: a read of block 0x%lx that no load asks for, or asked for already\n", name, (unsigned long)blk);
+                    ok = false;
+                } else {
+                    want_rd.erase(it);
+                }
+                grsps.push_back({blk, tag, cyc + 2 + rnd() % (max_lat - 1), false});
+            }
+        }
+        if (pick >= 0 && (dut->gmem_rsp_ready & 1))
+            grsps.erase(grsps.begin() + pick);
+        if (dut->bg_compl_valid & 1) {
+            rd_done += (dut->bg_compl >> 1) & 1;
+            wr_done += dut->bg_compl & 1;
+        }
+        clock_cycle();
+        ++cyc;
+        if (req_taken) { ++next; issue_next(); }
+        const bool quiet = next >= steps.size() && grsps.empty() && lrsps.empty() && !dut->busy
+                        && lasts >= loads && rd_done >= stores && wr_done >= stores;
+        idle = quiet ? idle + 1 : 0;
+        if (idle > 64) break;
+    }
+    dut->dxa_req_valid = 0; dut->gmem_rsp_valid = 0; dut->lmem_rsp_valid = 0;
+    dut->lmem_req_ready = 1; dut->gmem_req_ready = 1;
+
+    if (next != steps.size() || lasts != loads || rd_done != stores || wr_done != stores) {
+        printf("%s: %zu of %zu copies taken, %lu of %lu loads and %lu/%lu of %lu stores done after %lu cycles\n", name, next,
+               steps.size(), (unsigned long)lasts, (unsigned long)loads, (unsigned long)rd_done, (unsigned long)wr_done,
+               (unsigned long)stores, (unsigned long)cyc);
+        ok = false;
+    }
+    // Of a stopped stream only what the loads taken had to ask for is missing.
+    uint64_t missing = 0;
+    for (size_t i = 0; i < next; ++i)
+        for (uint64_t l = steps[i].x.base / CL; steps[i].x.bload && l <= (steps[i].x.base + steps[i].x.bytes - 1) / CL; ++l)
+            if (want_rd.count(l)) {
+                if (missing++ < 4) printf("%s: copy %zu never asked for block 0x%lx\n", name, i, (unsigned long)l);
+            }
+    if (missing) ok = false;
+    if (gwrites != exp_wr || fences != stores) {
+        printf("%s: %lu line writes and %lu fences, expected %lu and %lu\n", name, (unsigned long)gwrites,
+               (unsigned long)fences, (unsigned long)exp_wr, (unsigned long)stores);
+        ok = false;
+    }
+    int bad = 0;
+    for (int i = 0; i < LMEM_BYTES; ++i) bad += mem[i] != exp[i];
+    if (bad) { printf("%s: %d local-memory bytes differ\n", name, bad); ok = false; }
+    if (gmem != gexp) { printf("%s: the stored bytes differ\n", name); ok = false; }
+    if (ok)
+        printf("%s: %lu loads and %lu stores, %lu reads, %lu writes in %lu cycles OK\n", name, (unsigned long)loads,
+               (unsigned long)stores, (unsigned long)reads, (unsigned long)gwrites, (unsigned long)cyc);
+    else
+        reset_dut();   // a copy that never ends must not reach the next stream
+    return ok;
+}
+
+static bool run_mix_all() {
+    const uint32_t half = LMEM_BYTES / 2;
+    bool ok = true;
+    // The order of the two kinds: strictly in turn, pairs, and at random; at a port
+    // that is always free, half busy and mostly busy.
+    for (int pct : {100, 50, 15}) {
+        for (int order = 0; order < 3; ++order) {
+            std::vector<St> v;
+            rng_state = uint64_t(pct * 4 + order);
+            uint32_t src = half, dst = 0;
+            uint64_t from = 0x600000, to = 0x800000;
+            for (int i = 0; i < 48; ++i) {
+                const bool load = order == 0 ? (i & 1) : order == 1 ? ((i >> 1) & 1) : (rnd() & 1);
+                const uint32_t bytes = 16 * (1 + rnd() % (half / 48 / 16));
+                St s;
+                if (load) {
+                    s.x.bload = true; s.x.esz = 3; s.x.bytes = bytes; s.x.base = from; s.x.smem = dst; s.x.mbar = uint32_t(i);
+                    from += 0x1000 + 16 * (rnd() % 8);
+                    dst += bytes;
+                } else {
+                    s = st_bulk(dxa_ref::ST_BULK, src, to, bytes);
+                    s.seq = uint32_t(i) & 7;
+                    to += 0x1000 + 16 * (rnd() % 8);
+                    src += bytes;
+                }
+                v.push_back(s);
+            }
+            char nm[32];
+            snprintf(nm, sizeof(nm), "mix%d-%d", order, pct);
+            ok = run_mix(nm, v, pct, 16) && ok;
+        }
+    }
+    return ok;
+}
+
 // ---- Tensor maps in global memory ----------------------------------------
 
 // dxa_tm_req_t, above the store fields: rop, rt, addr, op, en.
@@ -2386,6 +2588,7 @@ int main(int argc, char** argv) {
         ok = run_tensor_all() && ok;
         ok = run_ctx_stress() && ok;
         ok = run_store_all() && ok;
+        ok = run_mix_all() && ok;
         ok = run_tmap_all() && ok;
     }
 
