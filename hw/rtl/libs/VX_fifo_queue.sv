@@ -21,6 +21,8 @@ module VX_fifo_queue #(
     parameter ALM_EMPTY = 1,
     parameter OUT_REG   = 0,
     parameter LUTRAM    = 0,
+    parameter RAM_LATENCY  = 1, // of the memory of a deep queue; the queue's timing does not change
+    parameter RAM_INTERVAL = 1,
     parameter SIZEW     = `CLOG2(DEPTH+1)
 ) (
     input  wire             clk,
@@ -41,6 +43,15 @@ module VX_fifo_queue #(
     `STATIC_ASSERT(ALM_EMPTY > 0, ("alm_empty must be greater than 0!"))
     `STATIC_ASSERT(ALM_EMPTY < DEPTH, ("alm_empty must be smaller than size!"))
     `STATIC_ASSERT(`IS_POW2(DEPTH), ("depth must be a power of 2!"))
+
+    // Deep queues live in SRAM. An FPGA's block RAM has two ports and needs no wide rows.
+`ifdef QUARTUS
+    localparam IN_SRAM = 0;
+`elsif VIVADO
+    localparam IN_SRAM = 0;
+`else
+    localparam IN_SRAM = `RAM_IS_LARGE(DEPTH, DATAW);
+`endif
 
     VX_pending_size #(
         .SIZE      (DEPTH),
@@ -72,7 +83,27 @@ module VX_fifo_queue #(
 
         assign data_out = head_r;
 
+    end else if (IN_SRAM) begin : g_sram
+        `UNUSED_PARAM (OUT_REG)
+        `UNUSED_PARAM (LUTRAM)
+
+        VX_fifo_ram #(
+            .DATAW    (DATAW),
+            .DEPTH    (DEPTH),
+            .LATENCY  (RAM_LATENCY),
+            .INTERVAL (RAM_INTERVAL)
+        ) fifo_ram (
+            .clk      (clk),
+            .reset    (reset),
+            .push     (push),
+            .pop      (pop),
+            .data_in  (data_in),
+            .data_out (data_out)
+        );
+
     end else begin : g_depth_n
+        `UNUSED_PARAM (RAM_LATENCY)
+        `UNUSED_PARAM (RAM_INTERVAL)
 
         localparam ADDRW = `CLOG2(DEPTH);
 

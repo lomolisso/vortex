@@ -10,6 +10,7 @@ H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
 
 all:
+	$(MAKE) -C ram
 	$(MAKE) -C generic_queue
 	$(MAKE) -C mem_scheduler
 	$(MAKE) -C cache
@@ -43,6 +44,7 @@ all:
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
 
 run:
+	$(MAKE) -C ram run
 	$(MAKE) -C generic_queue run
 	$(MAKE) -C mem_scheduler run
 	$(MAKE) -C cache run

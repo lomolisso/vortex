@@ -37,6 +37,14 @@ tests:
   - id: hw
     via: script
     run: "make -C hw/unittest"
+  # The memory wrapper and the SRAM queue on every backend (simulation, provisional
+  # and ASAP7 macros): data, latency and rate at latency 1-3 and interval 1-2,
+  # undefined collision data, and the shapes and options that must stop a build.
+  - id: hw-ram
+    via: script
+    run: "make -C hw/unittest/ram run"
+    touches: [hw/rtl/libs/VX_ram.sv, hw/rtl/libs/VX_ram_model.sv, hw/rtl/libs/VX_ram_flops.sv,
+              hw/rtl/libs/VX_fifo_ram.sv, hw/rtl/VX_platform.vh, hw/syn/sram, hw/unittest/ram]
   # FPU arithmetic units (VX_fma/fdiv/fsqrt/fcvt/fdivsqrt): the `hw` lane above only
   # builds the unit tests; this lane executes them so a softfloat-divergent
   # regression actually fails CI (each driver checks bit-exact result+fflags over

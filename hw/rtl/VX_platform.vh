@@ -213,7 +213,11 @@
 `define DISABLE_BRAM
 `define PRESERVE_NET    (* syn_keep = "true" *)
 `define BLACKBOX_CELL   (* syn_black_box *)
+`ifdef SIMULATION // the ASIC's macros in a simulator
+`define STRING          string
+`else
 `define STRING
+`endif
 `else
 `define MAX_FANOUT      8
 `define LATENCY_IMUL    3
@@ -259,6 +263,10 @@
 `define UP(x)       (((x) > 0) ? (x) : 1)
 
 `define CDIV(n,d)   ((n + d - 1) / (d))
+
+// A memory of this size or more goes to SRAM macros on an ASIC, a smaller one to
+// flip-flops. Same limit as FORCE_BRAM of every target.
+`define RAM_IS_LARGE(words, bits) (((words) >= 64) && (((words) * (bits)) >= 2048))
 
 
 `define RTRIM(x, s) x[$bits(x)-1:($bits(x)-s)]

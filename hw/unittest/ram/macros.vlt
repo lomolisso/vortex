@@ -1,0 +1,3 @@
+`verilator_config
+lint_off -file "*/macros/*"
+lint_off -rule SPECIFYIGN -file "*/macros/*"

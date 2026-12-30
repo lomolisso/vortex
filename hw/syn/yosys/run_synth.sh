@@ -99,6 +99,8 @@ YLOG="$RPT_DIR/yosys.log"
 NET_PRE="$OUT_DIR/${TOP}_syn.v"
 NET_POST="$OUT_DIR/${TOP}_mapped.v"
 JOUT="$OUT_DIR/${TOP}.json"
+JREG="$OUT_DIR/${TOP}.registers.json"
+RAM_FLOPS="$RPT_DIR/ram_flops.txt"
 
 START_MS=$(now_ms); LAP_START=$START_MS
 
@@ -242,6 +244,7 @@ log "Writing $YS"
   if [[ "$RUN_SYNTH" == "1" ]]; then
     echo "proc; opt"
     echo "fsm; opt"
+    printf "write_json %q\n" "$JREG"  # for reg_arrays.py: the last place where memories and registers have their names
     echo "memory; opt"
     echo "memory_map; opt"
     echo "alumacc; wreduce; opt"
@@ -315,9 +318,21 @@ log "Writing $YS"
 stamp "gen-ys"
 
 # -------- run yosys --------
+rm -f "$NET_PRE" "$NET_POST" "$JOUT" "$JREG" "$RAM_FLOPS"  # what an earlier run left must not pass for this one's
 log "$YOSYS -q -s $YS -l $YLOG"
 "$YOSYS" -q -s "$YS" -l "$YLOG"
+[[ -s "$NET_PRE" && -s "$JOUT" ]] || die "yosys wrote no $NET_PRE or $JOUT"
+[[ "$RUN_MAP" != "1" || -s "$NET_POST" ]] || die "yosys wrote no $NET_POST"
 stamp "yosys"
+
+# -------- memory arrays in flip-flops --------
+if [[ "$RUN_SYNTH" == "1" ]]; then
+  python3 "$SCRIPT_DIR/../sram/reg_arrays.py" json "$JREG" --top "$TOP" > "$RAM_FLOPS"
+  rm -f "$JREG"
+else
+  echo "arrays in flip-flops not counted: RUN_SYNTH=$RUN_SYNTH" > "$RAM_FLOPS"
+fi
+stamp "reg-arrays"
 
 # -------- strip net signedness for OpenSTA --------
 # OpenSTA's Verilog grammar has no `signed` keyword, so ONE signed net
@@ -380,11 +395,13 @@ if [[ "$RUN_STA" == "1" ]]; then
   # dynamic-loader error above all, which prints nothing on the terminal and
   # only sets exit 127 -- would leave the build with no diagnosis at all.
   sta_rc=0
-  TOP=$TOP NETLIST="$NETLIST" LIB_TGT="$LIB_TGT" LIB_ROOT="$LIB_ROOT" SDC_FILE="$STA_SDC" RPT_DIR="$RPT_DIR" SAIF_FILE="$SAIF_FILE" SAIF_INST="$SAIF_INST" "$STA" "$STA_SCRIPT" > "$RPT_DIR/sta.log" 2>&1 || sta_rc=$?
+  TOP=$TOP NETLIST="$NETLIST" LIB_TGT="$LIB_TGT" LIB_ROOT="$LIB_ROOT" SDC_FILE="$STA_SDC" RPT_DIR="$RPT_DIR" SAIF_FILE="$SAIF_FILE" SAIF_INST="$SAIF_INST" "$STA" "$STA_SCRIPT" > "$RPT_DIR/sta.log" 2>&1 < /dev/null || sta_rc=$?
   cat "$RPT_DIR/sta.log"
   if [[ $sta_rc -ne 0 ]]; then
     die "OpenSTA ('$STA') exited $sta_rc; see $RPT_DIR/sta.log"
   fi
+  # An error in the script leaves OpenSTA at its prompt, where the end of the input exits with 0.
+  grep -q '^STA done\.' "$RPT_DIR/sta.log" || die "OpenSTA stopped in the script; see $RPT_DIR/sta.log"
   if [[ -n "$SAIF_FILE" ]]; then
     [[ -s "$RPT_DIR/saif_annotated.rpt" ]] || die "SAIF annotation report was not produced"
     grep -Eq '^saif[[:space:]]+[1-9][0-9]*$' "$RPT_DIR/saif_annotated.rpt" \
@@ -397,3 +414,4 @@ echo
 echo "DONE. Top: $TOP  |  RUN_SYNTH=$RUN_SYNTH  RUN_MAP=$RUN_MAP  RUN_STA=$RUN_STA"
 TOTAL=$(( $(now_ms) - START_MS ))
 echo "TOTAL ELAPSED: $(hhmmss $TOTAL)"
+cat "$RAM_FLOPS"

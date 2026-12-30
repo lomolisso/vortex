@@ -110,7 +110,8 @@ module VX_dp_ram #(
     // adds a read/write collision bypass that is larger than plain distributed RAM.
     localparam FORCE_BRAM_ASYNC = FORCE_BRAM && (OUT_REG == 0) && (RDW_MODE == "R");
 `ifdef ASIC
-    if (FORCE_BRAM && (OUT_REG != 0 || RADDR_REG != 0)) begin : g_asic
+    // The macro's read is clocked: with OUT_REG=0 its data would come a cycle late.
+    if (FORCE_BRAM && (OUT_REG != 0)) begin : g_asic
         VX_dp_ram_asic #(
             .DATAW (DATAW),
             .SIZE  (SIZE),

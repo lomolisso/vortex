@@ -87,7 +87,7 @@ GATE_SAIF ?= $(abspath $(BUILD_DIR)/gate.saif)
 ifneq ($(strip $(DUT_FILELIST)),)
 BB_MODULES ?=
 else
-BB_MODULES ?= VX_dp_ram_asic,VX_sp_ram_asic
+BB_MODULES ?= VX_dp_ram_asic,VX_sp_ram_asic,VX_ram_array
 endif
 
 SCRIPT_DIR := $(VORTEX_HOME)/hw/scripts
@@ -188,6 +188,7 @@ CFLAGS += $(RTL_INCLUDE)
 # Build targets
 all: timing
 
+.DELETE_ON_ERROR:
 .PHONY: all synthesis techmap timing gate-sim gate-saif normalize-saif asap7 asap7-models clean
 
 asap7:
@@ -201,7 +202,9 @@ $(BUILD_DIR):
 	mkdir -p $@
 
 $(BUILD_DIR)/src: | $(BUILD_DIR)
-	$(SCRIPT_DIR)/gen_sources.sh -P $(GEN_FLAGS) $(CFLAGS) -C$(BUILD_DIR)/src
+	$(RMDIR) $@.new
+	$(SCRIPT_DIR)/gen_sources.sh -P $(GEN_FLAGS) $(CFLAGS) -C$@.new
+	mv $@.new $@
 
 sv2v: $(BUILD_DIR)/project.v
 $(BUILD_DIR)/project.v: $(BUILD_DIR)/src
@@ -276,6 +279,7 @@ timing: $(SYN_SRC_DEPS) $(SYN_LIB_DEPS) | $(BUILD_DIR)
 	$(SRC_DIR)/run_synth.sh
 	@$(SRC_DIR)/synth_summary.py --reports $(BUILD_DIR)/reports \
 	  --top $(TOP_LEVEL_ENTITY) --clock-mhz $(CLOCK_FREQ)
+	@tail -1 $(BUILD_DIR)/reports/ram_flops.txt
 
 gate-sim: techmap asap7-models
 	@if [ "$(PDK)" != "asap7" ]; then echo "ERROR: gate-sim requires PDK=asap7 functional models" >&2; exit 1; fi

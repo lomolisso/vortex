@@ -120,6 +120,20 @@ endif
 
 RTL_INCLUDE += -I$(LIB_DIR)/no_mem
 
+# What the memories become; there is no default.
+#   provisional, asap7   macros of the table, SRAM_DB = their .db files; a shape without a macro stops the build
+#   flops                flip-flops (`synthesis-nosram`)
+#   estimate             black boxes with an estimated area (`synthesis-estsram`)
+# Arrays outside VX_ram can become flip-flops with every backend; the closing lines name and count them.
+RAM_BACKEND ?=
+RAM_BACKENDS := provisional asap7 flops estimate
+RAM_TABLES  ?= $(VORTEX_HOME)/hw/syn/sram/macros.tsv
+RAM_TABLE_PY := $(VORTEX_HOME)/hw/syn/sram/ram_table.py
+RAM_TABLE   := python3 $(RAM_TABLE_PY)
+REG_ARRAYS  := python3 $(VORTEX_HOME)/hw/syn/sram/reg_arrays.py
+
+comma := ,
+
 # Per-extension RTL sources (TCU/DXA/V/RTU/TEX/RASTER/OM) —
 # single source of truth, appended based on the resolved XCONFIGS.
 include $(VORTEX_HOME)/hw/syn/extensions.mk
@@ -148,23 +162,52 @@ CFLAGS += -DVX_CFG_XLEN=$(XLEN) -DVX_CFG_XLEN_$(XLEN)
 CFLAGS += $(CONFIGS) $(filter -DVX_CFG_TCU_TYPE_% -DVX_CFG_FPU_TYPE_%,$(XCONFIGS))
 CFLAGS += $(RTL_INCLUDE)
 
-.PHONY: clean gen-sources synthesis-nosram synthesis-estsram synthesis images power-grid gds-render
+.PHONY: clean gen-sources check-macros synthesis-nosram synthesis-estsram synthesis images power-grid gds-render
 
 all: synthesis
 
+.PHONY: all gen-sources check-macros synthesis synthesis-nosram synthesis-estsram FORCE
+.DELETE_ON_ERROR:
+
+NETLIST := $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY).mapped.v
+REGISTERS := $(BUILD_DIR)/reports/registers.txt
+RAM_FLOPS := $(BUILD_DIR)/reports/ram_flops.txt
+
+# The backend and the contents of everything the memories are made from; its time changes only with them.
+RAM_STAMP := $(BUILD_DIR)/ram_backend.txt
+$(RAM_STAMP): FORCE
+	$(if $(filter $(RAM_BACKENDS),$(RAM_BACKEND)),,$(error RAM_BACKEND="$(RAM_BACKEND)": say what the memories become, one of: $(RAM_BACKENDS)))
+	@mkdir -p $(@D)
+	@{ echo $(RAM_BACKEND); cat $(RAM_TABLES) $(RAM_TABLE_PY) $(LIB_DIR)/no_mem/*.v; } > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
 gen-sources: $(BUILD_DIR)/sources.txt
-$(BUILD_DIR)/sources.txt:
-	$(SCRIPT_DIR)/gen_sources.sh -P -K $(CFLAGS) -C$(BUILD_DIR)/src -O$(BUILD_DIR)/sources.txt
+$(BUILD_DIR)/sources.txt: $(RAM_STAMP)
+	$(RMDIR) $@ $(BUILD_DIR)/src $(BUILD_DIR)/WORK
+	$(SCRIPT_DIR)/gen_sources.sh -P -K $(CFLAGS) -C$(BUILD_DIR)/src -O$@.new
+	$(RAM_TABLE) gen --backend $(RAM_BACKEND) --out $(BUILD_DIR)/src $(RAM_TABLES)
+	mv $@.new $@
 
+# Compares the mapped netlist's macros with the table.
+# RAM_HAVE: how often the design holds each memory, e.g. "sm_array=1 l2_data=1".
+CHECK_MACROS = $(RAM_TABLE) check --backend $(RAM_BACKEND) --netlist $(NETLIST) --top $(TOP_LEVEL_ENTITY) --flops $(RAM_FLOPS) $(addprefix --have ,$(RAM_HAVE)) $(RAM_TABLES)
+check-macros:
+	$(CHECK_MACROS)
+
+# A script that DC stops (sh_continue_on_error, set_message_info -stop_on) leaves DC at its prompt, where the end of the
+# input would exit with 0. The prompt reads "exit 1" instead; a script that gets to its end has left DC before.
 synthesis: $(BUILD_DIR)/sources.txt
-	cd $(BUILD_DIR); \
+	rm -f $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY).mapped.* $(REGISTERS) $(RAM_FLOPS)
+	cd $(BUILD_DIR) && echo "exit 1" | \
 	TOP=$(TOP_LEVEL_ENTITY) \
 	CLOCK_FREQ=$(CLOCK_FREQ) \
 	DELAY_UNC=$(DELAY_UNC) \
 	DELAY_IO=$(DELAY_IO) \
 	SRC_FILE=sources.txt \
 	SDC_FILE=$(SRC_DIR)/project.sdc \
-	MEM_LIBS="$(SRAM_DB)" \
+	RAM_BACKEND=$(RAM_BACKEND) \
+	MEM_LIBS="$(if $(filter provisional asap7,$(RAM_BACKEND)),$(SRAM_DB))" \
+	BB_MODULES="$(if $(filter estimate,$(RAM_BACKEND)),VX_dp_ram_asic$(comma)VX_sp_ram_asic$(comma)VX_ram_array)" \
 	SAIF_FILE="$(SAIF_FILE)" \
 	SAIF_INST="$(SAIF_INST)" \
 	OPT_LEVEL=$(OPT_LEVEL) \
@@ -172,39 +215,16 @@ synthesis: $(BUILD_DIR)/sources.txt
 	TOOL_DIR=$(SCRIPT_DIR) \
 	WALL_IGNORE=$(WALL_IGNORE) \
 	dc_shell -f $(SRC_DIR)/project.tcl
+	@test -s $(NETLIST) || { echo "ERROR: DC wrote no $(NETLIST)" >&2; exit 1; }
+	$(REG_ARRAYS) names $(REGISTERS) --head RAM_BACKEND=$(RAM_BACKEND) > $(RAM_FLOPS)
+	$(if $(filter provisional asap7,$(RAM_BACKEND)),$(if $(RAM_HAVE),$(CHECK_MACROS),@echo "WARNING: macros not compared with the table: RAM_HAVE is empty"))
+	$(if $(filter provisional asap7,$(RAM_BACKEND)),$(if $(RAM_HAVE),,@cat $(RAM_FLOPS)),@cat $(RAM_FLOPS))
 
-synthesis-nosram: $(BUILD_DIR)/sources.txt
-	cd $(BUILD_DIR); \
-	TOP=$(TOP_LEVEL_ENTITY) \
-	CLOCK_FREQ=$(CLOCK_FREQ) \
-	DELAY_UNC=$(DELAY_UNC) \
-	DELAY_IO=$(DELAY_IO) \
-	SRC_FILE=sources.txt \
-	SDC_FILE=$(SRC_DIR)/project.sdc \
-	SAIF_FILE="$(SAIF_FILE)" \
-	SAIF_INST="$(SAIF_INST)" \
-	OPT_LEVEL=$(OPT_LEVEL) \
-	$(SYN_LIB_ENV) \
-	TOOL_DIR=$(SCRIPT_DIR) \
-	WALL_IGNORE=$(WALL_IGNORE) \
-	dc_shell -f $(SRC_DIR)/project.tcl
+synthesis-nosram: override RAM_BACKEND := flops
+synthesis-nosram: synthesis
 
-synthesis-estsram: $(BUILD_DIR)/sources.txt
-	cd $(BUILD_DIR); \
-	TOP=$(TOP_LEVEL_ENTITY) \
-	CLOCK_FREQ=$(CLOCK_FREQ) \
-	DELAY_UNC=$(DELAY_UNC) \
-	DELAY_IO=$(DELAY_IO) \
-	SRC_FILE=sources.txt \
-	SDC_FILE=$(SRC_DIR)/project.sdc \
-	BB_MODULES="VX_dp_ram_asic,VX_sp_ram_asic" \
-	SAIF_FILE="$(SAIF_FILE)" \
-	SAIF_INST="$(SAIF_INST)" \
-	OPT_LEVEL=$(OPT_LEVEL) \
-	$(SYN_LIB_ENV) \
-	TOOL_DIR=$(SCRIPT_DIR) \
-	WALL_IGNORE=$(WALL_IGNORE) \
-	dc_shell -f $(SRC_DIR)/project.tcl
+synthesis-estsram: override RAM_BACKEND := estimate
+synthesis-estsram: synthesis
 
 # Layout images (placement, hierarchy, cell-density + power-density heat maps).
 # Requires a completed synthesis (out/$(TOP).mapped.v). Uses fc_shell under Xvfb since

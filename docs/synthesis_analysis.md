@@ -562,15 +562,15 @@ Located in `hw/syn/synopsys/`. Uses Synopsys DC for ASIC synthesis with support 
 ```bash
 cd hw/syn/synopsys
 
-# Default library, 1 core
-PREFIX=test make synthesis
+# Default library, 1 core, memories from macros
+PREFIX=test make synthesis RAM_BACKEND=asap7 SRAM_DB="/path/to/macros/*.db"
 
 # ASAP7 library, 4 cores, with SAIF power
-PREFIX=test NUM_CORES=4 LIB_TYPE=ASAP7 \
+PREFIX=test NUM_CORES=4 LIB_TYPE=ASAP7 RAM_BACKEND=asap7 \
   SAIF_FILE=/path/to/trace.saif SAIF_INST=<inst> \
   make synthesis
 
-# Synthesis without SRAM macros (blackbox)
+# Synthesis with every memory as flip-flops
 PREFIX=test make synthesis-nosram
 
 # Synthesis with estimated SRAM area
@@ -589,6 +589,9 @@ Key variables:
 | `DELAY_UNC` | 0.02 | Clock uncertainty (fraction of period) |
 | `DELAY_IO` | 0.05 | I/O delay (fraction of period) |
 | `LIB_TYPE` | `DEFAULT` | Technology library selection |
+| `RAM_BACKEND` | none, required | What the memories become: `provisional` or `asap7` (macros of `hw/syn/sram/macros.tsv`), `flops`, `estimate` |
+| `SRAM_DB` | per library | The macros' `.db` files |
+| `RAM_HAVE` | - | How often the design holds each memory of the table, e.g. `"sm_array=1"`; the netlist's macros are compared with it |
 | `SAIF_FILE` | - | SAIF file for power annotation |
 | `SAIF_INST` | - | Instance path prefix in SAIF |
 
@@ -596,9 +599,13 @@ Build directory: `<PREFIX>_<TOP_LEVEL_ENTITY>/` (e.g., `test_Vortex/`).
 
 ### Synthesis Variants
 
-- **`synthesis`**: Full synthesis with generated SRAM wrappers from the technology library's SRAM `.db` files. Requires the library to provide SRAM models.
-- **`synthesis-nosram`**: Synthesis without any SRAM logic. RAM modules are inferred by DC.
-- **`synthesis-estsram`**: Blackboxes `VX_dp_ram_asic` and `VX_sp_ram_asic`, then estimates their area from port dimensions (same approach as Yosys).
+- **`synthesis`**: Full synthesis with the memories `RAM_BACKEND` names. A `VX_ram` without a macro stops the build. A large `VX_sp_ram` or `VX_dp_ram`, or an array written without any wrapper, does not: it becomes flip-flops and is counted (see below). A changed backend or macro table rebuilds the sources of the build directory.
+- **`synthesis-nosram`**: `RAM_BACKEND=flops`. All memories become flip-flops.
+- **`synthesis-estsram`**: `RAM_BACKEND=estimate`. The memories are black boxes, their area is estimated from words and bits.
+
+Every target exits non-zero if DC stops, writes no netlist, or holds other macros than the table says.
+
+With every backend, and in the yosys flow too, the closing lines name each array of 64 words and 2,048 bits or more that became flip-flops (module path, words x bits), and the last line gives their number and bits (`hw/syn/sram/reg_arrays.py`). Vectors and shorter arrays of 2,048 bits or more are listed as `other`: names do not tell a flattened array from a wide pipeline register. Registers are counted before optimisation.
 
 ### Where to Find Reports
 
@@ -612,6 +619,7 @@ All reports are under `<BUILD_DIR>/reports/`:
 | `timing_min.rpt` | Hold timing (50 worst paths) |
 | `clock_skew.rpt` | Clock skew analysis |
 | `constraints_violators.rpt` | All constraint violations |
+| `ram_flops.txt` | Arrays that became flip-flops; `registers.txt` holds the name of every register bit |
 | `check_design.rpt` | Pre-synthesis design checks |
 | `power_active.rpt` | SAIF-annotated hierarchical power (if SAIF_FILE provided) |
 | `power_vectorless.rpt` | Vectorless power estimate (if no SAIF_FILE) |

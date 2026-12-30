@@ -1,0 +1,17 @@
+memory	per	option	backend	words	width	mask_bits	ports	logical_banks	latency	interval	collision	macro	macro_words	macro_bits	macro_mask_bits	macros_deep	macros_wide	macros_per_bank	macros_total	placed_blocks	bits_total	row_decode	out_mux	arbiter	path_ps_tt	mark	note	cell
+b_masked	bench	chosen	provisional	512	32	8	1RW	1	1	1	X	sram_512x32_1rw_w4	512	32	8	1	1	1	1	1	16384	-	-	-	-	assumed	one macro	-
+b_tiled	bench	chosen	provisional	1000	72	8	1RW	1	1	1	X	sram_256x40_1rw_w5	256	40	8	4	2	8	8	8	72000	-	-	-	-	assumed	4 deep, 2 wide, 8 bits and 24 words of padding	-
+b_two_port	bench	chosen	provisional	256	64	-	1R1W	1	1	1	X	sram_256x64_1r1w_w1	256	64	-	1	1	1	1	1	16384	-	-	-	-	assumed	whole words	-
+b_two_port_ways	bench	chosen	provisional	512	40	20	1R1W	1	1	1	X	sram_256x40_1r1w_w2	256	40	20	2	1	2	2	2	20480	-	-	-	-	assumed	2 deep	-
+b_queue_8	bench	chosen	provisional	128	16	-	1RW	1	1	1	X	sram_128x16_1rw_w1	128	16	-	1	1	1	1	1	2048	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_queue_8_i2	bench	chosen	provisional	64	32	-	1RW	1	1	1	X	sram_64x32_1rw_w1	64	32	-	1	1	1	1	1	2048	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_queue_600	bench	chosen	provisional	64	1200	-	1RW	1	1	1	X	sram_64x240_1rw_w1	64	240	-	1	5	5	5	5	76800	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_queue_600_i2	bench	chosen	provisional	32	2400	-	1RW	1	1	1	X	sram_32x240_1rw_w1	32	240	-	1	10	10	10	10	76800	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_masked	bench	chosen	asap7	512	32	8	1RW	1	1	1	X	sram_512x32_1rw_w4	512	32	8	1	1	1	1	1	16384	-	-	-	-	assumed	one macro	asram_512x32_m8
+b_tiled	bench	chosen	asap7	1000	72	8	1RW	1	1	1	X	sram_256x40_1rw_w5	256	40	8	4	2	8	8	8	72000	-	-	-	-	assumed	4 deep, 2 wide, 8 bits and 24 words of padding	-
+b_two_port	bench	chosen	asap7	256	64	-	1R1W	1	1	1	X	sram_256x64_1r1w_w1	256	64	-	1	1	1	1	1	16384	-	-	-	-	assumed	whole words	-
+b_two_port_ways	bench	chosen	asap7	512	40	20	1R1W	1	1	1	X	sram_256x20_1r1w_w1	256	20	-	2	2	4	4	4	20480	-	-	-	-	assumed	one macro per mask lane, 2 deep	-
+b_queue_8	bench	chosen	asap7	128	16	-	1RW	1	1	1	X	sram_128x16_1rw_w1	128	16	-	1	1	1	1	1	2048	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_queue_8_i2	bench	chosen	asap7	64	32	-	1RW	1	1	1	X	sram_64x32_1rw_w1	64	32	-	1	1	1	1	1	2048	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_queue_600	bench	chosen	asap7	64	1200	-	1RW	1	1	1	X	sram_64x240_1rw_w1	64	240	-	1	5	5	5	5	76800	-	-	-	-	assumed	rows of VX_fifo_ram	-
+b_queue_600_i2	bench	chosen	asap7	32	2400	-	1RW	1	1	1	X	sram_32x240_1rw_w1	32	240	-	1	10	10	10	10	76800	-	-	-	-	assumed	rows of VX_fifo_ram	-
