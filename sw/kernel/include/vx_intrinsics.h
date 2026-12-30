@@ -642,6 +642,28 @@ inline float vx_packlh_f(const void* base, uint32_t stride) {
     return out;
 }
 
+// Half to single precision (Zfhmin FCVT.S.H), exact. The bits of h are NaN-boxed
+// on the way in; a NaN gives the canonical NaN 0x7fc00000.
+__attribute__((always_inline))
+inline float vx_fcvt_s_h(uint16_t h) {
+    uint32_t bits = 0xffff0000u | h;
+    float boxed, out;
+    __builtin_memcpy(&boxed, &bits, sizeof(boxed));
+    __asm__ (".insn r 0x53, 0, 0x20, %0, %1, f2" : "=f"(out) : "f"(boxed));
+    return out;
+}
+
+// Single to half precision (Zfhmin FCVT.H.S), rounded to nearest even; a NaN
+// gives the canonical NaN 0x7e00.
+__attribute__((always_inline))
+inline uint16_t vx_fcvt_h_s(float f) {
+    float boxed;
+    uint32_t bits;
+    __asm__ (".insn r 0x53, 0, 0x22, %0, %1, f0" : "=f"(boxed) : "f"(f));
+    __builtin_memcpy(&bits, &boxed, sizeof(bits));
+    return (uint16_t)bits;
+}
+
 #ifdef __cplusplus
 }
 #endif

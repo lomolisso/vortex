@@ -707,6 +707,12 @@ run-fpu-rand:
 	$(MAKE) -C fpu_rand clean
 	$(MAKE) -C fpu_rand run FPU=DSP LANES=1 OPTS="400000 2"
 
+# The conversion unit as a core of this XLEN builds it, against the conversion
+# instructions of the host: operations mixed back to back, masked lanes, stalls.
+run-fcvt-x86:
+	$(MAKE) -C fcvt_x86 clean
+	$(MAKE) -C fcvt_x86 run
+
 # The F32 and F64 multiply-add units against an exact sum and the host's own
 # instructions: the 53x53 product's carries, cancellation, stalls, mixed formats.
 run-fma-x86:
@@ -935,6 +941,7 @@ clean:
 	$(MAKE) -C stream_arb_fair clean
 	$(MAKE) -C serial_div_shapes clean
 	$(MAKE) -C fpu_rand clean
+	$(MAKE) -C fcvt_x86 clean
 	$(MAKE) -C fma_x86 clean
 	$(MAKE) -C cp_core clean
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) clean &&) true

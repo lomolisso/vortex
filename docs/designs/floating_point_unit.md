@@ -87,7 +87,7 @@ Decode emits a 4-bit operation, a 2-bit `fmt`, and a 3-bit `frm`
 | `1000` / `1001` | `F2I` / `F2U` | CVT | `[0]` float is double, `[1]` integer is 64-bit | rounding mode |
 | `1010` / `1011` | `I2F` / `U2F` | CVT | `[0]` float is double, `[1]` integer is 64-bit | rounding mode |
 | `1100` | `CMP` | NCP | `[0]` double | `LE` = 0, `LT` = 1, `EQ` = 2 |
-| `1101` | `F2F` | **CVT** | `[0]` destination is double | rounding mode |
+| `1101` | `F2F` | **CVT** | `[0]` source is single (else destination), `[1]` the other format is half (else double) | rounding mode |
 | `1110` | `MISC` | NCP | `[0]` double | `SGNJ`, `SGNJN`, `SGNJX`, `CLASS`, `MVXW`, `MVWX`, `FMIN`, `FMAX` = 0–7 |
 
 `F2F` is the one exception to the index rule: its top bits say NCP, and the
@@ -298,9 +298,18 @@ value sized to the widest enabled format.
 - **Unpack** selects the source format's fields, re-biases, and left-aligns.
 - **Round and pack** narrows the canonical value to the destination through
   one shared tree, reused for every format pair.
-- **Narrowing** (`FCVT.S.D`) handles a subnormal destination by
+- **Narrowing** (`FCVT.S.D`, `FCVT.H.S`) handles a subnormal destination by
   denormalizing and rounding with a correct guard/round/sticky split, and
   overflow to infinity.
+- **Half precision** exists as `FCVT.S.H` and `FCVT.H.S` only, with the Zfhmin
+  encodings; there are no half loads, stores, moves or arithmetic, so
+  toolchain flags must not name `zfhmin`. A half sits NaN-boxed in its
+  register (all bits above 15 set). These two check their operand's box and
+  read a bad one as the canonical NaN. Software reaches them through
+  `vx_fcvt_s_h` / `vx_fcvt_h_s`, through the kernel library's
+  `__extendhfsf2` / `__truncsfhf2` (what the compiler calls for `_Float16`),
+  and through `__half` in `vx_cuda_fp.h`, which restores the NaN bits the
+  H100 gives.
 - The integer side is `XLEN` wide: I32, I64, U32, U64.
 
 Latency is `VX_CFG_FCVT_LATENCY` on a 32-bit build and **one more on a
@@ -434,6 +443,7 @@ bounds the operations in flight the same way the RTL's tag store does.
 | what | where | checks |
 |---|---|---|
 | leaf units | `hw/unittest/{fma,fdiv,fsqrt,fcvt,fdivsqrt}_unit`, run by `make -C hw/unittest run-fpu` | bit-exact result and flags against soft-float, over every RISC-V rounding mode, in the default and the area-reduced configurations |
+| half-precision conversions | `half_cvt`, SimX and `rtlsim` with DPI, STD and DSP | every half and singles in every rounding mode, flags, bad NaN boxes, against a reference without soft-float; the library's, the compiler's and `__half`'s results |
 | FPU RTL end to end | `riscv` category, `isa-32f-dsp`: `rtlsim` rebuilt with the DSP backend, running `rv32uf` | the soft cores under the full pipeline, F32 |
 | divide and square-root rate | `fpu_rate`, SimX and `rtlsim` with DPI and STD | cycles between the starts of two warps' operations in one slice, results bit for bit |
 | ISA conformance | `riscv` category, every other lane: `rv32uf`, `rv64uf`, `rv64ud` | decode, the front end and writeback — arithmetic comes from the DPI model |
@@ -461,5 +471,7 @@ and it is F32 only: the F64 soft cores are covered by the unit tests alone.
   only, flush-to-zero, no inexact flag.
 - **SimX conversion latency at `XLEN = 64`.** The RTL adds a stage; SimX
   models `VX_CFG_FCVT_LATENCY` on every build, one cycle short.
+- **The FPNEW backend has no half conversions.** It reads both as
+  `FCVT.S.D` / `FCVT.D.S`.
 - **Double precision on a 32-bit build** (§4.1) is not supported by the
   operand path.

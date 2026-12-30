@@ -14,10 +14,10 @@
 `include "VX_fpu_define.vh"
 
 // Merged conversion unit (I2F, F2I, F2F). XLEN-wide integers (I32/I64).
-// FLEN=32 handles F32 only; FLEN=64 adds F64 and F2F (FCVT.S.D / FCVT.D.S),
-// selected at runtime by src_fmt/dst_fmt (0=F32, 1=F64). The canonical
-// datapath is sized to the widest enabled float format (SUPER_*); narrower
-// formats occupy the low bits. FLEN=32 elaborates to the original F32 logic.
+// F2F converts between F32 and F16 (FCVT.S.H / FCVT.H.S); FLEN=64 adds F64
+// and FCVT.S.D / FCVT.D.S. src_fmt/dst_fmt (FPU_FMT_*) select at runtime. F16
+// exists in F2F only. The canonical datapath is sized to the widest enabled
+// float format (SUPER_*); narrower formats occupy the low bits.
 // LATENCY: 5 for XLEN=32, 6 for XLEN=64 (separates S0 negate from S1 LZC).
 module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
 #(
@@ -40,17 +40,18 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
 
     input wire is_itof,    // Integer → Float
     input wire is_ftoi,    // Float → Integer
-    input wire is_f2f,     // Float → Float (FLEN=64 only)
+    input wire is_f2f,     // Float → Float
     input wire is_signed,  // signed integer conversion
     input wire is_int64,   // integer operand width: 1=I64, 0=I32
-    input wire src_fmt,    // source float format: 1=F64, 0=F32
-    input wire dst_fmt,    // dest   float format: 1=F64, 0=F32
+    input wire [FPU_FMT_BITS-1:0] src_fmt, // source float format
+    input wire [FPU_FMT_BITS-1:0] dst_fmt, // dest   float format
 
     input wire [`VX_CFG_XLEN-1:0]  dataa,
     output wire [`VX_CFG_XLEN-1:0] result,
 
     output wire [`FP_FLAGS_BITS-1:0] fflags
 );
+    localparam F16_EXP  = 5,  F16_MAN = 10, F16_BIAS = 15;
     localparam F32_EXP  = 8,  F32_MAN = 23, F32_BIAS = 127;
     localparam F64_EXP  = 11, F64_MAN = 52, F64_BIAS = 1023;
     localparam HAS_D    = (FLEN >= 64);
@@ -64,12 +65,10 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     localparam S_EXP_WIDTH      = `MAX(`CLOG2(`VX_CFG_XLEN), SUPER_EXP + 2) + 2;
     localparam LZC_RESULT_WIDTH = `CLOG2(S_MAN_WIDTH);
 
-    `UNUSED_VAR (src_fmt)
-    `UNUSED_VAR (dst_fmt)
-    `UNUSED_VAR (is_f2f)
-    wire src_is_d = HAS_D & src_fmt;
-    wire dst_is_d = HAS_D & dst_fmt;
-    wire f2f      = HAS_D & is_f2f;
+    wire src_is_d = HAS_D & (src_fmt == FPU_FMT_F64);
+    wire dst_is_d = HAS_D & (dst_fmt == FPU_FMT_F64);
+    wire src_is_h = (src_fmt == FPU_FMT_F16);
+    wire dst_is_h = (dst_fmt == FPU_FMT_F16);
 
     reg [LATENCY-1:0] mask_pipe;
     always @(posedge clk) begin
@@ -89,7 +88,7 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire [63:0] safe_dataa = 64'(dataa);
 
     // Float source field extraction (per source format)
-    wire               input_fp_sgn = src_is_d ? safe_dataa[63] : safe_dataa[31];
+    wire               input_fp_sgn = src_is_d ? safe_dataa[63] : src_is_h ? safe_dataa[15] : safe_dataa[31];
 
     fclass_t fclass32;
     VX_fp_classifier #(.EXP_BITS(F32_EXP), .MAN_BITS(F32_MAN)) fp_classifier32 (
@@ -98,7 +97,24 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
         .clss_o (fclass32)
     );
 
-    fclass_t fclass;
+    fclass_t fclass16;
+    VX_fp_classifier #(.EXP_BITS(F16_EXP), .MAN_BITS(F16_MAN)) fp_classifier16 (
+        .exp_i  (safe_dataa[F16_MAN +: F16_EXP]),
+        .man_i  (safe_dataa[F16_MAN-1:0]),
+        .clss_o (fclass16)
+    );
+
+    // The F16 conversions read an operand that is not NaN-boxed as the canonical NaN.
+    wire half_box_ok = &dataa[31:16];
+    wire word_box_ok;
+    if (`VX_CFG_XLEN > 32) begin : g_word_box
+        assign word_box_ok = &dataa[`VX_CFG_XLEN-1:32];
+    end else begin : g_no_word_box
+        assign word_box_ok = 1'b1;
+    end
+    wire src_unboxed = (src_is_h & ~(half_box_ok & word_box_ok)) | (dst_is_h & ~word_box_ok);
+
+    fclass_t fclass_boxed;
     if (HAS_D) begin : g_classify_d
         fclass_t fclass64;
         VX_fp_classifier #(.EXP_BITS(F64_EXP), .MAN_BITS(F64_MAN)) fp_classifier64 (
@@ -106,10 +122,18 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
             .man_i  (safe_dataa[F64_MAN-1:0]),
             .clss_o (fclass64)
         );
-        assign fclass = src_is_d ? fclass64 : fclass32;
+        assign fclass_boxed = src_is_d ? fclass64 : src_is_h ? fclass16 : fclass32;
     end else begin : g_classify_s
-        assign fclass = fclass32;
+        assign fclass_boxed = src_is_h ? fclass16 : fclass32;
     end
+
+    fclass_t fclass_qnan;
+    always_comb begin
+        fclass_qnan = '0;
+        fclass_qnan.is_nan   = 1'b1;
+        fclass_qnan.is_quiet = 1'b1;
+    end
+    wire fclass_t fclass = src_unboxed ? fclass_qnan : fclass_boxed;
 
     // Source significand {hidden, mantissa} placed in the low bits, and the
     // true source exponent (biased − bias). Both reduce to F32 when !HAS_D.
@@ -118,15 +142,19 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire src_daz = (SUBNORM_ENABLE == 0) & fclass.is_subnormal;
     wire [S_MAN_WIDTH-1:0] fp_unpacked_mant = src_daz ? '0
         : src_is_d ? S_MAN_WIDTH'({fclass.is_normal, safe_dataa[F64_MAN-1:0]})
+        : src_is_h ? S_MAN_WIDTH'({fclass.is_normal, safe_dataa[F16_MAN-1:0]})
                    : S_MAN_WIDTH'({fclass.is_normal, safe_dataa[F32_MAN-1:0]});
 
-    wire signed [S_EXP_WIDTH-1:0] src_bias_s = src_is_d ? S_EXP_WIDTH'(F64_BIAS) : S_EXP_WIDTH'(F32_BIAS);
+    wire signed [S_EXP_WIDTH-1:0] src_bias_s = src_is_d ? S_EXP_WIDTH'(F64_BIAS)
+                                             : src_is_h ? S_EXP_WIDTH'(F16_BIAS) : S_EXP_WIDTH'(F32_BIAS);
     wire [SUPER_EXP-1:0] src_exp_raw;
     if (HAS_D) begin : g_srcexp_d
         assign src_exp_raw = src_is_d ? safe_dataa[F64_MAN +: F64_EXP]
+                           : src_is_h ? SUPER_EXP'(safe_dataa[F16_MAN +: F16_EXP])
                                       : SUPER_EXP'(safe_dataa[F32_MAN +: F32_EXP]);
     end else begin : g_srcexp_s
-        assign src_exp_raw = safe_dataa[F32_MAN +: F32_EXP];
+        assign src_exp_raw = src_is_h ? SUPER_EXP'(safe_dataa[F16_MAN +: F16_EXP])
+                                      : safe_dataa[F32_MAN +: F32_EXP];
     end
 
     wire i_sign = safe_dataa[is_int64 ? (`VX_CFG_XLEN-1) : 31] && is_signed;
@@ -149,21 +177,21 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     end
 
     // Stage 0 -> Stage 1
-    wire is_itof_s1, is_ftoi_s1, is_f2f_s1, is_signed_s1, is_int64_s1, input_sign_s1, src_d_s1, dst_d_s1;
+    wire is_itof_s1, is_ftoi_s1, is_f2f_s1, is_signed_s1, is_int64_s1, input_sign_s1, src_d_s1, dst_d_s1, src_h_s1, dst_h_s1;
     wire [INST_FRM_BITS-1:0] frm_s1;
     fclass_t fclass_s1;
     wire [S_MAN_WIDTH-1:0]        unpacked_mant_s1;
     wire signed [S_EXP_WIDTH-1:0] unpacked_exp_s1;
 
     VX_pipe_register #(
-        .DATAW (8 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + S_EXP_WIDTH),
+        .DATAW (10 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + S_EXP_WIDTH),
         .DEPTH (LATENCY > 5)
     ) pipe_reg1 (
         .clk      (clk),
         .reset    (reset),
         .enable   (enable && mask),
-        .data_in  ({is_itof,    is_ftoi,    f2f,       is_signed,    is_int64,    src_is_d, dst_is_d, input_sign_s0, frm,    fclass,    unpacked_mant_s0, unpacked_exp_s0}),
-        .data_out ({is_itof_s1, is_ftoi_s1, is_f2f_s1, is_signed_s1, is_int64_s1, src_d_s1, dst_d_s1, input_sign_s1, frm_s1, fclass_s1, unpacked_mant_s1, unpacked_exp_s1})
+        .data_in  ({is_itof,    is_ftoi,    is_f2f,    is_signed,    is_int64,    src_is_d, dst_is_d, src_is_h, dst_is_h, input_sign_s0, frm,    fclass,    unpacked_mant_s0, unpacked_exp_s0}),
+        .data_out ({is_itof_s1, is_ftoi_s1, is_f2f_s1, is_signed_s1, is_int64_s1, src_d_s1, dst_d_s1, src_h_s1, dst_h_s1, input_sign_s1, frm_s1, fclass_s1, unpacked_mant_s1, unpacked_exp_s1})
     );
 
     // ======================================================================
@@ -226,7 +254,7 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire mant_is_zero_s1 = ~mant_is_nonzero_s1;
 
     // Stage 1 -> Stage 2
-    wire is_itof_s2, is_ftoi_s2, is_f2f_s2, is_signed_s2, is_int64_s2, input_sign_s2, mant_is_zero_s2, src_d_s2, dst_d_s2;
+    wire is_itof_s2, is_ftoi_s2, is_f2f_s2, is_signed_s2, is_int64_s2, input_sign_s2, mant_is_zero_s2, src_d_s2, dst_d_s2, src_h_s2, dst_h_s2;
     wire [INST_FRM_BITS-1:0] frm_s2;
     fclass_t fclass_s2;
     wire [S_MAN_WIDTH-1:0]        unpacked_mant_s2;
@@ -234,14 +262,14 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire [LZC_RESULT_WIDTH-1:0]   renorm_shamt_s2;
 
     VX_pipe_register #(
-        .DATAW (9 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + S_EXP_WIDTH + LZC_RESULT_WIDTH),
+        .DATAW (11 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + S_EXP_WIDTH + LZC_RESULT_WIDTH),
         .DEPTH (LATENCY > 4)
     ) pipe_reg2 (
         .clk      (clk),
         .reset    (reset),
         .enable   (enable && stg2_mask),
-        .data_in  ({is_itof_s1, is_ftoi_s1, is_f2f_s1, is_signed_s1, is_int64_s1, input_sign_s1, mant_is_zero_s1, src_d_s1, dst_d_s1, frm_s1, fclass_s1, unpacked_mant_s1, unpacked_exp_s1, renorm_shamt_s1}),
-        .data_out ({is_itof_s2, is_ftoi_s2, is_f2f_s2, is_signed_s2, is_int64_s2, input_sign_s2, mant_is_zero_s2, src_d_s2, dst_d_s2, frm_s2, fclass_s2, unpacked_mant_s2, unpacked_exp_s2, renorm_shamt_s2})
+        .data_in  ({is_itof_s1, is_ftoi_s1, is_f2f_s1, is_signed_s1, is_int64_s1, input_sign_s1, mant_is_zero_s1, src_d_s1, dst_d_s1, src_h_s1, dst_h_s1, frm_s1, fclass_s1, unpacked_mant_s1, unpacked_exp_s1, renorm_shamt_s1}),
+        .data_out ({is_itof_s2, is_ftoi_s2, is_f2f_s2, is_signed_s2, is_int64_s2, input_sign_s2, mant_is_zero_s2, src_d_s2, dst_d_s2, src_h_s2, dst_h_s2, frm_s2, fclass_s2, unpacked_mant_s2, unpacked_exp_s2, renorm_shamt_s2})
     );
 
     // ======================================================================
@@ -252,14 +280,14 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     // the S_MAN_WIDTH field. LZC counts the high padding too: subtract it back
     // for float inputs, using the source format's mantissa width.
     wire [S_EXP_WIDTH-1:0] fp_mant_offset_s2 = S_EXP_WIDTH'(S_MAN_WIDTH - 1)
-        - (src_d_s2 ? S_EXP_WIDTH'(F64_MAN) : S_EXP_WIDTH'(F32_MAN));
+        - (src_d_s2 ? S_EXP_WIDTH'(F64_MAN) : src_h_s2 ? S_EXP_WIDTH'(F16_MAN) : S_EXP_WIDTH'(F32_MAN));
 
     wire [S_MAN_WIDTH-1:0]        norm_mant_s2 = unpacked_mant_s2 << renorm_shamt_s2;
     wire signed [S_EXP_WIDTH-1:0] norm_exp_s2  = unpacked_exp_s2 - S_EXP_WIDTH'({1'b0, renorm_shamt_s2})
         + (is_itof_s2 ? S_EXP_WIDTH'(0) : fp_mant_offset_s2);
 
     // Stage 2 -> Stage 3
-    wire is_itof_s3, is_ftoi_s3, is_f2f_s3, is_signed_s3, is_int64_s3, input_sign_s3, mant_is_zero_s3, src_d_s3, dst_d_s3;
+    wire is_itof_s3, is_ftoi_s3, is_f2f_s3, is_signed_s3, is_int64_s3, input_sign_s3, mant_is_zero_s3, src_d_s3, dst_d_s3, dst_h_s3;
     wire [INST_FRM_BITS-1:0] frm_s3;
     fclass_t fclass_s3;
     wire [S_MAN_WIDTH-1:0]        norm_mant_s3;
@@ -267,14 +295,14 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire signed [S_EXP_WIDTH-1:0] unpacked_exp_s3; // pre-renorm exp, needed for f2i_shamt
 
     VX_pipe_register #(
-        .DATAW (9 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + 2*S_EXP_WIDTH),
+        .DATAW (10 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + 2*S_EXP_WIDTH),
         .DEPTH (LATENCY > 3)
     ) pipe_reg3 (
         .clk      (clk),
         .reset    (reset),
         .enable   (enable && mask_pipe[LATENCY-5]),
-        .data_in  ({is_itof_s2, is_ftoi_s2, is_f2f_s2, is_signed_s2, is_int64_s2, input_sign_s2, mant_is_zero_s2, src_d_s2, dst_d_s2, frm_s2, fclass_s2, norm_mant_s2, norm_exp_s2,  unpacked_exp_s2}),
-        .data_out ({is_itof_s3, is_ftoi_s3, is_f2f_s3, is_signed_s3, is_int64_s3, input_sign_s3, mant_is_zero_s3, src_d_s3, dst_d_s3, frm_s3, fclass_s3, norm_mant_s3, norm_exp_s3,  unpacked_exp_s3})
+        .data_in  ({is_itof_s2, is_ftoi_s2, is_f2f_s2, is_signed_s2, is_int64_s2, input_sign_s2, mant_is_zero_s2, src_d_s2, dst_d_s2, dst_h_s2, frm_s2, fclass_s2, norm_mant_s2, norm_exp_s2,  unpacked_exp_s2}),
+        .data_out ({is_itof_s3, is_ftoi_s3, is_f2f_s3, is_signed_s3, is_int64_s3, input_sign_s3, mant_is_zero_s3, src_d_s3, dst_d_s3, dst_h_s3, frm_s3, fclass_s3, norm_mant_s3, norm_exp_s3,  unpacked_exp_s3})
     );
 
     // ======================================================================
@@ -285,15 +313,17 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire signed [S_EXP_WIDTH-1:0] f2i_shamt_s3 = S_EXP_WIDTH'(S_MAN_WIDTH - 1) - unpacked_exp_s3;
 
     // Destination float bias and true biased destination exponent.
-    wire signed [S_EXP_WIDTH-1:0] dst_bias_s3 = dst_d_s3 ? S_EXP_WIDTH'(F64_BIAS) : S_EXP_WIDTH'(F32_BIAS);
+    wire signed [S_EXP_WIDTH-1:0] dst_bias_s3 = dst_d_s3 ? S_EXP_WIDTH'(F64_BIAS)
+                                              : dst_h_s3 ? S_EXP_WIDTH'(F16_BIAS) : S_EXP_WIDTH'(F32_BIAS);
     wire signed [S_EXP_WIDTH-1:0] dst_exp_s3  = norm_exp_s3 + dst_bias_s3;
 
-    // F2F narrowing (FCVT.S.D) can under/overflow the F32 range; widening
-    // (FCVT.D.S) is always exact, so it never does. Only the F32-dst finite
-    // nonzero case matters here.
+    // F2F narrowing (FCVT.S.D, FCVT.H.S) can under/overflow the destination's
+    // range; widening (FCVT.D.S, FCVT.S.H) is always exact, so it never does: a
+    // finite F16 lies inside F32's normal exponents.
+    wire [F32_EXP-1:0] dst_exp_max_s3 = dst_h_s3 ? F32_EXP'(31) : F32_EXP'(255);
     wire f2f_narrow_s3 = is_f2f_s3 & ~dst_d_s3 & ~fclass_s3.is_nan & ~fclass_s3.is_inf & ~fclass_s3.is_zero;
     wire f2f_uf_s3     = f2f_narrow_s3 & (dst_exp_s3 <= 0);                  // -> subnormal/zero
-    wire f2f_of_s3     = f2f_narrow_s3 & (dst_exp_s3 >= S_EXP_WIDTH'(255));  // -> overflow to inf
+    wire f2f_of_s3     = f2f_narrow_s3 & (dst_exp_s3 >= signed'(S_EXP_WIDTH'(dst_exp_max_s3)));  // -> overflow to inf
     wire signed [S_EXP_WIDTH-1:0] denorm_sh_s3 = S_EXP_WIDTH'(1) - dst_exp_s3; // right-shift to denormalize
 
     // Alignment right-shift: F2I integer align, or F2F destination denormalization.
@@ -312,7 +342,7 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire [SUPER_EXP-1:0] final_exp_s3 = SUPER_EXP'(dst_exp_s3);
 
     // Stage 3 -> Stage 4
-    wire is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4;
+    wire is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, dst_h_s4;
     wire f2f_uf_s4, f2f_of_s4;
     wire [INST_FRM_BITS-1:0] frm_s4;
     fclass_t fclass_s4;
@@ -322,14 +352,14 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire signed [S_EXP_WIDTH-1:0] unpacked_exp_s4; // true magnitude exponent (F2I overflow)
 
     VX_pipe_register #(
-        .DATAW (11 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + S_EXP_WIDTH + SUPER_EXP + S_EXP_WIDTH),
+        .DATAW (12 + INST_FRM_BITS + $bits(fclass_t) + S_MAN_WIDTH + S_EXP_WIDTH + SUPER_EXP + S_EXP_WIDTH),
         .DEPTH (LATENCY > 2)
     ) pipe_reg4 (
         .clk      (clk),
         .reset    (reset),
         .enable   (enable && mask_pipe[LATENCY-4]),
-        .data_in  ({is_itof_s3, is_ftoi_s3, is_f2f_s3, is_signed_s3, is_int64_s3, input_sign_s3, mant_is_zero_s3, src_d_s3, dst_d_s3, f2f_uf_s3, f2f_of_s3, frm_s3, fclass_s3, norm_mant_s3, align_shamt_s3, final_exp_s3, unpacked_exp_s3}),
-        .data_out ({is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, f2f_uf_s4, f2f_of_s4, frm_s4, fclass_s4, norm_mant_s4, align_shamt_s4, final_exp_s4, unpacked_exp_s4})
+        .data_in  ({is_itof_s3, is_ftoi_s3, is_f2f_s3, is_signed_s3, is_int64_s3, input_sign_s3, mant_is_zero_s3, src_d_s3, dst_d_s3, dst_h_s3, f2f_uf_s3, f2f_of_s3, frm_s3, fclass_s3, norm_mant_s3, align_shamt_s3, final_exp_s3, unpacked_exp_s3}),
+        .data_out ({is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, dst_h_s4, f2f_uf_s4, f2f_of_s4, frm_s4, fclass_s4, norm_mant_s4, align_shamt_s4, final_exp_s4, unpacked_exp_s4})
     );
 
     // ======================================================================
@@ -344,7 +374,7 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire                   sticky_bit_s4   = |aligned_mant_full_s4[S_MAN_WIDTH-2:0];
 
     // Destination float mantissa width (I2F / F2F)
-    wire [5:0] dst_man_w_s4 = dst_d_s4 ? 6'(F64_MAN) : 6'(F32_MAN);
+    wire [5:0] dst_man_w_s4 = dst_d_s4 ? 6'(F64_MAN) : dst_h_s4 ? 6'(F16_MAN) : 6'(F32_MAN);
 
     // Kept significand = {hidden, dst_man}. The round (guard) bit is the first bit
     // BELOW the kept LSB; sticky ORs everything beneath the guard. (Folding the
@@ -371,16 +401,20 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     end
 
     // Underflow is detected after rounding: a value just below the smallest normal
-    // is not tiny when it rounds up to it at the full F32 precision, that is before
+    // is not tiny when it rounds up to it at the destination's full precision, that is before
     // the denormalizing shift. Only an all-ones significand one binade below does.
     localparam F32_TSH = S_MAN_WIDTH - 1 - F32_MAN;
+    localparam F16_TSH = S_MAN_WIDTH - 1 - F16_MAN;
+    wire fine_ones_s4   = (&norm_mant_s4[S_MAN_WIDTH-1:F16_TSH]) && (dst_h_s4 || (&norm_mant_s4[F16_TSH-1:F32_TSH]));
+    wire fine_round_s4  = dst_h_s4 ? norm_mant_s4[F16_TSH-1] : norm_mant_s4[F32_TSH-1];
+    wire fine_sticky_s4 = (|norm_mant_s4[F32_TSH-2:0]) || (dst_h_s4 && (|norm_mant_s4[F16_TSH-2:F32_TSH-1]));
     wire [1:0] fine_rounded_s4;
     VX_fp_rounding #(
         .DAT_WIDTH (2)
     ) fine_rounding (
         .abs_value_i         (2'b01),
         .sign_i              (input_sign_s4),
-        .round_sticky_bits_i ({norm_mant_s4[F32_TSH-1], |norm_mant_s4[F32_TSH-2:0]}),
+        .round_sticky_bits_i ({fine_round_s4, fine_sticky_s4}),
         .rnd_mode_i          (frm_s4),
         .effective_subtraction_i (1'b0),
         .abs_rounded_o       (fine_rounded_s4),
@@ -389,11 +423,11 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     );
     `UNUSED_VAR (fine_rounded_s4[0])
     wire f2f_tiny_s4 = f2f_uf_s4 & ~((align_shamt_s4 == S_EXP_WIDTH'(1))
-                                  && (&norm_mant_s4[S_MAN_WIDTH-1:F32_TSH])
+                                  && fine_ones_s4
                                   && fine_rounded_s4[1]);
 
     // Stage 4 -> Stage 5
-    wire is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5;
+    wire is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5, dst_h_s5;
     wire f2f_uf_s5, f2f_of_s5, f2f_tiny_s5;
     wire [INST_FRM_BITS-1:0] frm_s5;
     fclass_t fclass_s5;
@@ -403,14 +437,14 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire signed [S_EXP_WIDTH-1:0] unpacked_exp_s5;
 
     VX_pipe_register #(
-        .DATAW (12 + INST_FRM_BITS + $bits(fclass_t) + 2 + S_MAN_WIDTH + SUPER_EXP + S_EXP_WIDTH),
+        .DATAW (13 + INST_FRM_BITS + $bits(fclass_t) + 2 + S_MAN_WIDTH + SUPER_EXP + S_EXP_WIDTH),
         .DEPTH (LATENCY > 1)
     ) pipe_reg5 (
         .clk      (clk),
         .reset    (reset),
         .enable   (enable && mask_pipe[LATENCY-3]),
-        .data_in  ({is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, f2f_uf_s4, f2f_of_s4, f2f_tiny_s4, frm_s4, fclass_s4, round_sticky_bits_s4, pre_round_abs_s4, final_exp_s4, unpacked_exp_s4}),
-        .data_out ({is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5, f2f_uf_s5, f2f_of_s5, f2f_tiny_s5, frm_s5, fclass_s5, round_sticky_bits_s5, pre_round_abs_s5, final_exp_s5, unpacked_exp_s5})
+        .data_in  ({is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, dst_h_s4, f2f_uf_s4, f2f_of_s4, f2f_tiny_s4, frm_s4, fclass_s4, round_sticky_bits_s4, pre_round_abs_s4, final_exp_s4, unpacked_exp_s4}),
+        .data_out ({is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5, dst_h_s5, f2f_uf_s5, f2f_of_s5, f2f_tiny_s5, frm_s5, fclass_s5, round_sticky_bits_s5, pre_round_abs_s5, final_exp_s5, unpacked_exp_s5})
     );
 
     // ======================================================================
@@ -453,69 +487,66 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire [F32_MAN-1:0] fp32_man = f32_man_ovf ? '0 : safe_rounded_abs[F32_MAN-1:0];
     wire [31:0] fp_32_res = {rounded_sign_s5, fp32_exp, fp32_man};
 
-    wire [`VX_CFG_XLEN-1:0] f32_boxed = (`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, fp_32_res}
-                                                            : `VX_CFG_XLEN'(fp_32_res);
+    wire f16_man_ovf = f2f_uf_s5 ? rounded_abs_s5[F16_MAN] : rounded_abs_s5[F16_MAN + 1];
+    wire [F16_EXP-1:0] fp16_exp = safe_dst_exp[F16_EXP-1:0] + F16_EXP'(f16_man_ovf);
+    wire [F16_MAN-1:0] fp16_man = f16_man_ovf ? '0 : safe_rounded_abs[F16_MAN-1:0];
+    wire [15:0] fp_16_res = {rounded_sign_s5, fp16_exp, fp16_man};
+
+    // Special sources of F2F
+    wire is_nan_src  = is_f2f_s5 & fclass_s5.is_nan;
+    wire is_inf_src  = is_f2f_s5 & fclass_s5.is_inf;
+    wire is_zero_src = is_f2f_s5 & fclass_s5.is_zero;
+    wire is_fin_src  = is_f2f_s5 & ~fclass_s5.is_nan & ~fclass_s5.is_inf & ~fclass_s5.is_zero;
+
+    // An overflow gives infinity only when the mode rounds away from zero there.
+    wire of_to_inf = (frm_s5 == INST_FRM_RNE) || (frm_s5 == INST_FRM_RMM)
+                  || ((frm_s5 == INST_FRM_RUP) && ~input_sign_s5)
+                  || ((frm_s5 == INST_FRM_RDN) &&  input_sign_s5);
+    // The largest exponent can also overflow by the rounding carry.
+    wire of_post = is_fin_src & ~dst_d_s5 & ~f2f_of_s5 & (dst_h_s5 ? (&fp16_exp) : (&fp32_exp));
+
+    logic [31:0] res_f32;
+    logic [15:0] res_f16;
+    always_comb begin
+        if (is_nan_src) begin
+            res_f32 = 32'h7FC00000;
+            res_f16 = 16'h7E00;
+        end else if (is_inf_src || (f2f_of_s5 && of_to_inf)) begin
+            res_f32 = {input_sign_s5, 8'hFF, 23'd0};
+            res_f16 = {input_sign_s5, 5'h1F, 10'd0};
+        end else if (is_zero_src) begin
+            res_f32 = {input_sign_s5, 31'd0};
+            res_f16 = {input_sign_s5, 15'd0};
+        end else if (f2f_of_s5) begin
+            res_f32 = {input_sign_s5, 8'hFE, {23{1'b1}}};
+            res_f16 = {input_sign_s5, 5'h1E, {10{1'b1}}};
+        end else begin
+            res_f32 = fp_32_res;
+            res_f16 = fp_16_res;
+        end
+    end
+
+    // NaN-boxed up to XLEN
+    wire [63:0] narrow_boxed = dst_h_s5 ? {{48{1'b1}}, res_f16} : {{32{1'b1}}, res_f32};
 
     wire [`VX_CFG_XLEN-1:0] fp_dst_res;
-    wire f2f_nv_s5, f2f_nx_s5, f2f_of_out_s5;
     if (HAS_D) begin : g_fp_pack_d
         wire f64_man_ovf = rounded_abs_s5[F64_MAN + 1];
         wire [F64_EXP-1:0] fp64_exp = safe_dst_exp[F64_EXP-1:0] + F64_EXP'(f64_man_ovf);
         wire [F64_MAN-1:0] fp64_man = f64_man_ovf ? '0 : safe_rounded_abs[F64_MAN-1:0];
-        wire [63:0] fp_64_res = {rounded_sign_s5, fp64_exp, fp64_man};
 
-        // Canonical specials for F2F (NaN/Inf/Zero propagation in float domain)
-        wire [31:0] f2f_qnan_32 = 32'h7FC00000;
-        wire [31:0] f2f_inf_32  = {rounded_sign_s5, 8'hFF, 23'd0};
-
-        wire [63:0] f2f_qnan_64 = 64'h7FF8000000000000;
-        wire [63:0] f2f_inf_64  = {rounded_sign_s5, 11'h7FF, 52'd0};
-        wire [63:0] f2f_zero_64 = {input_sign_s5, 63'd0};
-
-        // Normal (non-special) destination value by format.
-        wire [`VX_CFG_XLEN-1:0] normal_dst = dst_d_s5 ? `VX_CFG_XLEN'(fp_64_res) : f32_boxed;
-
-        // F2F special-case results.
-        wire is_nan_src  = is_f2f_s5 & fclass_s5.is_nan;
-        wire is_inf_src  = is_f2f_s5 & fclass_s5.is_inf;
-        wire is_zero_src = is_f2f_s5 & fclass_s5.is_zero;
-        wire is_fin_src  = is_f2f_s5 & ~fclass_s5.is_nan & ~fclass_s5.is_inf & ~fclass_s5.is_zero;
-
-        // An overflow gives infinity only when the mode rounds away from zero there.
-        wire of_to_inf = (frm_s5 == INST_FRM_RNE) || (frm_s5 == INST_FRM_RMM)
-                      || ((frm_s5 == INST_FRM_RUP) && ~input_sign_s5)
-                      || ((frm_s5 == INST_FRM_RDN) &&  input_sign_s5);
-        wire [31:0] f2f_ovf_32 = of_to_inf ? f2f_inf_32 : {input_sign_s5, 8'hFE, {23{1'b1}}};
-        // The largest exponent can also overflow by the rounding carry.
-        wire of_post = is_fin_src & ~dst_d_s5 & ~f2f_of_s5 & (fp32_exp == 8'hFF);
-
-        reg [`VX_CFG_XLEN-1:0] dst_r;
-        always_comb begin
-            if (is_nan_src)
-                dst_r = dst_d_s5 ? `VX_CFG_XLEN'(f2f_qnan_64)
-                                 : ((`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, f2f_qnan_32} : `VX_CFG_XLEN'(f2f_qnan_32));
-            else if (is_inf_src)
-                dst_r = dst_d_s5 ? `VX_CFG_XLEN'(f2f_inf_64)
-                                 : ((`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, f2f_inf_32} : `VX_CFG_XLEN'(f2f_inf_32));
-            else if (is_zero_src)
-                dst_r = dst_d_s5 ? `VX_CFG_XLEN'(f2f_zero_64)
-                                 : ((`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, input_sign_s5, 31'd0} : `VX_CFG_XLEN'({input_sign_s5, 31'd0}));
-            else if (f2f_of_s5) // FCVT.S.D overflow
-                dst_r = (`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, f2f_ovf_32} : `VX_CFG_XLEN'(f2f_ovf_32);
-            else
-                dst_r = normal_dst;
-        end
-        assign fp_dst_res = dst_r;
-        assign f2f_nv_s5  = is_f2f_s5 & fclass_s5.is_signaling;
-        assign f2f_of_out_s5 = f2f_of_s5 | of_post;
-        assign f2f_nx_s5  = is_fin_src & ((|round_sticky_bits_s5) | f2f_of_out_s5);
+        wire [63:0] res_f64 = is_nan_src  ? 64'h7FF8000000000000
+                            : is_inf_src  ? {input_sign_s5, 11'h7FF, 52'd0}
+                            : is_zero_src ? {input_sign_s5, 63'd0}
+                                          : {rounded_sign_s5, fp64_exp, fp64_man};
+        assign fp_dst_res = `VX_CFG_XLEN'(dst_d_s5 ? res_f64 : narrow_boxed);
     end else begin : g_fp_pack_s
-        assign fp_dst_res = f32_boxed;
-        assign f2f_nv_s5  = 1'b0;
-        assign f2f_nx_s5  = 1'b0;
-        assign f2f_of_out_s5 = 1'b0;
-        `UNUSED_VAR (f2f_of_s5)
+        assign fp_dst_res = narrow_boxed[`VX_CFG_XLEN-1:0];
     end
+
+    wire f2f_nv_s5     = is_f2f_s5 & fclass_s5.is_signaling;
+    wire f2f_of_out_s5 = f2f_of_s5 | of_post;
+    wire f2f_nx_s5     = is_fin_src & ((|round_sticky_bits_s5) | f2f_of_out_s5);
 
     // F2I saturation values for NaN/Inf inputs
     wire use_neg_sat_s5 = fclass_s5.is_inf && input_sign_s5;

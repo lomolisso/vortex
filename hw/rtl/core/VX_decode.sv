@@ -740,15 +740,15 @@ module VX_decode import
                         `USED_FREG (rs1);
                         `USED_FREG (rs2);
                     end
-                `ifdef VX_CFG_FLEN_64
                     5'b01000: begin
-                        // FCVT.S.D, FCVT.D.S
+                        // FCVT.S.D, FCVT.D.S, FCVT.S.H, FCVT.H.S
                         op_type = INST_OP_BITS'(INST_FPU_F2F);
+                        op_args.fpu.fmt[0] = (funct2 != 2'b00);     // from F32
+                        op_args.fpu.fmt[1] = funct2[1] | rs2[1];    // the other format is F16
                         rd_xregs[XREG_1] = frm_is_dyn;
                         `USED_FREG (rd);
                         `USED_FREG (rs1);
                     end
-                `endif
                     5'b00011: begin
                         // FDIV
                         op_type = INST_OP_BITS'(INST_FPU_DIV);
@@ -1264,6 +1264,14 @@ module VX_decode import
     `RUNTIME_ASSERT (~(async_fire && async_legal && (funct3 == 3'd4) && rs2[0]),
         ("%t: %s st.async 16-byte data needs an even register pair: wid=%0d PC=0x%0h rs2=x%0d (#%0d)",
             $time, INSTANCE_ID, fetch_if.data.wid, to_fullPC(fetch_if.data.PC), rs2, fetch_if.data.uuid))
+
+`ifdef VX_CFG_EXT_F_ENABLE
+    // rs2 names the source format: S from D or H, D and H from S.
+    `RUNTIME_ASSERT (~(fetch_fire && (opcode == INST_FCI) && (funct5 == 5'b01000)
+                    && ((funct2 == 2'b00) ? (rs2 != 5'd1 && rs2 != 5'd2) : ((funct2 == 2'b11) || (rs2 != 5'd0)))),
+        ("%t: %s float conversion not supported: wid=%0d PC=0x%0h instr=0x%h (#%0d)",
+            $time, INSTANCE_ID, fetch_if.data.wid, to_fullPC(fetch_if.data.PC), instr, fetch_if.data.uuid))
+`endif
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
     wire dxa_fire = fetch_fire && (opcode == INST_EXT1) && (funct7 == 7'd3);

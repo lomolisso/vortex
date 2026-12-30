@@ -420,8 +420,9 @@ module VX_fpu_std import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
             wire is_ftoi   = ~pe_op[1] & ~is_f2f;
             wire is_signed = ~pe_op[0];
             wire is_int64  = pe_fmt[1];
-            wire src_fmt   = is_f2f ? ~pe_fmt[0] : pe_fmt[0]; // F2F: src is the other format
-            wire dst_fmt   = pe_fmt[0];
+            wire [FPU_FMT_BITS-1:0] i_f_fmt = pe_fmt[0] ? FPU_FMT_F64 : FPU_FMT_F32; // the float side of I2F and F2I
+            wire [FPU_FMT_BITS-1:0] src_fmt = is_f2f ? f2f_src_fmt(pe_fmt) : i_f_fmt;
+            wire [FPU_FMT_BITS-1:0] dst_fmt = is_f2f ? f2f_dst_fmt(pe_fmt) : i_f_fmt;
 
             VX_fcvt_unit #(
                 .LATENCY (CVT_LATENCY),

@@ -42,10 +42,10 @@ uint32_t u32(float f) { uint32_t x; memcpy(&x, &f, 4); return x; }
 double f64(uint64_t x) { double f; memcpy(&f, &x, 8); return f; }
 uint64_t u64(double f) { uint64_t x; memcpy(&x, &f, 8); return x; }
 
-enum K { ADD, SUB, MUL, MADD, MSUB, NMADD, NMSUB, DIV, SQRT, F2I, F2U, F2L, F2LU, I2F, U2F, L2F, LU2F, LE, LT, EQ, F2F,
+enum K { ADD, SUB, MUL, MADD, MSUB, NMADD, NMSUB, DIV, SQRT, F2I, F2U, F2L, F2LU, I2F, U2F, L2F, LU2F, LE, LT, EQ, F2F, H2S, S2H,
          SGNJ, SGNJN, SGNJX, CLASS, MVXW, MVWX, FMIN, FMAX, NK };
 const char* kName[] = {"add","sub","mul","madd","msub","nmadd","nmsub","div","sqrt","f2i","f2u","f2l","f2lu","i2f","u2f","l2f","lu2f",
-  "le","lt","eq","f2f","sgnj","sgnjn","sgnjx","class","mvxw","mvwx","min","max"};
+  "le","lt","eq","f2f","h2s","s2h","sgnj","sgnjn","sgnjx","class","mvxw","mvwx","min","max"};
 
 // ---- operands, as sign/exponent/fraction of either width
 struct W { int e, m; };                       // exponent and fraction bits
@@ -110,8 +110,8 @@ bool all_boxes = false;
 
 Req make() {
   Req q;
-  do { q.k = K(R(3) ? R(F2F + 1) : R(NK)); } while (!X64 && (q.k == F2L || q.k == F2LU || q.k == L2F || q.k == LU2F));
-  q.d = D && R(2);
+  do { q.k = K(R(3) ? R(S2H + 1) : R(NK)); } while (!X64 && (q.k == F2L || q.k == F2LU || q.k == L2F || q.k == LU2F));
+  q.d = D && R(2) && q.k != H2S && q.k != S2H;
   q.frm = R(5);
   bool d = q.d;
   q.a = any(d); q.b = any(d); q.c = any(d);
@@ -145,14 +145,24 @@ Req make() {
     if (R(3)) { volatile double w = f32(uint32_t(any(false))); q.a = u64(w) + (R(3) ? (int64_t(R(7)) - 3) * (1ll << R(31)) : 0); }
     if (R(3) == 0) q.a = mk(true, R(), 1023 - 151 + R(28), frac(true));                    // F32 subnormals
   }
+  if (q.k == H2S) q.a = R() & 0xffff;
+  if (q.k == S2H && R(4)) {                                                                // on, beside and between halves
+    uint32_t ff, h = rv_htof_s(R(4) ? R() & 0xffff : 0x7bff - R(3) + (R(2) << 15), 0, &ff);
+    q.a = R(4) ? h + (R(5) - 2) * (R(2) ? 1 : 0x1000) : h ^ (R() & 0x3fff);
+    if (R(4) == 0) q.a = mk(false, R(), 127 - 27 + R(14), frac(false));                    // F16 subnormals
+  }
   std::fesetround(FE_TONEAREST);
   bool src_int = (q.k >= I2F && q.k <= LU2F) || q.k == MVWX;
   if (src_int) q.a = integer();
   else if (X64) {
     bool src_f32 = q.k == F2F ? d : !d;
     auto box = [&](uint64_t v) { return ((R(64) || !(all_boxes || q.k == LE || q.k == LT || q.k == EQ || q.k >= SGNJ)) ? 0xffffffffull << 32 : (R() << 32)) | (v & 0xffffffffu); };
-    if (src_f32) { q.a = box(q.a); q.b = box(q.b); q.c = box(q.c); }
+    if (q.k == S2H || q.k == H2S) {
+      uint64_t ones = q.k == S2H ? 0xffffffffull << 32 : ~0xffffull;
+      q.a = (q.a & ~ones) | (R(16) ? ones : ones & ~(1ull << R(64)) & (R(2) ? ~0ull : R()));
+    } else if (src_f32) { q.a = box(q.a); q.b = box(q.b); q.c = box(q.c); }
   }
+  if (!X64 && q.k == H2S) q.a |= R(16) ? 0xffff0000u : uint32_t(R()) & 0xffff0000u;
   if (!X64) { q.a = uint32_t(q.a); q.b = uint32_t(q.b); q.c = uint32_t(q.c); }
   return q;
 }
@@ -182,6 +192,8 @@ Exp golden(const Req& q) {
   case LT: v = q.d ? rv_flt_d(a, b, &ff) : rv_flt_s(sa, sb, &ff); break;
   case EQ: v = q.d ? rv_feq_d(a, b, &ff) : rv_feq_s(sa, sb, &ff); break;
   case F2F: v = q.d ? rv_ftod(sa, r, &ff) : box(rv_dtof(a, r, &ff)); break;
+  case H2S: v = box(rv_htof_s((a | (X64 ? 0 : ~0ull << 32)) >> 16 == 0xffffffffffffull ? a : 0x7e00, r, &ff)); break;
+  case S2H: v = (X64 ? ~0xffffull : 0xffff0000ull) | rv_ftoh_s(sa, r, &ff); break;
   case SGNJ: v = q.d ? rv_fsgnj_d(a, b) : box(rv_fsgnj_s(sa, sb)); break;
   case SGNJN: v = q.d ? rv_fsgnjn_d(a, b) : box(rv_fsgnjn_s(sa, sb)); break;
   case SGNJX: v = q.d ? rv_fsgnjx_d(a, b) : box(rv_fsgnjx_s(sa, sb)); break;
@@ -214,6 +226,7 @@ template <typename T> bool host_op(K k, volatile T a, volatile T b, volatile T c
   default: return false;
   }
 }
+__attribute__((target("f16c"))) uint16_t host_s2h(volatile float a) { return uint16_t(_mm_extract_epi16(_mm_cvtps_ph(_mm_set_ss(a), _MM_FROUND_CUR_DIRECTION), 0)); }
 bool host(const Req& q, Exp* e) {
   static const int mode[] = {FE_TONEAREST, FE_TOWARDZERO, FE_DOWNWARD, FE_UPWARD};
   static const bool has_fma = __builtin_cpu_supports("fma");
@@ -225,6 +238,15 @@ bool host(const Req& q, Exp* e) {
   } else if (q.k == I2F) { volatile int32_t i = int32_t(q.a); if (q.d) rd = i; else rs = i; }
   else if (q.k == L2F) { volatile int64_t i = int64_t(q.a); if (q.d) rd = double(i); else rs = float(i); }
   else if (q.k == F2F) { if (q.d) { volatile float x = f32(unbox(q.a)); rd = x; } else { volatile double x = f64(q.a); rs = float(x); } }
+  else if (q.k == S2H && __builtin_cpu_supports("f16c")) {
+    uint16_t h = host_s2h(f32(unbox(q.a)));
+    uint32_t m = _mm_getcsr();
+    std::fesetround(FE_TONEAREST);
+    e->ff = (m & 1 ? 16 : 0) | (m & 8 ? 4 : 0) | (m & 16 ? 2 : 0) | (m & 32 ? 1 : 0);
+    if ((h & 0x7fff) > 0x7c00) h = 0x7e00;
+    e->res = (X64 ? ~0xffffull : 0xffff0000ull) | h;
+    return true;
+  }
   else ok = false;
   uint32_t m = _mm_getcsr();
   std::fesetround(FE_TONEAREST);
@@ -251,6 +273,7 @@ void encode(const Req& q, uint32_t* op, uint32_t* fmt, uint32_t* frm) {
   case I2F: *op = 10; break; case U2F: *op = 11; break; case L2F: *op = 10; *fmt |= 2; break; case LU2F: *op = 11; *fmt |= 2; break;
   case LE: case LT: case EQ: *op = 12; *frm = q.k - LE; *fmt |= junk; break;
   case F2F: *op = 13; break;
+  case H2S: *op = 13; *fmt = 2; break; case S2H: *op = 13; *fmt = 3; break;
   default: *op = 14; *frm = q.k - SGNJ; if (q.k <= SGNJX || q.k >= FMIN) *fmt |= junk; break;
   }
 }

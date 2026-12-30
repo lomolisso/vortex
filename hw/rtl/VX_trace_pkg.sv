@@ -429,11 +429,12 @@ package VX_trace_pkg;
                     end
                 end
                 INST_FPU_F2F: begin
-                    if (op_args.fpu.fmt[0]) begin
-                        `TRACE(level, ("FCVT.D.S"))
-                    end else begin
-                        `TRACE(level, ("FCVT.S.D"))
-                    end
+                    case (op_args.fpu.fmt)
+                    2'b00: `TRACE(level, ("FCVT.S.D"))
+                    2'b01: `TRACE(level, ("FCVT.D.S"))
+                    2'b10: `TRACE(level, ("FCVT.S.H"))
+                    2'b11: `TRACE(level, ("FCVT.H.S"))
+                    endcase
                 end
                 INST_FPU_F2I: begin
                     case (op_args.fpu.fmt)

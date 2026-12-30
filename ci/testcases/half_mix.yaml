@@ -1,0 +1,30 @@
+# fcvt.s.h and fcvt.h.s inside a program full of other conversions: registers and
+# flags against the host's own conversion instructions, with lanes masked off, and
+# the cycles of a loop of them against the other conversions.
+category: half_mix
+defaults:
+  tier: smoke
+  via: blackbox
+  touches: [hw/rtl/fpu, hw/rtl/core/VX_decode.sv, hw/dpi/dpi_float.cpp, sim/simx/decode.cpp, sim/simx/fpu_unit.cpp, sw/common/rvfloats.cpp,
+            hw/unittest/common/fcvt_x86.h, tests/regression/half_mix]
+tests:
+- id: half_mix-1
+  app: half_mix
+  drivers: [simx, rtlsim]
+- id: half_mix-std
+  app: half_mix
+  drivers: [rtlsim]
+  configs: -DVX_CFG_FPU_TYPE_STD
+# The two instructions run at the rate of fcvt.d.s / fcvt.s.d on each model. The
+# models themselves differ on every conversion loop (issue and the FPU's tag store).
+- id: half_mix-rate
+  app: half_mix
+  drivers: [simx, rtlsim]
+  configs: -DVX_CFG_FPU_TYPE_STD
+  args: "-m 1"
+# Of the conversions between float formats four exist here. Both models stop at
+# every other one and do not run it as one of the four.
+- id: half_mix-refuse
+  app: half_mix
+  drivers: [simx, rtlsim]
+  args: "-m 2"

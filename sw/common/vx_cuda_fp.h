@@ -24,6 +24,7 @@
 #include <math.h>
 
 #if defined(__riscv)
+#include <vx_intrinsics.h>
 #define __VX_CUDA_FP_HD inline __attribute__((always_inline))
 #else
 #define __VX_CUDA_FP_HD inline
@@ -121,8 +122,22 @@ __VX_CUDA_FP_HD uint32_t round_mag(uint64_t m, int e, bool sat) {
   return (uint32_t)code;
 }
 
+#if defined(__riscv)
+// All ones for a NaN. The instruction, since -ffast-math folds f != f to false.
+__VX_CUDA_FP_HD uint32_t nan_mask_f32(float f) {
+  int r;
+  __asm__("feq.s %0, %1, %1" : "=r"(r) : "f"(f));
+  return (uint32_t)(r - 1);
+}
+#endif
+
 template <class F>
 __VX_CUDA_FP_HD uint32_t from_f32(float f, bool sat = false) {
+#if defined(__riscv)
+  // The instruction returns 0x7e00 for a NaN.
+  if (F::MB == 10 && F::BIAS == 15 && !sat)
+    return vx_fcvt_h_s(f) | (nan_mask_f32(f) & 0x1ff);
+#endif
   const uint32_t u = f2u(f);
   const uint32_t s = (u >> 31) ? F::SIGN : 0, a = u & 0x7fffffff;
   if (a > 0x7f800000) return F::NAN_;
@@ -159,6 +174,11 @@ __VX_CUDA_FP_HD uint32_t from_i64(int64_t v, bool sat = false) {
 }
 
 __VX_CUDA_FP_HD float f16_to_f32(uint16_t h) {
+#if defined(__riscv)
+  // The instruction returns 0x7fc00000 for a NaN: put back its sign and payload.
+  const float f = vx_fcvt_s_h(h);
+  return u2f(f2u(f) | (nan_mask_f32(f) & ((uint32_t)(int32_t)(int16_t)h << 13)));
+#else
   const uint32_t s = (uint32_t)(h & 0x8000) << 16, e = (h >> 10) & 0x1f, m = h & 0x3ff;
   if (e == 31) return u2f(s | 0x7f800000 | (m ? (0x400000 | (m << 13)) : 0));
   if (e == 0) {
@@ -167,6 +187,7 @@ __VX_CUDA_FP_HD float f16_to_f32(uint16_t h) {
     return u2f(s | ((uint32_t)(p + 103) << 23) | ((m << (23 - p)) & 0x7fffff));
   }
   return u2f(s | ((e + 112) << 23) | (m << 13));
+#endif
 }
 
 __VX_CUDA_FP_HD float bf16_to_f32(uint16_t h) {

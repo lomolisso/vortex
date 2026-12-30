@@ -36,7 +36,7 @@ CFLAGS += $(XCONFIGS)
 PROJECT := libvortex
 PROJECT2 := libvortex2
 
-SRCS := $(SRC_DIR)/vx_start.S $(SRC_DIR)/vx_syscalls.c $(SRC_DIR)/vx_print.S $(SRC_DIR)/tinyprintf.c $(SRC_DIR)/vx_print.c $(SRC_DIR)/vx_spawn.c $(SRC_DIR)/vx_serial.S
+SRCS := $(SRC_DIR)/vx_start.S $(SRC_DIR)/vx_syscalls.c $(SRC_DIR)/vx_print.S $(SRC_DIR)/tinyprintf.c $(SRC_DIR)/vx_print.c $(SRC_DIR)/vx_spawn.c $(SRC_DIR)/vx_serial.S $(SRC_DIR)/vx_half.S
 
 OBJS := $(addsuffix .o, $(notdir $(SRCS)))
 OBJS2 := $(addsuffix .2.o, $(notdir $(SRCS)))

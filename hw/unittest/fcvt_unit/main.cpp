@@ -13,7 +13,8 @@
 
 // Functional test for VX_fcvt_unit: exercises I2F and F2I in both signed and
 // unsigned forms, at XLEN=64 also the I64 forms, and
-// at FLEN=64 the F64 conversions (I32/I64 <-> F64, F32 <-> F64).
+// at FLEN=64 the F64 conversions (I32/I64 <-> F64, F32 <-> F64), and F16 <-> F32
+// with every half value in every rounding mode.
 // Checks bit-exact result/fflags against the softfloat (rvfloats) RISC-V golden
 // across all rounding modes. A 32-bit integer result is checked in its low 32
 // bits; a float result in its NaN-boxed XLEN bits. Strict check.
@@ -43,7 +44,7 @@ namespace {
 constexpr bool kX64 = (VX_CFG_XLEN == 64);
 constexpr bool kD   = (FLEN == 64);
 
-enum Fmt { I32, U32, I64, U64, F32, F64 };
+enum Fmt { I32, U32, I64, U64, F32, F64, F16 };
 
 struct Op {
     const char* name;
@@ -61,6 +62,7 @@ const Op kOps[] = {
     {"l2d_s", I64, F64, kD && kX64}, {"l2d_u", U64, F64, kD && kX64},
     {"d2l_s", F64, I64, kD && kX64}, {"d2l_u", F64, U64, kD && kX64},
     {"f2d",   F32, F64, kD},   {"d2f",   F64, F32, kD},
+    {"h2f",   F16, F32, true}, {"f2h",   F32, F16, true},
 };
 constexpr int NUM_OPS = sizeof(kOps) / sizeof(kOps[0]);
 
@@ -104,12 +106,16 @@ const uint64_t kSpecials64[] = {
 inline uint32_t flush_sub(uint32_t x){ return (((x>>23)&0xFF)==0 && (x&0x7FFFFF)) ? (x&0x80000000u) : x; }
 inline uint64_t flush_sub64(uint64_t x){ return (((x>>52)&0x7FF)==0 && (x&0xFFFFFFFFFFFFFull)) ? (x&0x8000000000000000ull) : x; }
 
+inline uint32_t flush_sub16(uint32_t x){ return (((x>>10)&0x1F)==0) ? (x&~0x3FFu) : x; }
+
+uint64_t box16(uint32_t x) { return (kX64 ? 0xffffffffffff0000ull : 0xffff0000ull) | (x & 0xffff); }
 uint64_t box32(uint32_t x) { return kX64 ? (0xffffffff00000000ull | x) : x; }
 
 // The source operand register as the core presents it.
 uint64_t source(Fmt f, uint64_t r) {
     switch (f) {
     case F32: return box32(uint32_t(r));
+    case F16: return box16(uint32_t(r));
     case I32: case U32: return uint32_t(r);
     default:  return r;
     }
@@ -127,6 +133,7 @@ uint64_t golden(const Op& op, uint64_t a, uint32_t frm, uint32_t* ff) {
     case F32: {
         const uint32_t s = s_boxed ? a32 : 0x7fc00000u;
         switch (op.dst) {
+        case F16: return box16(rv_ftoh_s(!kX64 || (a >> 32) == 0xffffffffull ? a32 : 0x7fc00000u, frm, ff));
         case I32: return rv_ftoi_s(s, frm, ff);
         case U32: return rv_ftou_s(s, frm, ff);
         case I64: return rv_ftol_s(s, frm, ff);
@@ -134,6 +141,7 @@ uint64_t golden(const Op& op, uint64_t a, uint32_t frm, uint32_t* ff) {
         default:  return rv_ftod(s, frm, ff);
         }
     }
+    case F16: return box32(rv_htof_s(box16(a32) == a ? a32 : 0x7e00, frm, ff));
     case F64:
         switch (op.dst) {
         case I32: return rv_ftoi_d(a, frm, ff);
@@ -155,8 +163,9 @@ void drive(Device& dut, const Op& op, uint64_t a, uint32_t frm) {
     dut.is_f2f    = f2f;
     dut.is_signed = (ifmt == I32 || ifmt == I64);
     dut.is_int64  = !f2f && (ifmt == I64 || ifmt == U64);
-    dut.src_fmt   = (op.src == F64) || (is_int(op.src) && op.dst == F64);
-    dut.dst_fmt   = (op.dst == F64) || (is_int(op.dst) && op.src == F64);
+    auto fmt = [](Fmt f) { return f == F64 ? 1 : f == F16 ? 2 : 0; }; // FPU_FMT_*
+    dut.src_fmt   = fmt(is_int(op.src) ? op.dst : op.src);
+    dut.dst_fmt   = fmt(is_int(op.dst) ? op.src : op.dst);
     dut.dataa     = a;
     dut.mask      = 1;
 }
@@ -190,6 +199,28 @@ int main(int argc, char** argv) {
                 for (uint64_t a : kSpecials64)
                     tests.push_back({a, f, o});
             }
+            if (op.src == F16) {
+                for (uint32_t a = 0; a < 0x10000; ++a)
+                    tests.push_back({box16(a), f, o});
+                for (int b = 16; b < (kX64 ? 64 : 32); ++b) // one box bit missing
+                    tests.push_back({box16(0x3c00) & ~(1ull << b), f, o});
+            }
+            if (op.dst == F16) {
+                // each half, the tie above it, and their F32 neighbours
+                for (uint32_t a = 0; a < 0x10000; ++a) {
+                    if ((a & 0x7c00) == 0x7c00) continue;
+                    uint32_t ff;
+                    const uint32_t h = rv_htof_s(a, 0, &ff);
+                    const uint32_t up = (a & 0x7fff) == 0x7bff ? (h & 0x80000000u) | 0x47800000u : rv_htof_s(a + 1, 0, &ff);
+                    const uint32_t tie = rv_fmul_s(rv_fadd_s(h, up, 0, &ff), 0x3f000000u, 0, &ff);
+                    for (int d = -1; d <= 1; ++d) {
+                        if (h & 0x7fffffffu) tests.push_back({box32(h + d), f, o});
+                        tests.push_back({box32(tie + d), f, o});
+                    }
+                }
+                for (int b = 32; b < 64 && kX64; ++b)
+                    tests.push_back({box32(0x3f800000) & ~(1ull << b), f, o});
+            }
         }
         for (size_t i = 0; i < num_random; ++i) {
             uint64_t r = rng();
@@ -203,6 +234,10 @@ int main(int argc, char** argv) {
             }
             if (op.src == F32 && is_int(op.dst) && (i % 2) == 0) {
                 const uint32_t e = 127 - 2 + uint32_t(r >> 32) % 70u; // around the I32/I64 edges
+                r = (r & 0x807fffffu) | (e << 23);
+            }
+            if (op.dst == F16 && (i % 2) == 0) {
+                const uint32_t e = 127 - 27 + uint32_t(r >> 32) % 45u; // around the F16 range
                 r = (r & 0x807fffffu) | (e << 23);
             }
             tests.push_back({source(op.src, r), static_cast<uint32_t>(i % 5), o});
@@ -231,7 +266,10 @@ int main(int argc, char** argv) {
             uint64_t ga = t.a;
 #ifdef LEAN
             if (op.src == F32) {
-                ga = box32(flush_sub(uint32_t(t.a))); // DAZ float source
+                ga = (t.a & ~0xffffffffull) | flush_sub(uint32_t(t.a)); // DAZ float source
+            }
+            if (op.src == F16) {
+                ga = box16(t.a) == t.a ? box16(flush_sub16(uint32_t(t.a))) : t.a;
             }
             if (op.src == F64) {
                 ga = flush_sub64(t.a);

@@ -1,0 +1,21 @@
+# fcvt.s.h and fcvt.h.s (the two Zfhmin conversions; no other half-precision
+# instruction exists): all 65,536 halves, singles in every rounding mode, flags
+# and bad NaN boxes against a reference that does not use softfloat, and the same
+# through the kernel library, _Float16 and __half, on every FPU backend.
+category: half_cvt
+defaults:
+  tier: smoke
+  via: blackbox
+  touches: [hw/rtl/fpu, hw/dpi/dpi_float.cpp, sim/simx/fpu_unit.cpp, sw/common/rvfloats.cpp, sw/common/vx_cuda_fp.h, sw/kernel/src/vx_half.S]
+tests:
+- id: half_cvt-1
+  app: half_cvt
+  drivers: [simx, rtlsim]
+- id: half_cvt-std
+  app: half_cvt
+  drivers: [rtlsim]
+  configs: -DVX_CFG_FPU_TYPE_STD
+- id: half_cvt-dsp
+  app: half_cvt
+  drivers: [rtlsim]
+  configs: -DVX_CFG_FPU_TYPE_DSP

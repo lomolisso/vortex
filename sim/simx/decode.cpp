@@ -222,7 +222,12 @@ static op_string_t op_string(const Instr &instr) {
           std::abort();
         }
       }
-      case FpuType::F2F: return {fpuArgs.is_f64 ? "FCVT.D.S":"FCVT.S.D", ""};
+      case FpuType::F2F: {
+        if (fpuArgs.is_f16)   return {"FCVT.H.S", ""};
+        if (fpuArgs.is_f64)   return {"FCVT.D.S", ""};
+        if (fpuArgs.cvt == 2) return {"FCVT.S.H", ""};
+        return {"FCVT.S.D", ""};
+      }
       case FpuType::FCMP: {
         switch (fpuArgs.frm) {
         case 0: return {fpuArgs.is_f64 ? "FLE.D":"FLE.S", ""};
@@ -778,7 +783,7 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
   } break;
   case Opcode::FCI: {
     instr->set_fu_type(FUType::FPU);
-    instr->set_args(IntrFpuArgs{funct3, rs2, (funct7 & 0x1)});
+    instr->set_args(IntrFpuArgs{funct3, rs2, (funct7 & 0x1), ((funct7 & 0x3) == 0x2)});
     switch (funct7) {
     case 0x00: // RV32F: FADD.S
     case 0x01: // RV32D: FADD.D
@@ -822,8 +827,12 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       instr->set_src_reg(0, rs1, RegType::Float);
       instr->set_src_reg(1, rs2, RegType::Float);
       break;
-    case 0x20: // FCVT.S.D
+    case 0x20: // FCVT.S.D, FCVT.S.H
     case 0x21: // FCVT.D.S
+    case 0x22: // FCVT.H.S
+      // rs2 names the source format; every other one is an operation the machine does not have.
+      if ((funct7 == 0x20) ? (rs2 != 1 && rs2 != 2) : (rs2 != 0))
+        std::abort();
       instr->set_op_type(FpuType::F2F);
       instr->set_dest_reg(rd, RegType::Float);
       instr->set_src_reg(0, rs1, RegType::Float);
@@ -879,7 +888,7 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
     instr->set_op_type((op == Opcode::FMADD) ? FpuType::FMADD :
                      (op == Opcode::FMSUB) ? FpuType::FMSUB :
                      (op == Opcode::FNMADD) ? FpuType::FNMADD : FpuType::FNMSUB);
-    instr->set_args(IntrFpuArgs{funct3, funct2, (funct7 & 0x1)});
+    instr->set_args(IntrFpuArgs{funct3, funct2, (funct7 & 0x1), 0});
     instr->set_dest_reg(rd, RegType::Float);
     instr->set_src_reg(0, rs1, RegType::Float);
     instr->set_src_reg(1, rs2, RegType::Float);

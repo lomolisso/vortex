@@ -63,7 +63,7 @@ inline uint64_t nan_box16(uint32_t value) {
 #ifdef VX_CFG_XLEN_64
   return value | 0xffffffffffff0000;
 #else
-  return value;
+  return value | 0xffff0000;
 #endif
 }
 
@@ -103,7 +103,7 @@ inline bool is_nan_boxed16(uint64_t value) {
 #ifdef VX_CFG_XLEN_64
   return (uint64_t(value >> 16) == 0xffffffffffff);
 #else
-  return true;
+  return (uint16_t(value >> 16) == 0xffff);
 #endif
 }
 
