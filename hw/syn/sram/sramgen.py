@@ -22,6 +22,8 @@ ceil = lambda v, g: math.ceil(v / g - 1e-9) * g
 w, h = ceil(w, k['snap_x']), ceil(h, k['snap_y'])
 # access time at the reference input slew and output load; a cycle adds the time to restore the bitlines, whatever the size
 tacc = (k['t0'] + k['t_row'] * rows + k['t_col'] * cols) * k['port_access_factor'][ports] * k['speed']; cyc = tacc + k['t_restore'] * k['speed']
+# clk high: a share of the cycle, or what a drawn macro of this shape needs at the corner this kit file is for ("corner", tt without it)
+high = max(cyc * k['clk_high'], k.get('clk_high_ps', {}).get(f'{words}x{bits}_{ports}', {}).get(k.get('corner', 'tt'), 0))
 su, ho = ({n: v * k['speed'] for n, v in k[c].items()} for c in ('setup', 'hold')); kind = dict(ce='en', re='en', we='we', a='addr', ra='addr', wa='addr', d='data', wm='data')
 aw = math.ceil(math.log2(words)); name = f"sram_{words}x{bits}_{ports}_w{lanes}"
 if ports == '1r1w': pins = [('clk', 1, 'i'), ('re', 1, 'i'), ('ra', aw, 'i'), ('we', 1, 'i'), ('wm', lanes, 'i'), ('wa', aw, 'i'), ('d', bits, 'i'), ('q', bits, 'o')]
@@ -57,7 +59,7 @@ with open(f'{out}/{name}.lib', 'w') as o:
     o.write(f"  cell ({name}) {{\n    area : {w * h * s * s:.3f}; dont_touch : true; dont_use : true; interface_timing : true; is_macro_cell : true;\n    memory () {{ type : ram; address_width : {aw}; word_width : {bits}; }}\n")
     for n, b, d in pins:
         o.write(f"    {'bus' if b > 1 else 'pin'} ({n}) {{ " + (f"bus_type : {n}_t; " if b > 1 else ''))
-        if n == 'clk': o.write(f"direction : input; clock : true; capacitance : {k['c_clk']}; min_period : {cyc:.2f}; min_pulse_width_high : {cyc * k['clk_high']:.2f}; min_pulse_width_low : {cyc * k['clk_low']:.2f}; }}\n")
+        if n == 'clk': o.write(f"direction : input; clock : true; capacitance : {k['c_clk']}; min_period : {cyc:.2f}; min_pulse_width_high : {high:.2f}; min_pulse_width_low : {cyc * k['clk_low']:.2f}; }}\n")
         elif d == 'i':
             o.write(f"direction : input; capacitance : {k['c_in']};\n")
             for t, v in (('setup_rising', su[kind[n]]), ('hold_rising', ho[kind[n]])): o.write(f"      timing () {{ related_pin : \"clk\"; timing_type : {t}; rise_constraint (scalar) {{ values (\"{v:.2f}\"); }} fall_constraint (scalar) {{ values (\"{v:.2f}\"); }} }}\n")
