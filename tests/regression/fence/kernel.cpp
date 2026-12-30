@@ -136,6 +136,47 @@ static void storm(kernel_arg_t* arg) {
 	}
 }
 
+// The first warp of core 0 sends messages to the first warp of core 1: stores,
+// a fence, then the flag, written by a store or by an atomic in turns. The
+// reader polls with an atomic, and has never touched the lines it then loads:
+// they miss its L1, so a store that the fence overtook on its way to the
+// shared level reads as old.
+static void order(kernel_arg_t* arg) {
+	const uint32_t lane = threadIdx.x;
+	if (lane >= (uint32_t)vx_num_threads() || blockIdx.x > 1)
+		return;
+	auto rec  = (volatile uint32_t*)arg->rec_addr + (blockIdx.x * blockDim.x + lane) * ORDER_REC_WORDS;
+	auto data = (volatile uint8_t*)arg->src0_addr;
+	auto flag = (volatile uint32_t*)arg->ctrl_addr;
+	const uint32_t rounds = arg->storm_iters;
+	uint32_t stale = 0, timeouts = 0;
+	for (uint32_t r = 0; r < rounds; ++r) {
+		if (blockIdx.x == 0) {
+			for (uint32_t i = 0; i < ORDER_LINES; ++i)
+				data[order_offset(r, i, lane)] = order_value(r, i, lane);
+			vx_fence();
+			if (r & 1)
+				amo_add(&flag[lane], 1);
+			else
+				flag[lane] = r + 1;
+			// The next message waits for the reader, so nothing hides a late store.
+			while (amo_read(&flag[STORM_LINE_WORDS + lane]) != r + 1);
+		} else {
+			uint32_t polls = 0;
+			while (amo_read(&flag[lane]) != r + 1 && polls < arg->storm_budget)
+				++polls;
+			timeouts += (polls == arg->storm_budget);
+			for (uint32_t i = ORDER_LINES; i-- != 0;)
+				stale += (data[order_offset(r, i, lane)] != order_value(r, i, lane));
+			vx_fence();
+			amo_add(&flag[STORM_LINE_WORDS + lane], 1);
+		}
+	}
+	rec[ORDER_REC_STALE]   = stale;
+	rec[ORDER_REC_TIMEOUT] = timeouts;
+	rec[ORDER_REC_DONE]    = 1 + blockIdx.x;
+}
+
 #if VX_CFG_EXT_DLMEM_ENABLED
 #include <vx_dlmem.h>
 
@@ -203,6 +244,8 @@ static void cluster_mp(cluster_arg_t* arg) {
 __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
 	if (arg->mode == FENCE_MODE_STORM) {
 		storm(arg);
+	} else if (arg->mode == FENCE_MODE_ORDER) {
+		order(arg);
 #if VX_CFG_EXT_DLMEM_ENABLED
 	} else if (arg->mode == FENCE_MODE_CLUSTER) {
 		cluster_mp((cluster_arg_t*)arg);

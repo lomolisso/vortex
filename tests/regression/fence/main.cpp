@@ -9,6 +9,10 @@
 //             cycles, so a timer starved by the fences fails the run instead
 //             of hanging it, and so does a done flag that a fence never makes
 //             visible.
+//   -t order: core 0 sends core 1 -n messages (default 32) of scattered stores
+//             behind a fence and a flag; the stores and the fence leave a
+//             two-port L1 through different ports. Needs an L1 per core and a
+//             shared cache.
 //   -x cluster: DLMEM. Clusters of -c blocks (default 2, DEFAULT policy, so
 //             on different cores) pass -n messages (default 16) in pairs
 //             through global memory with vx_fence_cluster(); the reader's L1
@@ -58,7 +62,7 @@ kernel_arg_t kernel_arg = {};
 
 static void show_usage() {
    std::cout << "Vortex Test." << std::endl;
-   std::cout << "Usage: [-k: kernel] [-t vecadd|storm] [-n words (vecadd), timed iterations (storm) or messages (cluster)]"
+   std::cout << "Usage: [-k: kernel] [-t vecadd|storm|order] [-n words (vecadd), timed iterations (storm) or messages (cluster)]"
              << " [-b storm fencer budget in cycles, default 20000]"
              << " [-x cluster|cluster-parity] [-c cluster size, default 2] [-h: help]" << std::endl;
 }
@@ -92,6 +96,8 @@ static void parse_args(int argc, char **argv) {
         mode = FENCE_MODE_VECADD;
       } else if (strcmp(optarg, "storm") == 0) {
         mode = FENCE_MODE_STORM;
+      } else if (strcmp(optarg, "order") == 0) {
+        mode = FENCE_MODE_ORDER;
       } else {
         show_usage();
         exit(-1);
@@ -372,6 +378,71 @@ static int run_storm(uint32_t num_cores, uint32_t num_warps, uint32_t num_thread
 }
 
 
+static int run_order(uint32_t num_cores, uint32_t num_warps, uint32_t num_threads) {
+  uint64_t isa_flags = 0;
+  RT_CHECK(vx_device_query(device, VX_CAPS_ISA_FLAGS, &isa_flags));
+  if ((isa_flags & VX_ISA_STD_A) == 0 || num_cores < 2 || num_threads > STORM_LINE_WORDS) {
+    std::cout << "Error: order needs the A extension, two cores and at most " << STORM_LINE_WORDS
+              << " threads per warp" << std::endl;
+    return 1;
+  }
+  const uint32_t rounds = count ? count : 32;
+  const uint32_t total_threads = num_cores * num_warps * num_threads;
+  kernel_arg.mode         = FENCE_MODE_ORDER;
+  kernel_arg.storm_iters  = rounds;
+  kernel_arg.storm_budget = 1u << 16;
+
+  // Offsets count from a 128-byte boundary.
+  std::vector<uint8_t>  h_data(rounds * ORDER_BYTES + 128, ORDER_FILL);
+  std::vector<uint32_t> h_flag(2 * STORM_LINE_WORDS + 32, 0);
+  std::vector<uint32_t> h_rec(total_threads * ORDER_REC_WORDS, 0);
+  const uint64_t flag_size = h_flag.size() * sizeof(uint32_t);
+  const uint64_t rec_size  = h_rec.size() * sizeof(uint32_t);
+  RT_CHECK(vx_buffer_create(device, h_data.size(), VX_MEM_READ_WRITE, &src0_buffer));
+  RT_CHECK(vx_buffer_address(src0_buffer, &kernel_arg.src0_addr));
+  RT_CHECK(vx_buffer_create(device, flag_size, VX_MEM_READ_WRITE, &ctrl_buffer));
+  RT_CHECK(vx_buffer_address(ctrl_buffer, &kernel_arg.ctrl_addr));
+  RT_CHECK(vx_buffer_create(device, rec_size, VX_MEM_READ_WRITE, &rec_buffer));
+  RT_CHECK(vx_buffer_address(rec_buffer, &kernel_arg.rec_addr));
+  const uint64_t shift = -kernel_arg.src0_addr & 127;
+  kernel_arg.src0_addr += shift;
+  kernel_arg.ctrl_addr = (kernel_arg.ctrl_addr + 127) & ~uint64_t(127);
+  RT_CHECK(vx_enqueue_write(queue, src0_buffer, 0, h_data.data(), h_data.size(), 0, nullptr, nullptr));
+  RT_CHECK(vx_enqueue_write(queue, ctrl_buffer, 0, h_flag.data(), flag_size, 0, nullptr, nullptr));
+  RT_CHECK(vx_enqueue_write(queue, rec_buffer, 0, h_rec.data(), rec_size, 0, nullptr, nullptr));
+  launch_and_read(total_threads, h_rec.data(), rec_buffer, rec_size);
+  RT_CHECK(vx_enqueue_read(queue, h_data.data(), src0_buffer, 0, h_data.size(), 0, nullptr, nullptr));
+  RT_CHECK(vx_queue_finish(queue, VX_TIMEOUT_INFINITE));
+
+  int errors = 0;
+  uint32_t stale = 0, timeouts = 0, lost = 0, clobbered = 0;
+  for (uint32_t lane = 0; lane < num_threads; ++lane) {
+    const uint32_t* w = &h_rec[lane * ORDER_REC_WORDS];
+    const uint32_t* r = &h_rec[(num_warps * num_threads + lane) * ORDER_REC_WORDS];
+    if (w[ORDER_REC_DONE] != 1 || r[ORDER_REC_DONE] != 2) {
+      std::cout << "error: lane " << lane << " did not finish" << std::endl;
+      ++errors;
+    }
+    stale    += r[ORDER_REC_STALE];
+    timeouts += r[ORDER_REC_TIMEOUT];
+    for (uint32_t m = 0; m < rounds; ++m) {
+      for (uint32_t i = 0; i < ORDER_LINES; ++i)
+        lost += (h_data[shift + order_offset(m, i, lane)] != order_value(m, i, lane));
+    }
+  }
+  for (uint32_t m = 0; m < rounds; ++m) {
+    for (uint32_t i = 0; i < ORDER_LINES; ++i) {
+      for (uint32_t lane = 0; lane < num_threads; ++lane)
+        h_data[shift + order_offset(m, i, lane)] = ORDER_FILL;
+    }
+  }
+  for (uint8_t b : h_data)
+    clobbered += (b != ORDER_FILL);
+  std::cout << "order: " << rounds << " messages of " << ORDER_LINES * num_threads << " bytes, " << stale
+            << " stale, " << lost << " lost, " << clobbered << " clobbered, " << timeouts << " flags never came" << std::endl;
+  return errors + stale + lost + clobbered + timeouts;
+}
+
 static int run_cluster(uint32_t num_threads) {
   uint64_t isa_flags = 0, num_cores = 0, num_clusters = 0, max_cluster = 0;
   RT_CHECK(vx_device_query(device, VX_CAPS_ISA_FLAGS, &isa_flags));
@@ -503,6 +574,7 @@ int main(int argc, char *argv[]) {
   RT_CHECK(vx_module_get_kernel(module_, "main", &kernel));
 
   int errors = (mode == FENCE_MODE_STORM)   ? run_storm(num_cores, num_warps, num_threads)
+             : (mode == FENCE_MODE_ORDER)   ? run_order(num_cores, num_warps, num_threads)
              : (mode == FENCE_MODE_CLUSTER) ? run_cluster(num_threads)
              : run_vecadd(total_warps * num_threads);
 
@@ -513,7 +585,7 @@ int main(int argc, char *argv[]) {
   if (errors != 0) {
     std::cout << "Found " << std::dec << errors << " errors!" << std::endl;
     std::cout << "FAILED!" << std::endl;
-    return errors;
+    return 1; // an exit code keeps only the low byte of the count
   }
 
   std::cout << "PASSED!" << std::endl;

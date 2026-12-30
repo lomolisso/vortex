@@ -81,6 +81,12 @@ ifneq (,$(filter -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE=1 -DVX_CFG_
 	RTL_INCLUDE += -I$(RTL_DIR)/dlmem
 endif
 
+# Add NoC sources
+ifneq (,$(filter -DVX_CFG_NOC_ADAPTER_ENABLE -DVX_CFG_NOC_ADAPTER_ENABLE=1 -DVX_CFG_NOC_ADAPTER_ENABLED=1, $(XCONFIGS)))
+	RTL_PKGS += $(RTL_DIR)/noc/VX_noc_pkg.sv
+	RTL_INCLUDE += -I$(RTL_DIR)/noc
+endif
+
 # Add RTU extension sources
 ifneq (,$(filter -DVX_CFG_EXT_RTU_ENABLE -DVX_CFG_EXT_RTU_ENABLE=1 -DVX_CFG_EXT_RTU_ENABLED=1, $(XCONFIGS)))
 	RTL_PKGS += $(RTL_DIR)/rtu/VX_rtu_pkg.sv

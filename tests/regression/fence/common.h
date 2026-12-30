@@ -6,7 +6,31 @@
 #define FENCE_MODE_VECADD  0
 #define FENCE_MODE_STORM   1
 #define FENCE_MODE_CLUSTER 2
+#define FENCE_MODE_ORDER   3
 
+// Order mode: a message is ORDER_LINES scattered stores to lines 128 bytes
+// apart, the upper 64-byte half of each, so all of them leave a two-port L1
+// through the port that the fence and the flag do not use. No line is used twice.
+// Two lanes store bytes 9 apart, which one request carries with a byte mask;
+// every byte between the stores must keep ORDER_FILL.
+#define ORDER_FILL    0xA5
+#define ORDER_LINES   16
+#define ORDER_STRIDE  128
+#define ORDER_BYTES   (ORDER_LINES * ORDER_STRIDE)
+
+// Per-thread record of the order mode.
+#define ORDER_REC_DONE     0  // 1 writer, 2 reader
+#define ORDER_REC_STALE    1  // reader: bytes read after the flag that were still old
+#define ORDER_REC_TIMEOUT  2  // reader: messages whose flag never came
+#define ORDER_REC_WORDS    4
+
+static inline uint32_t order_offset(uint32_t round, uint32_t line, uint32_t lane) {
+  return round * ORDER_BYTES + line * ORDER_STRIDE + 64 + (lane * 9) % 64;
+}
+
+static inline uint8_t order_value(uint32_t round, uint32_t line, uint32_t lane) {
+  return (uint8_t)(1 + (round * 7 + line * 3 + lane) % 128);  // never ORDER_FILL
+}
 
 // One 256-byte line per block, wider than any cache line.
 #define CLUSTER_LINE_WORDS 64

@@ -35,6 +35,9 @@
 #include "launch_tree.h"
 #include "dlmem/dlmem_xbar.h"
 #endif
+#ifdef VX_CFG_NOC_ADAPTER_ENABLE
+#include "noc_adapter.h"
+#endif
 
 using namespace vortex;
 
@@ -155,6 +158,24 @@ public:
     }
 #endif
 
+#ifdef VX_CFG_NOC_ADAPTER_ENABLE
+    // Each requester's ports to the L2: an SM's own on the H100 SM path, else
+    // all ports of a socket, over which its caches spread their lines.
+    std::vector<std::shared_ptr<NocMemPath>> noc_paths;
+    constexpr uint32_t kNocUnits = VX_CFG_H100_SM_ENABLED ? VX_CFG_SOCKET_SIZE : 1;
+    constexpr uint32_t kNocPorts = VX_CFG_L1_MEM_PORTS / kNocUnits;
+    // Over several ports the L1 sends a fence without waiting for older stores
+    // in the other ports' output buffers, and a slow link keeps them there.
+    static_assert(kNocPorts == 1 || VX_CFG_NOC_LINK_SER * VX_CFG_NOC_LINK_CLK_DIV <= VX_CFG_NOC_LINK_CLK_MUL,
+      "network adapters: a requester with several memory ports needs links of a flit per cycle, or its fence passes older stores");
+    for (uint32_t i = 0; i < sockets_per_cluster * kNocUnits; ++i) {
+      uint32_t cores = VX_CFG_SOCKET_SIZE / kNocUnits;
+      NocPort port{simobject_->id() * sockets_per_cluster * cores_per_socket_ + i * cores, cores};
+      noc_paths.push_back(std::make_shared<NocMemPath>(name + "-noc" + std::to_string(i),
+                                                       std::vector<NocPort>(kNocPorts, port)));
+    }
+#endif
+
     // Create l2cache
 
     snprintf(sname, 100, "%s-l2cache", name.c_str());
@@ -181,6 +202,31 @@ public:
       (VX_CFG_L2_ENABLED != 0) && (VX_CFG_L3_ENABLED == 0) && (VX_CFG_NUM_CLUSTERS == 1),
     });
 
+    // The L2's demand port and what the requesters above it bind to.
+    auto l2_req_in = [&](uint32_t port) -> SimChannel<MemReq>* {
+    #ifdef VX_CFG_NOC_ADAPTER_ENABLE
+      return &noc_paths.at(port / kNocPorts)->req_in(port % kNocPorts);
+    #else
+      return &l2cache_->core_req_in.at(port);
+    #endif
+    };
+    auto l2_rsp_out = [&](uint32_t port) -> SimChannel<MemRsp>& {
+    #ifdef VX_CFG_NOC_ADAPTER_ENABLE
+      return noc_paths.at(port / kNocPorts)->rsp_out(port % kNocPorts);
+    #else
+      return l2cache_->core_rsp_out.at(port);
+    #endif
+    };
+#ifdef VX_CFG_NOC_ADAPTER_ENABLE
+    for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
+      auto& path = noc_paths.at(i / kNocPorts);
+      if (i % kNocPorts == 0)
+        path->create_reply();
+      path->req_out(i % kNocPorts).bind(&l2cache_->core_req_in.at(i));
+      l2cache_->core_rsp_out.at(i).bind(&path->rsp_in(i % kNocPorts));
+    }
+    noc_paths_ = noc_paths;
+#endif
 
     // connect l2cache memory interface
     for (uint32_t i = 0; i < VX_CFG_L2_MEM_PORTS; ++i) {
@@ -211,15 +257,15 @@ public:
     }
     // L2 arb outputs → l2cache (after all rows are bound).
     for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
-      l2arb->ReqOut.at(i).bind(&l2cache_->core_req_in.at(i));
-      l2cache_->core_rsp_out.at(i).bind(&l2arb->RspIn.at(i));
+      l2arb->ReqOut.at(i).bind(l2_req_in(i));
+      l2_rsp_out(i).bind(&l2arb->RspIn.at(i));
     }
 #else
     // No cluster-resident gfx caches: direct sockets → L2.
     for (uint32_t i = 0; i < sockets_per_cluster; ++i) {
       for (uint32_t j = 0; j < VX_CFG_L1_MEM_PORTS; ++j) {
-        sockets_.at(i)->mem_req_out.at(j).bind(&l2cache_->core_req_in.at(i * VX_CFG_L1_MEM_PORTS + j));
-        l2cache_->core_rsp_out.at(i * VX_CFG_L1_MEM_PORTS + j).bind(&sockets_.at(i)->mem_rsp_in.at(j));
+        sockets_.at(i)->mem_req_out.at(j).bind(l2_req_in(i * VX_CFG_L1_MEM_PORTS + j));
+        l2_rsp_out(i * VX_CFG_L1_MEM_PORTS + j).bind(&sockets_.at(i)->mem_rsp_in.at(j));
       }
     }
 #endif // cluster-resident gfx caches
@@ -707,6 +753,9 @@ private:
   std::vector<Socket::Ptr>    sockets_;
   std::vector<core_barrier_t> gbarriers_;
   Cache::Ptr                  l2cache_;
+#ifdef VX_CFG_NOC_ADAPTER_ENABLE
+  std::vector<std::shared_ptr<NocMemPath>> noc_paths_;
+#endif
   uint32_t                    cores_per_socket_;
 #ifdef DXA_TMAP_L2_ENABLE
   TmapL2::Ptr                 tmap_l2_;

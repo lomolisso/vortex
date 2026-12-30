@@ -265,7 +265,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     // Socket memory output buses (socket arb output tag width)
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH (L2_TAG_WIDTH)
+        .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
     ) socket_mem_bus_if[L2_SOCKET_REQS]();
 
 `ifdef VX_CFG_EXT_RASTER_ENABLE
@@ -351,9 +351,65 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     // writes off it. The whole OM path -- steer, ingress, arb, cores -- lives there.
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH (L2_TAG_WIDTH)
+        .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
     ) gfx_l2_out_bus_if [L2_SOCKET_REQS]();
+`endif
 
+`ifdef VX_CFG_NOC_ADAPTER_ENABLE
+    // Sockets reach the L2 as packets over credited links. A requester is what
+    // orders its own stores: a socket's L1, or an SM.
+`ifdef VX_CFG_H100_SM_ENABLE
+    localparam NOC_RQST_PORTS = 1;
+`else
+    localparam NOC_RQST_PORTS = L1_MEM_PORTS;
+`endif
+    localparam NOC_RQSTS      = L2_SOCKET_REQS / NOC_RQST_PORTS;
+    localparam NOC_RQST_CORES = (NUM_SOCKETS * `VX_CFG_SOCKET_SIZE) / NOC_RQSTS;
+
+    // Over several ports the L1 sends a fence without waiting for older stores
+    // in the other ports' output buffers, and a slow link keeps them there.
+    `STATIC_ASSERT((NOC_RQST_PORTS == 1) || (`VX_CFG_NOC_LINK_SER * `VX_CFG_NOC_LINK_CLK_DIV <= `VX_CFG_NOC_LINK_CLK_MUL),
+        ("network adapters: a requester with several memory ports needs links of a flit per cycle, or its fence passes older stores"))
+
+    wire [NOC_RQSTS-1:0] noc_busy;
+
+    for (genvar r = 0; r < NOC_RQSTS; ++r) begin : g_noc_path
+        VX_mem_bus_if #(
+            .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
+            .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
+        ) noc_sm_bus_if[NOC_RQST_PORTS]();
+
+        VX_mem_bus_if #(
+            .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
+            .TAG_WIDTH (L2_TAG_WIDTH)
+        ) noc_l2_bus_if[NOC_RQST_PORTS]();
+
+        for (genvar p = 0; p < NOC_RQST_PORTS; ++p) begin : g_ports
+        `ifdef VX_CFG_EXT_OM_ENABLE
+            `ASSIGN_VX_MEM_BUS_IF (noc_sm_bus_if[p], gfx_l2_out_bus_if[r * NOC_RQST_PORTS + p]);
+        `else
+            `ASSIGN_VX_MEM_BUS_IF (noc_sm_bus_if[p], socket_mem_bus_if[r * NOC_RQST_PORTS + p]);
+        `endif
+            `ASSIGN_VX_MEM_BUS_IF (per_socket_mem_bus_if[r * NOC_RQST_PORTS + p], noc_l2_bus_if[p]);
+        end
+
+        VX_noc_mem_path #(
+            .INSTANCE_ID   (`SFORMATF(("%s-noc%0d", INSTANCE_ID, r))),
+            .NUM_PORTS     (NOC_RQST_PORTS),
+            .DATA_SIZE     (`VX_CFG_L1_LINE_SIZE),
+            .TAG_IN_WIDTH  (SOCKET_MEM_ARB_TAG_WIDTH),
+            .TAG_OUT_WIDTH (L2_TAG_WIDTH),
+            .CORE_BASE     (CLUSTER_ID * NUM_SOCKETS * `VX_CFG_SOCKET_SIZE + r * NOC_RQST_CORES),
+            .CORES         (NOC_RQST_CORES)
+        ) noc_path (
+            .clk       (clk),
+            .reset     (reset),
+            .sm_bus_if (noc_sm_bus_if),
+            .l2_bus_if (noc_l2_bus_if),
+            .busy      (noc_busy[r])
+        );
+    end
+`elsif VX_CFG_EXT_OM_ENABLE
     for (genvar i = 0; i < L2_SOCKET_REQS; ++i) begin : g_socket_l2
         `ASSIGN_VX_MEM_BUS_IF (per_socket_mem_bus_if[i], gfx_l2_out_bus_if[i]);
     end
@@ -524,7 +580,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
         VX_mem_bus_if #(
             .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-            .TAG_WIDTH (L2_TAG_WIDTH)
+            .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
         ) cpc_mem_bus_if[TPCS_PER_CPC * L1_MEM_PORTS]();
 
     `ifdef VX_CFG_VM_ENABLE
@@ -755,11 +811,14 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `else
     `BUFFER_EX(busy_r, dcr_bus_if.req_valid | (|per_socket_busy) | mmu_busy, 1'b1, 1, (NUM_SOCKETS > 1));
 `endif
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // The gang table stays busy until its last release has left.
-    assign busy = busy_r | dcr_bus_if.req_valid | launch_link_busy | gang_busy;
-`else
-    assign busy = busy_r | dcr_bus_if.req_valid | launch_link_busy;
-`endif
+    assign busy = busy_r | dcr_bus_if.req_valid | launch_link_busy
+    `ifdef VX_CFG_EXT_DLMEM_ENABLE
+                | gang_busy
+    `endif
+    `ifdef VX_CFG_NOC_ADAPTER_ENABLE
+                | (| noc_busy)
+    `endif
+                ;
 
 endmodule

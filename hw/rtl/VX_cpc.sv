@@ -74,7 +74,7 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         // the socket's array ports go through local arrays.
         VX_mem_bus_if #(
             .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-            .TAG_WIDTH (L2_TAG_WIDTH)
+            .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
         ) socket_mem_bus_if[L1_MEM_PORTS]();
 
         for (genvar m = 0; m < L1_MEM_PORTS; ++m) begin : g_mem

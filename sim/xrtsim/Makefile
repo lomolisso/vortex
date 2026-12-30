@@ -119,6 +119,12 @@ ifneq (,$(filter -DVX_CFG_EXT_DLMEM_ENABLE, $(XCONFIGS)))
 	RTL_INCLUDE += -I$(RTL_DIR)/dlmem
 endif
 
+# Add NoC sources
+ifneq (,$(filter -DVX_CFG_NOC_ADAPTER_ENABLE, $(XCONFIGS)))
+	RTL_PKGS += $(RTL_DIR)/noc/VX_noc_pkg.sv
+	RTL_INCLUDE += -I$(RTL_DIR)/noc
+endif
+
 # Add TEX extension sources
 ifneq (,$(filter -DVX_CFG_EXT_TEX_ENABLE, $(XCONFIGS)))
 	RTL_PKGS += $(RTL_DIR)/tex/VX_tex_pkg.sv

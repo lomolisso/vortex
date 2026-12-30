@@ -318,14 +318,14 @@ module VX_graphics import VX_gpu_pkg::*
     // ocache, which owns its own disjoint L2 input port.
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH (L2_TAG_WIDTH)
+        .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
     ) om_aperture_bus_if [L2_SOCKET_REQS]();
 
     for (genvar i = 0; i < L2_SOCKET_REQS; ++i) begin : g_om_steer
         VX_om_steer #(
             .INSTANCE_ID (`SFORMATF(("cluster%0d-om-steer%0d", CLUSTER_ID, i))),
             .DATA_SIZE   (`VX_CFG_L1_LINE_SIZE),
-            .TAG_WIDTH   (L2_TAG_WIDTH),
+            .TAG_WIDTH   (SOCKET_MEM_ARB_TAG_WIDTH),
             .OUT_BUF     (3)
         ) om_steer (
             .clk       (clk),
@@ -340,7 +340,7 @@ module VX_graphics import VX_gpu_pkg::*
         VX_om_ingress #(
             .INSTANCE_ID (`SFORMATF(("cluster%0d-om-ingress%0d", CLUSTER_ID, i))),
             .DATA_SIZE   (`VX_CFG_L1_LINE_SIZE),
-            .TAG_WIDTH   (L2_TAG_WIDTH),
+            .TAG_WIDTH   (SOCKET_MEM_ARB_TAG_WIDTH),
             .NUM_LANES   (OM_CORE_LANES),
             .OUT_BUF     (3)
         ) om_ingress (

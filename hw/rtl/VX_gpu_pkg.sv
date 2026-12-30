@@ -2401,7 +2401,15 @@ package VX_gpu_pkg;
     localparam L2_MEM_PORTS         = `VX_CFG_L2_MEM_PORTS;
 
     // Core request tag bits (socket arb output width)
+`ifdef VX_CFG_NOC_ADAPTER_ENABLE
+    // Requests come out of packets (VX_link_to_mem): the packet's tag, the node
+    // {partition, kind, index} that gets the reply, and the line's sectors.
+    localparam L2_TAG_WIDTH         = UUID_WIDTH + `MAX(12, SOCKET_MEM_ARB_TAG_WIDTH - UUID_WIDTH)
+                                    + `UP(`CLOG2(`VX_CFG_NUM_PARTITIONS)) + 2
+                                    + `UP(`CLOG2(`MAX(NUM_TOTAL_CORES, `VX_CFG_NUM_SLICES) / `VX_CFG_NUM_PARTITIONS)) + 4;
+`else
     localparam L2_TAG_WIDTH         = SOCKET_MEM_ARB_TAG_WIDTH;
+`endif
 
     // TLB miss/fill fabric id widths. The id starts as the L1 miss-station slot
     // and each arb level prepends its grant index so fills route back exactly.

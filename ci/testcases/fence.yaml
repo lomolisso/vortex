@@ -46,6 +46,43 @@ tests:
     shape: {clusters: 2, cores: 2, l2cache: true, l3cache: true}
     args: "-tstorm"
     tier: full
+  # Two cores with an L1 each pass messages through the L2: scattered stores
+  # that leave the L1 through one port, a fence and a flag through the other.
+  # A store lost, late or wider than its bytes fails. Then the same over the
+  # network adapters, with the default links and with slow ones (four beats per
+  # flit at a quarter of the clock; one memory port, since the adapters refuse
+  # several on slow links), and mixed traffic over the adapters. The adapters'
+  # fence hold is tested by hw-noc-adapter: the L1 walk and the flag's own trip
+  # hide a store that is only a few flits late here.
+  - id: order-1x2-l2
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SOCKET_SIZE=1"
+    shape: {cores: 2, l2cache: true}
+    args: "-torder"
+  - id: order-1x2-l2-noc
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NOC_ADAPTER_ENABLE"
+    shape: {cores: 2, l2cache: true}
+    args: "-torder"
+    touches: &fence_noc_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv,
+              sw/common/packet_ref.h, sw/common/link_ref.h, sim/simx/mem, sim/simx/cluster.cpp,
+              tests/regression/fence]
+  - id: order-1x2-l2-noc-slow
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NOC_ADAPTER_ENABLE -DVX_CFG_NOC_LINK_SER=4 -DVX_CFG_NOC_LINK_CLK_DIV=4 -DVX_CFG_NOC_LINK_STAGES=1 -DVX_CFG_DCACHE_NUM_BANKS=1"
+    shape: {cores: 2, l2cache: true}
+    args: "-torder"
+    touches: *fence_noc_touches
+  - id: storm-1x2-l2-noc
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_NOC_ADAPTER_ENABLE"
+    shape: {cores: 2, l2cache: true}
+    args: "-tstorm"
+    touches: *fence_noc_touches
   # Cluster-scope fence (DLMEM, XLEN 64): pairs of blocks of one cluster, on
   # different cores, pass messages through global memory with
   # vx_fence_cluster(); the reader's L1 holds the previous message, so a fence

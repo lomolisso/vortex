@@ -668,6 +668,15 @@ VX_CFG_DLMEM_INGRESS_SLOTS = 4
 VX_CFG_N5_SLOT_BYTES = "expr: $VX_CFG_DCACHE_SECTOR_SIZE"    # 13/spec.md §9.2
 VX_CFG_N5_LINE_BYTES = "expr: $VX_CFG_DCACHE_LINE_SIZE"      # 13/spec.md §9.2
 
+[noc]
+# The packets of hw/rtl/noc between the L1s' memory ports and the L2, through an adapter at each end of a credited link.
+VX_CFG_NOC_ADAPTER_ENABLE = false
+# The link: phits per flit, flops each way, and its clock as the core's divided by DIV or multiplied by MUL (VX_link).
+VX_CFG_NOC_LINK_SER     = 1
+VX_CFG_NOC_LINK_STAGES  = 0
+VX_CFG_NOC_LINK_CLK_DIV = 1
+VX_CFG_NOC_LINK_CLK_MUL = 1
+
 [rtu]
 # RTU (Ray-Tracing Unit)
 VX_CFG_NUM_RTU_CORES       = "expr: up($VX_CFG_SOCKET_SIZE / 4)"

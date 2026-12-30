@@ -8,6 +8,7 @@ DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(ad
 # The H100 SM path's units: RV64 only, listed once their directory exists.
 H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
+NOC_UNITS := noc_link noc_packet noc_adapter
 
 all:
 	$(MAKE) -C ram
@@ -35,6 +36,7 @@ all:
 	$(MAKE) -C cp_axi_path
 	$(MAKE) -C cp_dma
 	$(MAKE) -C cp_core
+	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) &&) true
 	$(MAKE) -C fma_unit
 	$(MAKE) -C fdiv_unit
 	$(MAKE) -C fsqrt_unit
@@ -69,6 +71,7 @@ run:
 	$(MAKE) -C cp_axi_path run
 	$(MAKE) -C cp_dma run
 	$(MAKE) -C cp_core run
+	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) run &&) true
 	$(MAKE) -C fma_unit run
 	$(MAKE) -C fdiv_unit run
 	$(MAKE) -C fsqrt_unit run
@@ -903,6 +906,7 @@ clean:
 	$(MAKE) -C cp_axi_path clean
 	$(MAKE) -C cp_dma clean
 	$(MAKE) -C cp_core clean
+	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(MAKE) -C fma_unit clean
 	$(MAKE) -C fdiv_unit clean
 	$(MAKE) -C fsqrt_unit clean
@@ -999,6 +1003,52 @@ ifeq ($(XLEN),64)
 else
 	@echo "run-sm-port: the H100 SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
+
+# The network's link (VX_link): random stalls at 0, 1, 3 and 7 stages, 1:1, 2:1
+# and 4:1, link clocks of 1/4 to 2 per core cycle and short credits, cycle for
+# cycle against link_ref.h; then the SimX link against the same model.
+run-noc-link:
+	$(MAKE) -C noc_link run
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_link run
+
+# The packet format and the four policy modules against packet_ref.h, on the
+# built-in shape and with 1, 2 and 4 partitions of 64 SMs.
+NOC_SHAPE := -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 \
+	-DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_SLICES_PER_LTC=4
+define noc_packet_case
+	$(MAKE) -C noc_packet clean
+	$(MAKE) -C noc_packet run CONFIGS="$(1)"
+endef
+run-noc-packet:
+	$(call noc_packet_case,)
+ifeq ($(XLEN),64)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_PARTITION=4)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_PARTITION=4)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_PARTITION=2)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_PARTITION=4 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
+endif
+	$(MAKE) -C noc_packet clean
+
+# The two adapters back to back (VX_noc_mem_path) between today's memory buses:
+# what enters leaves unchanged, at the link's rate; the built-in shape, then the
+# H100 SM path with float atomics. Then the fence over several ports in SimX, on
+# full-rate links and on slow ones.
+define noc_adapter_case
+	$(MAKE) -C noc_adapter clean
+	$(MAKE) -C noc_adapter run $(1)
+endef
+define noc_adapter_simx
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_adapter clean
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_adapter run CONFIGS="$(1)"
+endef
+run-noc-adapter:
+	$(call noc_adapter_case,)
+ifeq ($(XLEN),64)
+	$(call noc_adapter_case,CONFIGS="$(H100_SM_BASE) -DVX_CFG_L2_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_FPAMO_ENABLE")
+endif
+	$(MAKE) -C noc_adapter clean
+	$(call noc_adapter_simx,)
+	$(call noc_adapter_simx,-DVX_CFG_NOC_LINK_SER=2 -DVX_CFG_NOC_LINK_STAGES=3)
 
 # The front end's PEs; the benches and their SimX twins build with the switch on. Each bench's
 # CSV must equal its twin's row for row (the twins check themselves against the goldens):

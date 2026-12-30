@@ -445,6 +445,25 @@ tests:
     xlen: [64]
     run: "make -C tests/unittest/sm_port run CONFIGS='-DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_DLMEM_ENABLE'"
     touches: *e12_port_touches
+  # The on-chip network's link, packet format and the adapters to today's memory
+  # bus: the link cycle for cycle against link_ref.h in RTL and SimX, the format
+  # and the four policy modules against packet_ref.h at 1, 2 and 4 partitions,
+  # and both adapters back to back between two memory buses.
+  - id: hw-noc-link
+    via: script
+    run: "make -C hw/unittest run-noc-link"
+    touches: [hw/rtl/noc, hw/rtl/libs, sw/common/link_ref.h, hw/unittest/noc_link, hw/unittest/Makefile,
+              sim/simx/mem/noc_link.h, tests/unittest/noc_link]
+  - id: hw-noc-packet
+    via: script
+    run: "make -C hw/unittest run-noc-packet"
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h,
+              hw/unittest/noc_packet, hw/unittest/Makefile, VX_config.toml]
+  - id: hw-noc-adapter
+    via: script
+    run: "make -C hw/unittest run-noc-adapter"
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, hw/unittest/noc_adapter,
+              hw/unittest/Makefile, VX_config.toml, sim/simx/mem/noc_adapter.h, sim/simx/mem/noc_link.h, tests/unittest/noc_adapter]
   # The front end's PEs (benches and twins build with VX_CFG_H100_FE_ENABLE): the uniform
   # datapath (UR file, scoreboard UR mask, operand substitution, uniform PE) and the warp-op
   # unit, each bench's CSV equal to its SimX twin's, the twins equal to their goldens.
