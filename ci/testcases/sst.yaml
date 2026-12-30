@@ -2,7 +2,6 @@
 # build + host/python runner). Expand into native specs in a later pass.
 category: sst
 defaults:
-  xlen: [32, 64]
   tier: nightly
 tests:
   - id: legacy

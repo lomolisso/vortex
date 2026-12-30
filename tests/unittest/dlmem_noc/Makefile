@@ -5,8 +5,6 @@ PROJECT := dlmem_noc
 
 SIMX_DIR := $(ROOT_DIR)/sim/simx
 
-CONFIGS := $(if $(findstring -DVX_CFG_EXT_DLMEM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_DLMEM_ENABLE)
-
 .PHONY: all run clean
 
 all:

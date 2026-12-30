@@ -17,14 +17,12 @@ all:
 	$(MAKE) -C cache
 	$(MAKE) -C core
 	$(MAKE) -C issue
-	$(MAKE) -C local_mem
 	$(MAKE) -C lmem_switch
 	$(MAKE) -C mem_unit
 	$(MAKE) -C tcu_fedp
 	$(MAKE) -C cta_dispatcher
 	$(MAKE) -C kmu
 	$(MAKE) -C dxa_core
-	$(MAKE) -C tcu_unit
 	$(MAKE) -C cp_arbiter
 	$(MAKE) -C cp_engine
 	$(MAKE) -C cp_launch
@@ -52,14 +50,12 @@ run:
 	$(MAKE) -C cache run
 	$(MAKE) -C core run
 	$(MAKE) -C issue run
-	$(MAKE) -C local_mem run
 	$(MAKE) -C lmem_switch run
 	$(MAKE) -C mem_unit run
 	$(MAKE) -C tcu_fedp run
 	$(MAKE) -C cta_dispatcher run
 	$(MAKE) -C kmu run
 	$(MAKE) -C dxa_core run
-	$(MAKE) -C tcu_unit run
 	$(MAKE) -C cp_arbiter run
 	$(MAKE) -C cp_engine run
 	$(MAKE) -C cp_launch run
@@ -88,73 +84,33 @@ run-fpu:
 	$(MAKE) -C fcvt_unit run
 	$(MAKE) -C fdivsqrt_unit run
 
-# Local memory — LSU atomics racing the DMA row port, executed with the A
-# extension, again with Zacas so the compare-and-swap operand path is covered,
-# and once with atomics off so the load/store/DMA path runs with the atomic
-# hardware compiled out.
-# Each config rebuilds: CONFIGS is not a make dependency of the testbench.
-LMEM_BASE := -DVX_CFG_EXT_A_ENABLE
-define lmem_case
-	$(MAKE) -C local_mem clean
-	$(MAKE) -C local_mem CONFIGS="$(1)"
-	$(MAKE) -C local_mem run CONFIGS="$(1)"
-endef
+MBAR_LMEM := -DVX_CFG_EXT_A_ENABLE
 # The LSU-side global/local switch, at each LSU lane count: mixed-lane
-# requests under independent port back-pressure (one lane cannot mix, so it
-# covers the single-port paths), and the widest attribute with Zacas.
+# requests under independent port back-pressure, and the widest attribute with
+# Zacas.
 define lmem_switch_case
 	$(MAKE) -C lmem_switch clean
 	$(MAKE) -C lmem_switch CONFIGS="$(1)"
 	$(MAKE) -C lmem_switch run CONFIGS="$(1)"
 endef
-# With DLMEM (RV64 only) the switch gains its remote leg and round-robin
-# response merge, the local memory a store-acknowledging ingress input and
-# per-bank commit reports of every LSU-input access, and the memory unit is
-# linted with all of them wired. With mbarriers the banks also run the mbarrier
-# ops against mbar_ref, with the drop and noComplete operand flags, and report
-# their waiter events; an input behind a second crossbar (the cp.async lanes')
-# shares each bank round-robin; and each erroneous op must stop the last build with its
-# assert; the final clean keeps a plain `run` from reusing it. Then the
-# mbarrier waiter table (run-mbar-waiters).
-DLMEM_LMEM := -DVX_CFG_EXT_DLMEM_ENABLE
-MBAR_LMEM  := $(DLMEM_LMEM) $(LMEM_BASE) -DVX_CFG_EXT_MBAR_ENABLE
+# The memory unit is linted with the switch's remote leg, the store-acknowledging
+# ingress input and the commit reports wired. The shared-memory array itself is
+# tested by run-lmem-banks and run-sm-sram.
 run-lmem:
-	$(call lmem_case,$(LMEM_BASE))
-	$(call lmem_case,$(LMEM_BASE) -DVX_CFG_EXT_ZACAS_ENABLE)
-	$(call lmem_case,)
-	$(call lmem_switch_case,-DVX_CFG_NUM_LSU_LANES=1)
-	$(call lmem_switch_case,-DVX_CFG_NUM_LSU_LANES=2)
-	$(call lmem_switch_case,-DVX_CFG_NUM_LSU_LANES=4 $(LMEM_BASE) -DVX_CFG_EXT_ZACAS_ENABLE)
+	$(call lmem_switch_case,-DVX_CFG_NUM_LSU_LANES=16)
+	$(call lmem_switch_case,-DVX_CFG_NUM_LSU_LANES=32)
+	$(call lmem_switch_case,-DVX_CFG_NUM_LSU_LANES=16 $(MBAR_LMEM) -DVX_CFG_EXT_ZACAS_ENABLE)
 ifeq ($(XLEN),64)
-	$(call lmem_case,$(DLMEM_LMEM) $(LMEM_BASE))
-	$(call lmem_case,$(DLMEM_LMEM) $(LMEM_BASE) -DVX_CFG_EXT_ZACAS_ENABLE)
-	$(call lmem_case,$(DLMEM_LMEM))
-	$(call lmem_case,$(MBAR_LMEM))
-	! local_mem/local_mem --neg=underflow > local_mem/neg_underflow.log 2>&1
-	grep -q "mbarrier pending underflow" local_mem/neg_underflow.log
-	! local_mem/local_mem --neg=txrange > local_mem/neg_txrange.log 2>&1
-	grep -q "mbarrier tx out of range" local_mem/neg_txrange.log
-	! local_mem/local_mem --neg=align > local_mem/neg_align.log 2>&1
-	grep -q "mbarrier op is not a naturally aligned doubleword" local_mem/neg_align.log
-	! local_mem/local_mem --neg=nocomplete > local_mem/neg_nocomplete.log 2>&1
-	grep -q "mbarrier.arrive.noComplete would complete the phase" local_mem/neg_nocomplete.log
-	! local_mem/local_mem --neg=dropzero > local_mem/neg_dropzero.log 2>&1
-	grep -q "mbarrier.arrive_drop would leave no expected arrivals" local_mem/neg_dropzero.log
-	$(MAKE) -C local_mem clean
 	$(MAKE) run-mbar-waiters
-	$(call lmem_switch_case,$(DLMEM_LMEM) -DVX_CFG_NUM_LSU_LANES=1)
-	$(call lmem_switch_case,$(DLMEM_LMEM) -DVX_CFG_NUM_LSU_LANES=2)
-	$(call lmem_switch_case,$(DLMEM_LMEM) -DVX_CFG_NUM_LSU_LANES=4 $(LMEM_BASE) -DVX_CFG_EXT_ZACAS_ENABLE)
-	$(MAKE) -C mem_unit lint CONFIGS="$(DLMEM_LMEM) $(LMEM_BASE)"
-	$(MAKE) -C mem_unit lint CONFIGS="$(DLMEM_LMEM) $(LMEM_BASE) -DVX_CFG_ISSUE_WIDTH=2"
 	$(MAKE) -C mem_unit lint CONFIGS="$(MBAR_LMEM)"
+	$(MAKE) -C mem_unit lint CONFIGS="$(MBAR_LMEM) -DVX_CFG_ISSUE_WIDTH=2"
 endif
 
 # The mbarrier waiter table (RV64 only): directed release timings (wake on a
 # flip, the time limit, every warp on one object and on many, a retire racing a
 # flip, ...) and random try_wait lifecycles checked cycle by cycle against a
-# model of the table. At the default time limit; with no suspension at all, 16
-# warps and 8 banks; at a short limit, so the random runs reach it often, also
+# model of the table. At the default time limit; with no suspension at all and 16
+# warps; at a short limit, so the random runs reach it often, also
 # with 8 warps and two LSU blocks. An insert for a retired warp must stop the last
 # build with its assert; the final clean keeps a plain `run` from reusing it.
 # $(1)=CONFIGS $(2)=OPTS
@@ -166,7 +122,7 @@ endef
 run-mbar-waiters:
 ifeq ($(XLEN),64)
 	$(call mbar_waiters_case,,--seed=1 --cycles=5000)
-	$(call mbar_waiters_case,-DVX_CFG_MBAR_SUSPEND_CYCLES=0 -DVX_CFG_NUM_WARPS=16 -DVX_CFG_LMEM_NUM_BANKS=8,--seed=2)
+	$(call mbar_waiters_case,-DVX_CFG_MBAR_SUSPEND_CYCLES=0 -DVX_CFG_NUM_WARPS=16,--seed=2)
 	$(call mbar_waiters_case,-DVX_CFG_MBAR_SUSPEND_CYCLES=24,--seed=3)
 	$(call mbar_waiters_case,-DVX_CFG_MBAR_SUSPEND_CYCLES=24 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=2 \
 		-DVX_CFG_NUM_LSU_BLOCKS=2,--seed=4)
@@ -180,7 +136,7 @@ endif
 # The DXA completion unit (RV64 only, DXA with mbarriers): directed release and
 # complete_tx timings, bursts of last beats, the two modes behind a stalled head,
 # a full queue holding the DMA port's last beat, then random traffic against a
-# model of the queue; at the default shape, with 8 warps, 8 banks and a 256 KB
+# model of the queue; at the default shape, with 8 warps and a 256 KB
 # local memory, and with 2 warps (the shallowest queue). A beat or complete_tx
 # for a freed or re-admitted slot, and an mbarrier outside the issuing block,
 # must stop the last build with their asserts; the final clean keeps a plain
@@ -194,7 +150,7 @@ endef
 run-dxa-completion:
 ifeq ($(XLEN),64)
 	$(call dxa_completion_case,,--seed=1)
-	$(call dxa_completion_case,-DVX_CFG_NUM_WARPS=8 -DVX_CFG_LMEM_NUM_BANKS=8 -DVX_CFG_LMEM_LOG_SIZE=18,--seed=2)
+	$(call dxa_completion_case,-DVX_CFG_NUM_WARPS=8 -DVX_CFG_LMEM_LOG_SIZE=18,--seed=2)
 	$(call dxa_completion_case,-DVX_CFG_NUM_WARPS=2,--seed=3)
 	! dxa_completion/dxa_completion --neg=retired > dxa_completion/neg_retired.log 2>&1
 	grep -q "DXA write into a retired CTA slot" dxa_completion/neg_retired.log
@@ -210,8 +166,7 @@ else
 endif
 
 # DXA bulk copies (RV64 only, DXA with mbarriers): the engine reads each
-# source line from the issuer's local memory with a word narrower than, as wide
-# as and wider than the line, under request back-pressure and in-order
+# source line from the issuer's local memory under request back-pressure and in-order
 # responses after a random delay; every local-memory byte and each copy's
 # completion beat are checked. The final clean keeps a plain `run` from reusing
 # the build.
@@ -223,9 +178,8 @@ define dxa_bulk_case
 endef
 run-dxa-bulk:
 ifeq ($(XLEN),64)
-	$(call dxa_bulk_case,-DVX_CFG_LMEM_NUM_BANKS=4)
-	$(call dxa_bulk_case,-DVX_CFG_LMEM_NUM_BANKS=8)
-	$(call dxa_bulk_case,-DVX_CFG_LMEM_NUM_BANKS=16 -DVX_CFG_NUM_WARPS=8)
+	$(call dxa_bulk_case,)
+	$(call dxa_bulk_case,-DVX_CFG_NUM_WARPS=8)
 	$(MAKE) -C dxa_core clean
 else
 	@echo "run-dxa-bulk: mbarriers are RV64 only; nothing to run at XLEN $(XLEN)"
@@ -237,8 +191,9 @@ endif
 # free slot) and the zero fill of every cp-size x src-size x offset; then random
 # copies, commits, waits and arrives against out-of-order lane acks, checking
 # every written byte, each arrive after the warp's earlier copies, each unlock
-# against the groups pending. At the default shape (7 slots), with 8 warps (the
-# FIFO and boundaries fill), with two and four packets per warp, and 8 lanes.
+# against the groups pending. At the default shape, with 8 warps (the FIFO
+# and boundaries fill), with 7 slots (they fill), with two packets per warp, and
+# with 16 threads.
 # $(1)=CONFIGS
 define cpa_unit_case
 	$(MAKE) -C cpa_unit clean
@@ -250,9 +205,10 @@ run-cpa-unit:
 ifeq ($(XLEN),64)
 	$(call cpa_unit_case,)
 	$(call cpa_unit_case,-DVX_CFG_NUM_WARPS=8)
-	$(call cpa_unit_case,-DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_LSU_LANES=4)
-	$(call cpa_unit_case,-DVX_CFG_NUM_THREADS=8)
-	$(call cpa_unit_case,-DVX_CFG_NUM_WARPS=16 -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_LSU_LANES=4)
+	$(call cpa_unit_case,-DVX_CFG_LSU_PENDING_SIZE=8)
+	$(call cpa_unit_case,-DVX_CFG_NUM_LSU_LANES=16)
+	$(call cpa_unit_case,-DVX_CFG_NUM_THREADS=16)
+	$(call cpa_unit_case,-DVX_CFG_NUM_WARPS=16 -DVX_CFG_NUM_LSU_LANES=16)
 	$(MAKE) -C cpa_unit clean
 else
 	@echo "run-cpa-unit: mbarriers are RV64 only; nothing to run at XLEN $(XLEN)"
@@ -262,7 +218,7 @@ endif
 # (a satisfied wait pulses its unlock at T+1, a completion at T satisfies a
 # waiting warp's unlock at T+2, a commit at T gives the next operation the new
 # group's seq at T+1, a completed head retires at T+2), the stalls at 63
-# operations in the open group and at 8 committed groups, and the release
+# operations in the open group and with every group number committed, and the release
 # order of two ready warps; then random operations, commits and waits of every
 # warp against out-of-order read and write completions, every cycle compared
 # with a model of the rule and every unlock checked against the warp's groups.
@@ -276,7 +232,7 @@ endef
 run-bg-unit:
 ifeq ($(XLEN),64)
 	$(call bg_unit_case,)
-	$(call bg_unit_case,-DVX_CFG_NUM_WARPS=8)
+	$(call bg_unit_case,-DVX_CFG_NUM_WARPS=8 -DVX_CFG_BULK_GROUPS=8)
 	$(call bg_unit_case,-DVX_CFG_NUM_WARPS=16 -DVX_CFG_NUM_THREADS=16)
 	$(MAKE) -C bg_unit clean
 else
@@ -285,12 +241,12 @@ endif
 
 # CTA launch path: the KMU's cluster walk under launch-bus back-pressure, and
 # the dispatcher's slot placement across launches checked against SimX's
-# per-launch pointer reset, with 4 and 8 CTA slots. With DLMEM (RV64 only) both
+# per-launch pointer reset, with 4 and 8 CTA slots. Both
 # also carry the cluster rank to the CSR read-back, up to the largest cluster
 # (8 cores) and with a 256 KB local memory; the KMU carries the sticky cluster
 # policy, and the dispatcher takes pinned blocks into their forced slots, writes
 # every block's peer row, and reports each pinned block's CTA_DONE event once,
-# holding its slot until the event leaves. The H100 builds cap the slots at
+# holding its slot until the event leaves. Two builds cap the slots at
 # MAX_CTAS_PER_SM (SM_MAX_BLOCKS 4 of 8 warps). The refill gap of every launch
 # kind is the retirement path's own, and the KMU walk issues a block per cycle.
 define cta_case
@@ -305,11 +261,10 @@ run-cta:
 	$(call cta_case,)
 	$(call cta_case,-DVX_CFG_NUM_WARPS=8)
 ifeq ($(XLEN),64)
-	$(call cta_case,-DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_SM_MAX_BLOCKS=4)
-	$(call cta_case,-DVX_CFG_EXT_DLMEM_ENABLE)
-	$(call cta_case,-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=8)
-	$(call cta_case,-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_WARPS=8 -DVX_CFG_LMEM_LOG_SIZE=18)
-	$(call cta_case,-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_WARPS=8 \
+	$(call cta_case,-DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_SM_MAX_BLOCKS=4)
+	$(call cta_case,-DVX_CFG_NUM_CORES=8)
+	$(call cta_case,-DVX_CFG_NUM_WARPS=8 -DVX_CFG_LMEM_LOG_SIZE=18)
+	$(call cta_case,-DVX_CFG_NUM_THREADS=16 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_WARPS=8 \
 		-DVX_CFG_SM_MAX_BLOCKS=4)
 endif
 
@@ -322,10 +277,10 @@ endif
 include $(VORTEX_HOME)/tests/unittest/cluster_dispatch/shapes.mk
 define cluster_dispatch_case
 	$(MAKE) -C cluster_dispatch clean
-	$(MAKE) -C cluster_dispatch CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(CD_$(1))"
-	$(MAKE) -C cluster_dispatch run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(CD_$(1))" OPTS="--csv=rtl_$(1).csv"
+	$(MAKE) -C cluster_dispatch CONFIGS="$(CD_$(1))"
+	$(MAKE) -C cluster_dispatch run CONFIGS="$(CD_$(1))" OPTS="--csv=rtl_$(1).csv"
 	$(MAKE) -C $(ROOT_DIR)/sim/simx DESTDIR=$(CURDIR)/cluster_dispatch/simx_$(1) \
-		$(CURDIR)/cluster_dispatch/simx_$(1)/cluster_dispatch_test CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(CD_$(1))"
+		$(CURDIR)/cluster_dispatch/simx_$(1)/cluster_dispatch_test CONFIGS="$(CD_$(1))"
 	cluster_dispatch/simx_$(1)/cluster_dispatch_test --csv=cluster_dispatch/simx_$(1).csv
 	diff -q cluster_dispatch/rtl_$(1).csv cluster_dispatch/simx_$(1).csv || \
 		{ diff cluster_dispatch/rtl_$(1).csv cluster_dispatch/simx_$(1).csv | head -20; false; }
@@ -366,10 +321,10 @@ endif
 DLMEM_NOC_SIMX := $(ROOT_DIR)/sim/simx/dlmem_noc_test
 define dlmem_noc_case
 	$(MAKE) -C dlmem_noc clean
-	$(MAKE) -C dlmem_noc CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3)
-	$(MAKE) -C dlmem_noc run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3) \
+	$(MAKE) -C dlmem_noc CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3)
+	$(MAKE) -C dlmem_noc run CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3) \
 		OPTS="--seed=$(3)"
-	$(MAKE) -C dlmem_noc run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3) \
+	$(MAKE) -C dlmem_noc run CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3) \
 		OPTS="--mode=latency --csv=latency_c$(1)_s$(2)_w$(3).csv"
 	$(DLMEM_NOC_SIMX) --shape=$(shell expr $(1) / $(2))x$(2) --mode=latency --dataw=$(3) \
 		--csv=dlmem_noc/simx_latency_c$(1)_s$(2)_w$(3).csv
@@ -416,17 +371,20 @@ endif
 # releases, warp and block exits, all mixed) and both latencies, at 1 core, 2x2,
 # 4x2 and 16x4; a warp that arrives twice in one phase must stop the run.
 # $(1)=NUM_CORES $(2)=SOCKET_SIZE $(3)=NUM_WARPS $(4)=DLMEM_MAX_CLUSTER
-# $(5)=LMEM_LOG_SIZE $(6)=seed $(7)=other CONFIGS $(8)=SimX twin (default: the shared one)
-CTA_GANG_SIMX := cta_gang/simx/cta_gang_test
+# $(5)=LMEM_LOG_SIZE $(6)=seed $(7)=other CONFIGS
+# The placement's caps are build-time, so each shape builds its own SimX twin.
 define cta_gang_case
+	$(MAKE) -C $(ROOT_DIR)/sim/simx DESTDIR=$(CURDIR)/cta_gang/simx_h$(6) $(CURDIR)/cta_gang/simx_h$(6)/cta_gang_test \
+		CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2) \
+		-DVX_CFG_NUM_WARPS=$(3) -DVX_CFG_DLMEM_MAX_CLUSTER=$(4) -DVX_CFG_LMEM_LOG_SIZE=$(5) -DVX_CFG_L2_ENABLE $(7)"
 	$(MAKE) -C cta_gang clean
-	$(MAKE) -C cta_gang CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=$(1) \
+	$(MAKE) -C cta_gang CONFIGS="-DVX_CFG_NUM_CORES=$(1) \
 		-DVX_CFG_SOCKET_SIZE=$(2) -DVX_CFG_NUM_WARPS=$(3) -DVX_CFG_DLMEM_MAX_CLUSTER=$(4) -DVX_CFG_LMEM_LOG_SIZE=$(5) $(7)"
-	$(MAKE) -C cta_gang run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=$(1) \
+	$(MAKE) -C cta_gang run CONFIGS="-DVX_CFG_NUM_CORES=$(1) \
 		-DVX_CFG_SOCKET_SIZE=$(2) -DVX_CFG_NUM_WARPS=$(3) -DVX_CFG_DLMEM_MAX_CLUSTER=$(4) -DVX_CFG_LMEM_LOG_SIZE=$(5) $(7)" \
 		OPTS="--seed=$(6) --csv=placement_c$(1)s$(2)w$(3)m$(4)_$(6).csv --cbar-csv=cbar_c$(1)s$(2)w$(3)m$(4)_$(6).csv \
 		--cbarx-csv=cbarx_c$(1)s$(2)w$(3)m$(4)_$(6).csv"
-	$(or $(8),$(CTA_GANG_SIMX)) --shape=$(1),$(2),$(3),$(4),$(5) --csv=cta_gang/simx_placement_c$(1)s$(2)w$(3)m$(4)_$(6).csv \
+	cta_gang/simx_h$(6)/cta_gang_test --shape=$(1),$(2),$(3),$(4),$(5) --csv=cta_gang/simx_placement_c$(1)s$(2)w$(3)m$(4)_$(6).csv \
 		--cbar-csv=cta_gang/simx_cbar_c$(1)s$(2)w$(3)m$(4)_$(6).csv \
 		--cbarx-csv=cta_gang/simx_cbarx_c$(1)s$(2)w$(3)m$(4)_$(6).csv
 	python3 $(VORTEX_HOME)/hw/unittest/cta_gang/compare_placement.py \
@@ -439,36 +397,27 @@ endef
 # $(1)=CONFIGS $(2)=seed
 define bar_unit_case
 	$(MAKE) -C bar_unit clean
-	$(MAKE) -C bar_unit CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(1)"
-	$(MAKE) -C bar_unit run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(1)" OPTS="--seed=$(2)"
-endef
-# The H100 shapes' timing knobs and policy are build-time, so each builds its own SimX twin.
-define cta_gang_h100_case
-	$(MAKE) -C $(ROOT_DIR)/sim/simx DESTDIR=$(CURDIR)/cta_gang/simx_h$(6) $(CURDIR)/cta_gang/simx_h$(6)/cta_gang_test \
-		CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2) \
-		-DVX_CFG_NUM_WARPS=$(3) -DVX_CFG_DLMEM_MAX_CLUSTER=$(4) -DVX_CFG_LMEM_LOG_SIZE=$(5) $(7)"
-	$(call cta_gang_case,$(1),$(2),$(3),$(4),$(5),$(6),-DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16 $(7),cta_gang/simx_h$(6)/cta_gang_test)
+	$(MAKE) -C bar_unit CONFIGS="$(1)"
+	$(MAKE) -C bar_unit run CONFIGS="$(1)" OPTS="--seed=$(2)"
 endef
 run-dlmem-gang:
 ifeq ($(XLEN),64)
-	$(MAKE) -C $(ROOT_DIR)/sim/simx DESTDIR=$(CURDIR)/cta_gang/simx $(CURDIR)/$(CTA_GANG_SIMX) \
-		CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE"
-	$(call cta_gang_case,1,1,4,1,14,1,)
-	$(call cta_gang_case,2,1,4,2,14,2,)
-	$(call cta_gang_case,2,2,8,2,14,3,)
-	$(call cta_gang_case,4,2,4,2,14,4,)
-	$(call cta_gang_case,4,4,8,4,14,5,)
-	$(call cta_gang_case,8,2,4,8,14,6,)
-	$(call cta_gang_case,8,4,8,4,14,7,)
-	$(call cta_gang_case,8,1,8,8,14,8,)
-	$(call cta_gang_case,4,2,4,4,14,9,-DVX_CFG_NUM_CLUSTERS=2)
-	$(call cta_gang_case,6,2,4,3,14,10,)
-	$(call cta_gang_case,4,2,16,4,17,11,-DVX_CFG_NUM_THREADS=8)
-	$(call cta_gang_case,16,4,4,16,14,12,)
+	$(call cta_gang_case,1,1,4,1,18,1,)
+	$(call cta_gang_case,2,1,4,2,18,2,)
+	$(call cta_gang_case,2,2,8,2,18,3,)
+	$(call cta_gang_case,4,2,4,2,18,4,)
+	$(call cta_gang_case,4,4,8,4,18,5,)
+	$(call cta_gang_case,8,2,4,8,18,6,)
+	$(call cta_gang_case,8,4,8,4,18,7,)
+	$(call cta_gang_case,8,1,8,8,18,8,)
+	$(call cta_gang_case,4,2,4,4,18,9,-DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_L3_ENABLE)
+	$(call cta_gang_case,6,2,4,3,18,10,)
+	$(call cta_gang_case,4,2,16,4,18,11,-DVX_CFG_NUM_THREADS=16)
+	$(call cta_gang_case,16,4,4,16,18,12,)
 	$(call cta_gang_case,16,4,8,16,18,13,)
-	$(call cta_gang_h100_case,4,1,4,4,18,14,-DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=2)
-	$(call cta_gang_h100_case,4,2,4,4,18,15,-DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2)
-	$(call cta_gang_h100_case,16,2,16,16,18,16,-DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_SMS_PER_TPC=2)
+	$(call cta_gang_case,4,1,4,4,18,14,-DVX_CFG_NUM_THREADS=16 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=2)
+	$(call cta_gang_case,4,2,4,4,18,15,-DVX_CFG_NUM_THREADS=16 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2)
+	$(call cta_gang_case,16,2,16,16,18,16,-DVX_CFG_NUM_THREADS=16 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_SMS_PER_TPC=2)
 	$(call bar_unit_case,-DVX_CFG_NUM_CORES=1 -DVX_CFG_SOCKET_SIZE=1,1)
 	! bar_unit/bar_unit --mode=twice > bar_unit/twice.log 2>&1
 	grep -q "warp arrived twice at the cluster barrier in one phase" bar_unit/twice.log
@@ -484,7 +433,7 @@ endif
 # against dlmem_ref::translate on the shared vectors, then on random traffic.
 # The shapes span every window size (LMEM_LOG 14..18), MAX_CLUSTER 1, 2, 3, 4,
 # 8 and 16, core fields wider than the rank field (NCC 6, 8 and 16 over MAX 3,
-# 4 and 8), second-cluster core ids, 1 to 8 lanes, 1 and 2 blocks, and Zacas.
+# 4 and 8), second-cluster core ids, 16 and 32 lanes, 1 and 2 blocks, and Zacas.
 # NCC 6 has no vectors, so it runs random traffic only. The full runs also feed
 # a model of the LSU scheduler's queue, stressing back-pressure and handoffs,
 # and every run models the core's remote-access and local-access trackers, so
@@ -505,12 +454,12 @@ endif
 # $(1)=CONFIGS $(2)=CORE_ID $(3)=OOB_ASSERT $(4)=OPTS $(5),$(6)=OPTS of extra runs
 define dlmem_xlate_case
 	$(MAKE) -C dlmem_xlate clean
-	$(MAKE) -C dlmem_xlate CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(1)" CORE_ID=$(2) OOB_ASSERT=$(3)
-	$(if $(4),$(MAKE) -C dlmem_xlate run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(1)" CORE_ID=$(2) OOB_ASSERT=$(3) \
+	$(MAKE) -C dlmem_xlate CONFIGS="$(1)" CORE_ID=$(2) OOB_ASSERT=$(3)
+	$(if $(4),$(MAKE) -C dlmem_xlate run CONFIGS="$(1)" CORE_ID=$(2) OOB_ASSERT=$(3) \
 		OPTS="$(4)")
-	$(if $(5),$(MAKE) -C dlmem_xlate run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(1)" CORE_ID=$(2) OOB_ASSERT=$(3) \
+	$(if $(5),$(MAKE) -C dlmem_xlate run CONFIGS="$(1)" CORE_ID=$(2) OOB_ASSERT=$(3) \
 		OPTS="$(5)")
-	$(if $(6),$(MAKE) -C dlmem_xlate run CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(1)" CORE_ID=$(2) OOB_ASSERT=$(3) \
+	$(if $(6),$(MAKE) -C dlmem_xlate run CONFIGS="$(1)" CORE_ID=$(2) OOB_ASSERT=$(3) \
 		OPTS="$(6)")
 endef
 run-dlmem-xlate:
@@ -522,10 +471,10 @@ ifeq ($(XLEN),64)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_WARPS=8 \
 		-DVX_CFG_LMEM_LOG_SIZE=16 -DVX_CFG_ISSUE_WIDTH=2,2,0,--seed=3,--mode=remote)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_WARPS=8 \
-		-DVX_CFG_NUM_THREADS=8 -DVX_CFG_LMEM_LOG_SIZE=18,5,0,--seed=4)
+		-DVX_CFG_NUM_THREADS=16 -DVX_CFG_LMEM_LOG_SIZE=18,5,0,--seed=4)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=4 -DVX_CFG_NUM_WARPS=16 \
 		-DVX_CFG_DLMEM_MAX_CLUSTER=4 -DVX_CFG_LMEM_LOG_SIZE=17 -DVX_CFG_ISSUE_WIDTH=2 \
-		-DVX_CFG_NUM_LSU_LANES=2,6,0,--seed=5)
+		-DVX_CFG_NUM_LSU_LANES=16,6,0,--seed=5)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_NUM_CORES=16 -DVX_CFG_SOCKET_SIZE=4 \
 		-DVX_CFG_NUM_WARPS=16 -DVX_CFG_DLMEM_MAX_CLUSTER=8 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE \
 		-DVX_CFG_EXT_ZACAS_ENABLE,25,0,--seed=6)
@@ -536,13 +485,13 @@ ifeq ($(XLEN),64)
 		-DVX_CFG_EXT_ZACAS_ENABLE,25,0,--mode=random --seed=14)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_NUM_CORES=6 -DVX_CFG_SOCKET_SIZE=2 \
 		-DVX_CFG_NUM_WARPS=4 -DVX_CFG_DLMEM_MAX_CLUSTER=3 -DVX_CFG_LMEM_LOG_SIZE=15 \
-		-DVX_CFG_NUM_LSU_LANES=1,10,0,--mode=random --seed=7)
+		-DVX_CFG_NUM_LSU_LANES=16,10,0,--mode=random --seed=7)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_WARPS=4 \
 		-DVX_CFG_LMEM_LOG_SIZE=14,1,1,--mode=random --no-oob --seed=8)
 	! dlmem_xlate/dlmem_xlate --mode=oob > dlmem_xlate/oob.log 2>&1
 	grep -q "DLMEM access out of bounds" dlmem_xlate/oob.log
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_WARPS=4 \
-		-DVX_CFG_LMEM_LOG_SIZE=14 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE,1,0,--seed=9,--mode=mbar,--mode=mbar-remote)
+		-DVX_CFG_LMEM_LOG_SIZE=14 -DVX_CFG_EXT_A_ENABLE,1,0,--seed=9,--mode=mbar,--mode=mbar-remote)
 	! dlmem_xlate/dlmem_xlate --mode=mbar-global > dlmem_xlate/mbar_global.log 2>&1
 	grep -q "mbarrier op on a global address" dlmem_xlate/mbar_global.log
 	! dlmem_xlate/dlmem_xlate --mode=mbar-remote-wait > dlmem_xlate/mbar_remote_wait.log 2>&1
@@ -552,14 +501,14 @@ ifeq ($(XLEN),64)
 	! dlmem_xlate/dlmem_xlate --mode=mbar-samecore-wait > dlmem_xlate/mbar_samecore_wait.log 2>&1
 	grep -q "remote mbarrier wait is not supported" dlmem_xlate/mbar_samecore_wait.log
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_WARPS=8 \
-		-DVX_CFG_LMEM_LOG_SIZE=16 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE,2,0,--seed=11,--mode=mbar,--mode=remote)
+		-DVX_CFG_LMEM_LOG_SIZE=16 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE,2,0,--seed=11,--mode=mbar,--mode=remote)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_WARPS=4 \
 		-DVX_CFG_LMEM_LOG_SIZE=14,0,0,--mode=remote,--mode=fence,--mode=rl)
 	$(MAKE) -C dlmem_xlate clean
-	$(MAKE) -C core lint CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=1"
-	$(MAKE) -C core lint CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \
+	$(MAKE) -C core lint CONFIGS="-DVX_CFG_NUM_CORES=1"
+	$(MAKE) -C core lint CONFIGS="-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \
 		-DVX_CFG_ISSUE_WIDTH=2"
-	$(MAKE) -C core lint CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=4"
+	$(MAKE) -C core lint CONFIGS="-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=4"
 endif
 
 # Network endpoints: every core's egress, ingress and store tracker of one
@@ -569,9 +518,9 @@ endif
 # then the fixed latency schedule, whose CSV must match the SimX endpoints' run
 # of the same schedule packet for packet. The last build has the remote LR/SC
 # assert on and must abort; the final clean keeps a plain `run` from reusing it.
-# $(1)=shape tag of the SimX test (sockets, socket size, LSU blocks, LSU lanes)
+# $(1)=shape tag of the SimX test (sockets, socket size, LSU blocks, x LSU lanes)
 # $(2)=that shape's CONFIGS $(3)=seed
-DLMEM_EP_CFG  := -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE
+DLMEM_EP_CFG := -DVX_CFG_EXT_A_ENABLE
 DLMEM_EP_SIMX := $(ROOT_DIR)/tests/unittest/dlmem_ep
 define dlmem_ep_case
 	$(MAKE) -C dlmem_ep clean
@@ -602,7 +551,7 @@ define dlmem_ep_rows_case
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)" OPTS="--mode=rows-random --seed=$(3)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)" OPTS="--mode=random --seed=$(3)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)" OPTS="--mode=rows --csv=rows_$(1).csv"
-	$(MAKE) -C $(DLMEM_EP_SIMX) run SHAPES=$(1) CONFIGS="$(DLMEM_EP_ROWS_CFG) -DVX_CFG_EXT_MBAR_ENABLE" \
+	$(MAKE) -C $(DLMEM_EP_SIMX) run SHAPES=$(1) CONFIGS="$(DLMEM_EP_ROWS_CFG)" \
 		OPTS="--mode=rows --csv=$(CURDIR)/dlmem_ep/simx_rows_$(1).csv"
 	python3 $(VORTEX_HOME)/hw/unittest/dlmem_ep/compare_latency.py \
 		dlmem_ep/rows_$(1).csv dlmem_ep/simx_rows_$(1).csv
@@ -625,33 +574,33 @@ define dlmem_ep_async_case
 endef
 run-dlmem-ep:
 ifeq ($(XLEN),64)
-	$(call dlmem_ep_case,s1214,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4,1)
-	$(call dlmem_ep_case,s1422,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=4 -DVX_CFG_ISSUE_WIDTH=2 \
-		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=2,2)
-	$(call dlmem_ep_case,s2114,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=4,3)
-	$(call dlmem_ep_case,s2224,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
-		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=4,4)
-	$(call dlmem_ep_case,s4112,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=2,5)
-	$(call dlmem_ep_case,s4214,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4,6)
-	$(call dlmem_ep_case,s2214z,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4 \
+	$(call dlmem_ep_case,s121x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,1)
+	$(call dlmem_ep_case,s142x16,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=4 -DVX_CFG_ISSUE_WIDTH=2 \
+		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=16,2)
+	$(call dlmem_ep_case,s211x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=32,3)
+	$(call dlmem_ep_case,s222x32,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
+		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=32,4)
+	$(call dlmem_ep_case,s411x16,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=16,5)
+	$(call dlmem_ep_case,s421x32,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,6)
+	$(call dlmem_ep_case,s221x32z,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32 \
 		-DVX_CFG_EXT_ZACAS_ENABLE,7)
 	$(MAKE) -C dlmem_ep clean
 	$(MAKE) -C dlmem_ep CONFIGS="$(DLMEM_EP_CFG) -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2" LRSC_ASSERT=1
 	! dlmem_ep/dlmem_ep --mode=lrsc > dlmem_ep/lrsc_assert.log 2>&1
 	grep -q "remote LR/SC is not supported" dlmem_ep/lrsc_assert.log
-	$(call dlmem_ep_rows_case,s1214,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4,11)
-	$(call dlmem_ep_rows_case,s2114,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=4,12)
-	$(call dlmem_ep_rows_case,s2224,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
-		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=4,13)
-	$(call dlmem_ep_rows_case,s4214,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4,14)
+	$(call dlmem_ep_rows_case,s121x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,11)
+	$(call dlmem_ep_rows_case,s211x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=32,12)
+	$(call dlmem_ep_rows_case,s222x32,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
+		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=32,13)
+	$(call dlmem_ep_rows_case,s421x32,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,14)
 	! dlmem_ep/dlmem_ep --mode=rows-retired > dlmem_ep/rows_retired.log 2>&1
 	grep -q "DXA write into a retired CTA slot" dlmem_ep/rows_retired.log
-	$(call dlmem_ep_async_case,s1214,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4,21)
-	$(call dlmem_ep_async_case,s2114,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=4,22)
-	$(call dlmem_ep_async_case,s2224,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
-		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=4,23)
-	$(call dlmem_ep_async_case,s4214,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4,24)
-	$(call dlmem_ep_async_case,s2214f,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4 \
+	$(call dlmem_ep_async_case,s121x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,21)
+	$(call dlmem_ep_async_case,s211x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=32,22)
+	$(call dlmem_ep_async_case,s222x32,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
+		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=32,23)
+	$(call dlmem_ep_async_case,s421x32,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,24)
+	$(call dlmem_ep_async_case,s221x32f,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32 \
 		-DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE,25)
 	$(MAKE) -C dlmem_ep clean
 endif
@@ -690,9 +639,9 @@ CACHE_FENCE := --tests=stress --seed=3 --stress-seeds=4 --stress-fence=4
 CACHE_CTA  := AMO_ENABLE=0 IS_LLC=0 NUM_REQS=2 CTA_FENCE=1
 run-cache:
 	$(call cache_case,$(CACHE_BASE),,$(CACHE_FENCE))
-	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,NUM_REQS=2 NUM_BANKS=2,$(CACHE_STALL))
+	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,WORD_SIZE=32 NUM_REQS=2 NUM_BANKS=2,$(CACHE_STALL))
 	$(call cache_case,$(CACHE_BASE),NUM_REQS=1 NUM_BANKS=1)
-	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,NUM_BANKS=2 LATENCY=3)
+	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,WORD_SIZE=32 NUM_BANKS=2 LATENCY=3)
 	$(call cache_case,$(CACHE_BASE),WRITEBACK=0 NUM_REQS=2,$(CACHE_FENCE))
 	$(call cache_case,$(CACHE_BASE),WRITEBACK=0 NUM_REQS=2 LATENCY=4)
 	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,$(CACHE_L2))
@@ -700,17 +649,17 @@ run-cache:
 	$(call cache_case,,AMO_ENABLE=0 WRITEBACK=0 NUM_REQS=2)
 	$(call cache_case,,AMO_ENABLE=0 IS_LLC=0 WRITEBACK=0 NUM_REQS=2,$(CACHE_FENCE))
 ifeq ($(XLEN),64)
-	$(call cache_case,-DVX_CFG_EXT_DLMEM_ENABLE,$(CACHE_CTA) WRITEBACK=0,$(CACHE_FENCE))
-	$(call cache_case,-DVX_CFG_EXT_DLMEM_ENABLE,$(CACHE_CTA) WRITEBACK=1,$(CACHE_FENCE))
+	$(call cache_case,,$(CACHE_CTA) WRITEBACK=0,$(CACHE_FENCE))
+	$(call cache_case,,$(CACHE_CTA) WRITEBACK=1,$(CACHE_FENCE))
 endif
 
 # Float atomics (RV64 only): the float unit against amo_ref at the configured
 # latency, then at 1 and 5 to cover its stage split; the last-level cache bank
 # (f32 FTZ) with float and inc/dec atomics in the directed rounds, the bursts and
 # the randomized traffic, also two-ported with response stalls and with a
-# deferred data stage; the local memory with inc/dec, and a float atomic sent
-# to it aborting the run at the site assert; the endpoints carrying the 5-bit
-# op (random traffic and the latency CSV against the SimX endpoints' s2214f
+# deferred data stage; the shared-memory array with the 5-bit op, and a float
+# atomic sent to it aborting the run at the site assert; the endpoints carrying the 5-bit
+# op (random traffic and the latency CSV against the SimX endpoints' s221x32f
 # shape); the translation's mbarrier checks with the wider op; and the core and
 # the memory unit linted with them.
 FPAMO_CFG := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE
@@ -731,25 +680,20 @@ else
 endif
 run-fpamo: run-amo-fpu
 ifeq ($(XLEN),64)
-	$(call cache_case,$(FPAMO_CFG),,$(CACHE_FPAMO))
-	$(call cache_case,$(FPAMO_CFG),NUM_REQS=2 NUM_BANKS=2,$(CACHE_STALL))
-	$(call cache_case,$(FPAMO_CFG),NUM_BANKS=2 LATENCY=3)
-	$(call lmem_case,$(FPAMO_CFG))
-	! local_mem/local_mem --neg=fpsite > local_mem/neg_fpsite.log 2>&1
-	grep -q "atomic not supported at this site" local_mem/neg_fpsite.log
-	$(call lmem_case,$(DLMEM_LMEM) $(FPAMO_CFG))
-	$(call lmem_case,$(MBAR_LMEM) $(FPAMO_CFG))
-	$(MAKE) -C local_mem clean
-	$(call dlmem_ep_case,s2214f,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=4 \
+	$(call cache_case,$(FPAMO_CFG),WORD_SIZE=32,$(CACHE_FPAMO))
+	$(call cache_case,$(FPAMO_CFG),WORD_SIZE=32 NUM_REQS=2 NUM_BANKS=2,$(CACHE_STALL))
+	$(call cache_case,$(FPAMO_CFG),WORD_SIZE=32 NUM_BANKS=2 LATENCY=3)
+	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_EXT_FPAMO_ENABLE,--seed=6)
+	$(call sm_sram_neg,fpsite,atomic not supported at this site)
+	$(MAKE) -C sm_sram clean
+	$(call dlmem_ep_case,s221x32f,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32 \
 		-DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE,8)
 	$(MAKE) -C dlmem_ep clean
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_WARPS=4 \
-		-DVX_CFG_LMEM_LOG_SIZE=14 $(FPAMO_CFG) -DVX_CFG_EXT_MBAR_ENABLE,1,0,--seed=9,--mode=mbar)
+		-DVX_CFG_LMEM_LOG_SIZE=14 $(FPAMO_CFG),1,0,--seed=9,--mode=mbar)
 	$(MAKE) -C dlmem_xlate clean
 	$(MAKE) -C core lint CONFIGS="$(FPAMO_CFG)"
-	$(MAKE) -C core lint CONFIGS="$(FPAMO_CFG) -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
-	$(MAKE) -C mem_unit lint CONFIGS="$(DLMEM_LMEM) $(FPAMO_CFG)"
-	$(MAKE) -C mem_unit lint CONFIGS="$(MBAR_LMEM) $(FPAMO_CFG)"
+	$(MAKE) -C mem_unit lint CONFIGS="$(FPAMO_CFG)"
 else
 	@echo "run-fpamo: float atomics are RV64 only; nothing to run at XLEN $(XLEN)"
 endif
@@ -758,9 +702,9 @@ endif
 # Each format must enable its own RTL datapath (FP16-only is the default). Covers
 # the native TFR and the DPI reference. Float formats compare against the windowed
 # FEDP reference (USE_FEDP) with the datapath window --W=25 and the per-format
-# NUM_REGS; DPI compares discrete mul/add (--no-fused). Integer formats use the
+# NUM_REGS. Integer formats use the
 # exact reference (no window). Switches mirror ci/regression.sh's tensor() suite.
-TCU_BASE := -DSIMULATION -DSV_DPI -DVX_CFG_EXT_TCU_ENABLE
+TCU_BASE := -DSIMULATION -DSV_DPI -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE
 # USE_DSP=1 maps the native-TFR FEDP multipliers onto DSP48 (vs the default
 # LUT/Wallace path). Forwarded to tcu_fedp; ignored by the non-TFR datapaths.
 USE_DSP ?= 0
@@ -792,14 +736,14 @@ define tcu_tfr_suite
 	$(call tcu_int_pair,TFR,INT8,17,18)
 	$(call tcu_int_pair,TFR,INT4,19,20)
 endef
-# H100 WGMMA (VX_CFG_TCU_H100_ENABLE): f16 destination (f16 C in, one RNE
+# H100 WGMMA: f16 destination (f16 C in, one RNE
 # rounding per call) and the f32 destination of every WGMMA source type, all
 # compared bit-exactly with sw/common/tcu_fedp_ref.h at the WGMMA FEDP width
-# (4 words: k8 for 16-bit, k16 for 8-bit inputs). The knob needs the WGMMA
-# shape (RV64, 32 threads, ISSUE_WIDTH 4, DXA + MBAR) in CONFIGS.
-TCU_H100 := -DVX_CFG_TCU_H100_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE \
-            -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE \
-            -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4
+# (4 words: k8 for 16-bit, k16 for 8-bit inputs). It needs RV64, 32 threads,
+# ISSUE_WIDTH 4 and DXA in CONFIGS.
+TCU_H100 := -DVX_CFG_TCU_FP8_ENABLE \
+             -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE \
+             -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4
 TCU_H100_RUNS := "--fmt=2 --fmt-d=2 --tests=120000" "--fmt=2 --W=25 --ulp=0" \
                  "--fmt=3 --W=25 --ulp=0" "--fmt=4 --W=25 --ulp=0" "--fmt=5 --W=25 --ulp=0"
 # $(1)=TCU type $(2)=extra CONFIGS; one build, every run of TCU_H100_RUNS
@@ -824,12 +768,13 @@ endif
 run-tcu:
 	# native TFR — LUT/Wallace multipliers (USE_DSP=0)
 	$(call tcu_tfr_suite)
-	# DPI reference — float (discrete mul/add, --no-fused)
-	$(call tcu_case,1,-DVX_CFG_TCU_TYPE_DPI -DVX_CFG_TCU_TF32_ENABLE,--fmt=1 --no-fused)
-	$(call tcu_case,1,-DVX_CFG_TCU_TYPE_DPI,--fmt=2 --no-fused)
-	$(call tcu_case,1,-DVX_CFG_TCU_TYPE_DPI,--fmt=3 --no-fused)
-	$(call tcu_case,1,-DVX_CFG_TCU_TYPE_DPI -DVX_CFG_TCU_FP8_ENABLE,--fmt=4 --no-fused)
-	$(call tcu_case,1,-DVX_CFG_TCU_TYPE_DPI -DVX_CFG_TCU_FP8_ENABLE,--fmt=5 --no-fused)
+	# DPI reference — float (the bit-accurate model of the TFR datapath, so the
+	# windowed reference applies as for TFR)
+	$(call tcu_case,2,-DVX_CFG_TCU_TYPE_DPI -DUSE_FEDP -DVX_CFG_TCU_TF32_ENABLE,--fmt=1 --W=25)
+	$(call tcu_case,2,-DVX_CFG_TCU_TYPE_DPI -DUSE_FEDP,--fmt=2 --W=25)
+	$(call tcu_case,4,-DVX_CFG_TCU_TYPE_DPI -DUSE_FEDP,--fmt=3 --W=25)
+	$(call tcu_case,4,-DVX_CFG_TCU_TYPE_DPI -DUSE_FEDP -DVX_CFG_TCU_FP8_ENABLE,--fmt=4 --W=25)
+	$(call tcu_case,2,-DVX_CFG_TCU_TYPE_DPI -DUSE_FEDP -DVX_CFG_TCU_FP8_ENABLE,--fmt=5 --W=25)
 	# DPI reference — integer
 	$(call tcu_int_pair,DPI,INT8,17,18)
 	$(call tcu_int_pair,DPI,INT4,19,20)
@@ -852,7 +797,7 @@ run-tcu-dsp:
 	$(call tcu_h100_suite,TFR)
 
 # Tile buffers through H100 wgmma descriptors: the bench's own Makefile sets
-# the knob's shape. Three seeds of 80 phases each; the final clean keeps a
+# the shape. Three seeds of 80 phases each; the final clean keeps a
 # plain build from reusing the H100 objects.
 run-tcu-tbuf:
 ifeq ($(XLEN),64)
@@ -866,17 +811,16 @@ else
 	@echo "run-tcu-tbuf: H100 wgmma descriptors are RV64 only; nothing to run at XLEN $(XLEN)"
 endif
 
-# The WGMMA CTA gate: directed same-cycle starts and random runs, knob off and,
-# at XLEN 64, with the H100 knob.
+# The WGMMA CTA gate: directed same-cycle starts and random runs (RV64 only).
 run-tcu-lockstep:
+ifeq ($(XLEN),64)
 	$(MAKE) -C tcu_lockstep clean
 	$(MAKE) -C tcu_lockstep
 	$(MAKE) -C tcu_lockstep run OPTS="--seed=1"
+	$(MAKE) -C tcu_lockstep run OPTS="--seed=2"
 	$(MAKE) -C tcu_lockstep clean
-ifeq ($(XLEN),64)
-	$(MAKE) -C tcu_lockstep H100=1
-	$(MAKE) -C tcu_lockstep run H100=1 OPTS="--seed=2"
-	$(MAKE) -C tcu_lockstep clean
+else
+	@echo "run-tcu-lockstep: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
 endif
 
 clean:
@@ -885,9 +829,9 @@ clean:
 	$(MAKE) -C cache clean
 	$(MAKE) -C core clean
 	$(MAKE) -C issue clean
-	$(MAKE) -C local_mem clean
 	$(MAKE) -C lmem_switch clean
 	$(MAKE) -C mem_unit clean
+	$(MAKE) -C lane_dispatch clean
 	$(MAKE) -C mbar_waiters clean
 	$(MAKE) -C bg_unit clean
 	$(MAKE) -C tcu_fedp clean
@@ -915,9 +859,9 @@ clean:
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) clean &&) true
 
-# The H100 SM path (RV64; VX_CFG_H100_SM_ENABLE). Each RTL bench runs with its
+# The SM path (RV64). Each RTL bench runs with its
 # SimX twin on the same cases, and their per-request timing CSVs must match.
-H100_SM_COMMON := -DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE
+H100_SM_COMMON := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE
 H100_SM_BASE := $(H100_SM_COMMON) -DVX_CFG_NUM_THREADS=32
 # $(1)=bench dir $(2)=twin dir under tests/unittest $(3)=CONFIGS $(4)=OPTS $(5)=make variables of the bench
 define h100_twin_case
@@ -928,43 +872,52 @@ define h100_twin_case
 	$(MAKE) -C $(ROOT_DIR)/tests/unittest/$(2) run CONFIGS="$(3)" OPTS="$(4) --csv=$(CURDIR)/$(1)/simx.csv"
 	cmp $(1)/rtl.csv $(1)/simx.csv
 endef
+# $(1)=kind $(2)=the assert's text: one bad access must abort the sm_sram build in place.
+define sm_sram_neg
+	! sm_sram/sm_sram --neg=$(1) > sm_sram/neg_$(1).log 2>&1
+	grep -q "$(2)" sm_sram/neg_$(1).log
+endef
 # The SM array's shared class: wavefronts over 4-B banks, atomic passes,
 # per-request latency against smem_bank_ref.h, TCU row reads ahead of the LSU
 # on the read port (SramPortRef), one wavefront a cycle over the LSU blocks
-# (issue width 4), counted DLMEM lanes, data held by the array itself; with
-# mbarriers, every op's response time, word and bank event against
+# (issue width 4), counted DLMEM lanes, data held by the array itself;
+# every mbarrier op's response time, word and bank event against
 # smem_bank_ref.h / mbar_ref.h, the op queue's issue intervals and depth, and
 # one warp's phase checks over all lanes (one pass per word and token phase).
+# Each erroneous mbarrier op must stop the last build with its error code
+# (mbar_ref.h ERR_*).
 run-lmem-banks:
 ifeq ($(XLEN),64)
-	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--seed=1)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_ISSUE_WIDTH=4,--seed=2)
-	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_EXT_DLMEM_ENABLE,--seed=3)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_COMMON) -DVX_CFG_NUM_THREADS=16,--seed=4)
-	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_MBAR_ENABLE,--seed=5)
+	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--seed=1 --random=6000)
+	$(call sm_sram_neg,underflow,mbarrier pending underflow)
+	$(call sm_sram_neg,txrange,mbarrier tx out of range)
+	$(call sm_sram_neg,nocomplete,mbarrier.arrive.noComplete would complete the phase)
+	$(call sm_sram_neg,dropzero,mbarrier.arrive_drop would leave no expected arrivals)
+	$(call sm_sram_neg,align,mbarrier op is not a naturally aligned doubleword)
 	$(MAKE) -C sm_sram clean
 else
-	@echo "run-lmem-banks: the H100 SM path is RV64 only (skipped at XLEN $(XLEN))"
+	@echo "run-lmem-banks: the SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # Every client of the SM array's ports at once (TCU, DXA and DSMEM row reads,
 # DXA row writes, merged DSMEM slots, cp.async warp writes, DXA and DSMEM
 # one-lane atomics, LSU loads, stores and atomics): per cycle the read, write
-# and AMO grants of SramPortRef, one RD_AMO grant over the bank pairs (with an
-# mbarrier op under MBAR), a split change taking effect at once; again with
+# and AMO grants of SramPortRef, one RD_AMO grant over the bank pairs
+# (mbarrier ops included), a split change taking effect at once; again with
 # non-default priority levels; directed global cases on a full L1 (same
 # old-table index drawn twice, the victim looked up as it is drawn, a
 # store-allocate beside another block's hit on its victim).
 run-sm-sram:
 ifeq ($(XLEN),64)
-	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--unified --seed=11 --random=4000)
+	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--unified --seed=11 --random=8000)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_SM_SRAM_RD_PRI_TCU=3 -DVX_CFG_SM_SRAM_WR_PRI_CPASYNC=0,--unified --seed=12 --random=4000)
-	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_MBAR_ENABLE,--unified --seed=13 --random=4000)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--directed --seed=14)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_ISSUE_WIDTH=4,--directed --seed=15)
 	$(MAKE) -C sm_sram clean
 else
-	@echo "run-sm-sram: the H100 SM path is RV64 only (skipped at XLEN $(XLEN))"
+	@echo "run-sm-sram: the SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # The SM's L1 on the unified array (VX_sm_l1 beside VX_sm_sram): sector fills,
@@ -978,7 +931,7 @@ ifeq ($(XLEN),64)
 	$(call h100_twin_case,l1h100,l1_sector,$(H100_SM_BASE) -DVX_CFG_L1_INDEX_HASH=0,--seed=2)
 	$(MAKE) -C l1h100 clean
 else
-	@echo "run-l1h100: the H100 SM path is RV64 only (skipped at XLEN $(XLEN))"
+	@echo "run-l1h100: the SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # The SM port (VX_sm_port with its ingress gate): every leave cycle against
@@ -997,11 +950,10 @@ endef
 run-sm-port:
 ifeq ($(XLEN),64)
 	$(call sm_port_case,$(H100_SM_BASE))
-	$(call sm_port_case,$(H100_SM_BASE) -DVX_CFG_EXT_DLMEM_ENABLE)
-	$(call sm_port_case,$(H100_SM_BASE) -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_SM_EGRESS_BYTES=64)
+	$(call sm_port_case,$(H100_SM_BASE) -DVX_CFG_SM_EGRESS_BYTES=64)
 	$(MAKE) -C sm_port clean
 else
-	@echo "run-sm-port: the H100 SM path is RV64 only (skipped at XLEN $(XLEN))"
+	@echo "run-sm-port: the SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # The network's link (VX_link): random stalls at 0, 1, 3 and 7 stages, 1:1, 2:1
@@ -1013,7 +965,7 @@ run-noc-link:
 
 # The packet format and the four policy modules against packet_ref.h, on the
 # built-in shape and with 1, 2 and 4 partitions of 64 SMs.
-NOC_SHAPE := -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 \
+NOC_SHAPE := -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 \
 	-DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_SLICES_PER_LTC=4
 define noc_packet_case
 	$(MAKE) -C noc_packet clean
@@ -1021,36 +973,25 @@ define noc_packet_case
 endef
 run-noc-packet:
 	$(call noc_packet_case,)
-ifeq ($(XLEN),64)
 	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_PARTITION=4)
 	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_PARTITION=4)
 	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_PARTITION=2)
 	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_PARTITION=4 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
-endif
 	$(MAKE) -C noc_packet clean
 
 # The two adapters back to back (VX_noc_mem_path) between today's memory buses:
-# what enters leaves unchanged, at the link's rate; the built-in shape, then the
-# H100 SM path with float atomics. Then the fence over several ports in SimX, on
-# full-rate links and on slow ones.
-define noc_adapter_case
-	$(MAKE) -C noc_adapter clean
-	$(MAKE) -C noc_adapter run $(1)
-endef
+# what enters leaves unchanged, at the link's rate. Then the fence over several
+# ports in SimX, on full-rate links and on slow ones.
 define noc_adapter_simx
 	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_adapter clean
 	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_adapter run CONFIGS="$(1)"
 endef
 run-noc-adapter:
-	$(call noc_adapter_case,)
-ifeq ($(XLEN),64)
-	$(call noc_adapter_case,CONFIGS="$(H100_SM_BASE) -DVX_CFG_L2_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_FPAMO_ENABLE")
-endif
-	$(MAKE) -C noc_adapter clean
+	$(MAKE) -C noc_adapter run
 	$(call noc_adapter_simx,)
 	$(call noc_adapter_simx,-DVX_CFG_NOC_LINK_SER=2 -DVX_CFG_NOC_LINK_STAGES=3)
 
-# The front end's PEs; the benches and their SimX twins build with the switch on. Each bench's
+# The front end's PEs. Each bench's
 # CSV must equal its twin's row for row (the twins check themselves against the goldens):
 # the warp-op unit and its per-warp issue hold under random streams at the default knobs and with
 # every knob at its floor (completion-queue pressure); the uniform datapath (UR file, scoreboard UR mask, operand
@@ -1071,12 +1012,36 @@ comma := ,
 WARP_OPS_SHAPE := -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8
 run-warp-ops:
 	$(call fe_bench_case,warp_ops,$(WARP_OPS_SHAPE),^[01]$(comma))
-	$(call fe_bench_case,warp_ops,-DVX_CFG_NUM_THREADS=4 -DVX_CFG_NUM_WARPS=4,^[01]$(comma))
+	$(call fe_bench_case,warp_ops,-DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=4,^[01]$(comma))
 	$(call fe_bench_case,warp_ops,$(WARP_OPS_SHAPE) -DWOP_BENCH_PORTS=2,^[0-3]$(comma))
 	$(call fe_bench_case,warp_ops,$(WARP_OPS_SHAPE) -DWOP_BENCH_PORTS=4,^[0-7]$(comma))
 	$(MAKE) -C warp_ops clean
 
-UNIFORM_SHAPE := -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=4
+UNIFORM_SHAPE := -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=4
 run-uniform:
 	$(call fe_bench_case,uniform,$(UNIFORM_SHAPE),.)
 	$(MAKE) -C uniform clean
+
+# The lane dispatcher against a golden queue of packets: every split of a warp
+# into packets that a unit can have, with one block for all issue slots and with
+# one per slot. MAX_FANOUT 10 and 11 put 16 threads just above and just below
+# the width from which its packet iterator has an output register.
+# $(1)=CONFIGS $(2)=NUM_LANES $(3)=BLOCK_SIZE $(4)=MAX_FANOUT
+define lane_dispatch_case
+	$(MAKE) -C lane_dispatch clean
+	$(MAKE) -C lane_dispatch run CONFIGS="$(1)" NUM_LANES=$(2) BLOCK_SIZE=$(3) MAX_FANOUT=$(4)
+endef
+LANE_DISPATCH_T32 := -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4
+LANE_DISPATCH_T16 := -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=2
+run-lane-dispatch:
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),32,4,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),16,4,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),16,1,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),16,2,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),8,4,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),8,1,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T32),2,4,8)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T16),8,2,10)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T16),8,2,11)
+	$(call lane_dispatch_case,$(LANE_DISPATCH_T16),4,1,11)
+	$(MAKE) -C lane_dispatch clean

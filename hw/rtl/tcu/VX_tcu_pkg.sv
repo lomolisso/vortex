@@ -88,14 +88,9 @@ package VX_tcu_pkg;
 
     // WGMMA per-warp tile dimensions (NRA=4 fixed, NRC=NR variable).
     // Derived from block geometry: xtileM = 2*tcM, xtileK = 2*tcK.
-    // Dense FEDP width doubles under VX_CFG_TCU_FEDP2K
     localparam TCU_WG_TILE_M = 2 * TCU_TC_M;
     localparam TCU_WG_TILE_K = 2 * TCU_TC_K;
-`ifdef VX_CFG_TCU_FEDP2K
-    localparam TCU_WG_FEDP_K = 2 * TCU_TC_K;
-`else
     localparam TCU_WG_FEDP_K = TCU_TC_K;
-`endif
     localparam TCU_WG_TILE_N = (TCU_WG_NR * TCU_NT) / TCU_WG_TILE_M;
 
     // WG step counts: block geometry (TC_M/TC_N/TC_K) unchanged, tile is larger
@@ -113,48 +108,10 @@ package VX_tcu_pkg;
     localparam TCU_WG_B_BLOCK_SIZE = TCU_WG_FEDP_K * TCU_TC_N;
     localparam TCU_WG_B_SUB_BLOCKS = TCU_BLOCK_CAP / TCU_WG_B_BLOCK_SIZE;
 
-    // Symmetric sparse flag (NT=4, NT=16: block_em == block_en)
-    // WGMMA always uses full interleaved layout, so SYM_SPARSE is forced off.
-    localparam SYM_SPARSE = `VX_CFG_TCU_WGMMA_ENABLED ? 0 : (TCU_BLOCK_EM == TCU_BLOCK_EN);
-
-    // B micro-tiling (sparse 2:4)
-    // NT=8/32: standard interleaved layout (tcK × tcN × 2 = NT lanes per block)
-    // NT=16 (SYM_SPARSE): WMMA_SP uses column-pair layout (2 cols × tcK × 2 = NT lanes);
-    //   WGMMA_SP needs the full tcK × tcN × 2 candidate lanes (may exceed TCU_BLOCK_CAP).
-    localparam TCU_B_BLOCK_SIZE_SP    = SYM_SPARSE ? TCU_BLOCK_CAP : (TCU_TC_K * TCU_TC_N) * 2;
-    localparam TCU_B_SUB_BLOCKS_SP    = TCU_BLOCK_CAP / TCU_B_BLOCK_SIZE_SP;
-    // WGMMA_SP always needs the full candidate lane set, regardless of SYM_SPARSE.
-    localparam TCU_WG_B_BLOCK_SIZE_SP = TCU_TC_K * TCU_TC_N * 2;
-    localparam TCU_WG_RS2_WIDTH_DENSE =
-        (TCU_WG_B_BLOCK_SIZE > TCU_BLOCK_CAP) ? TCU_WG_B_BLOCK_SIZE : TCU_BLOCK_CAP;
-    localparam TCU_WG_RS2_WIDTH = `VX_CFG_TCU_SPARSE_ENABLED
-        ? ((TCU_WG_B_BLOCK_SIZE_SP > TCU_WG_RS2_WIDTH_DENSE) ? TCU_WG_B_BLOCK_SIZE_SP : TCU_WG_RS2_WIDTH_DENSE)
-        : TCU_WG_RS2_WIDTH_DENSE;
+    localparam TCU_WG_RS2_WIDTH = (TCU_WG_B_BLOCK_SIZE > TCU_BLOCK_CAP) ? TCU_WG_B_BLOCK_SIZE : TCU_BLOCK_CAP;
 
     localparam TCU_MIN_FMT_WIDTH = 4; //int4
     localparam TCU_MAX_ELT_RATIO = 32 / TCU_MIN_FMT_WIDTH;
-
-    // Max metadata widths (sized for widest type: 4-bit elements, I_RATIO=8)
-    localparam TCU_MAX_META_ROW_WIDTH   = TCU_TC_K * 2 * TCU_MAX_ELT_RATIO;
-    localparam TCU_MAX_META_BLOCK_WIDTH = TCU_NT   * 2 * TCU_MAX_ELT_RATIO;
-
-    // Meta-store micro-op expansion parameters (WMMA)
-    localparam TCU_META_PER_WARP_DEPTH = TCU_M_STEPS * (TCU_K_STEPS / 2);
-    localparam TCU_META_COLS_PER_LOAD  = (TCU_BLOCK_CAP >= TCU_META_PER_WARP_DEPTH)
-        ? (TCU_BLOCK_CAP / TCU_META_PER_WARP_DEPTH) : 1;
-
-    // Partial-bank write parameters (NT < PER_WARP_DEPTH)
-    localparam TCU_BANKS_PER_STORE = (TCU_NT < TCU_META_PER_WARP_DEPTH)
-        ? TCU_NT : TCU_META_PER_WARP_DEPTH;
-    localparam TCU_STORES_PER_COL = (TCU_META_PER_WARP_DEPTH + TCU_NT - 1) / TCU_NT;
-
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-    // Meta-store micro-op expansion parameters (WGMMA RS sparse)
-    localparam TCU_WG_META_PER_WARP_DEPTH = TCU_WG_M_STEPS * (TCU_WG_K_STEPS / 2);
-    localparam TCU_WG_META_COLS_PER_LOAD  = (TCU_BLOCK_CAP >= TCU_WG_META_PER_WARP_DEPTH)
-        ? (TCU_BLOCK_CAP / TCU_WG_META_PER_WARP_DEPTH) : 1;
-    localparam TCU_WG_STORES_PER_COL = (TCU_WG_META_PER_WARP_DEPTH + TCU_NT - 1) / TCU_NT;
-`endif
 
     // Register counts
     localparam TCU_NRA = (TCU_TILE_M * TCU_TILE_K) / TCU_NT;
@@ -171,50 +128,6 @@ package VX_tcu_pkg;
     localparam TCU_UOPS = TCU_M_STEPS * TCU_N_STEPS * TCU_K_STEPS;
 
     localparam TCU_MAX_INPUTS = TCU_TC_K * TCU_MAX_ELT_RATIO;
-
-    function automatic int unsigned mx_fedp_sf_count(
-        input int unsigned data_bits,
-        input int unsigned block_elems
-    );
-        automatic int unsigned sparse_ratio = `VX_CFG_TCU_SPARSE_ENABLED ? 2 : 1;
-        automatic int unsigned fedp_elems = TCU_WG_FEDP_K * (32 / data_bits) * sparse_ratio;
-        return (fedp_elems + block_elems - 1) / block_elems;
-    endfunction
-
-    // Per-format scale-factor counts, folded into TCU_MX_MAX_SF below.
-    //
-    // These are localparams rather than the one zero-argument helper function
-    // they replace, because sv2v miscompiles a ZERO-ARGUMENT function while
-    // folding an argument-taking one correctly: mx_fedp_sf_count() above
-    // disappears from the generated Verilog entirely, but a `mx_max_fedp_sf()`
-    // came out as a hierarchically-qualified call carrying a spurious argument,
-    //   ...tcu_core.VX_tcu_pkg_mx_max_fedp_sf(0)
-    // which Yosys rejects with "syntax error, unexpected '('". It only surfaced
-    // once the module sat inside generate scopes, so the standalone `tcu` DUT
-    // synthesized while `tensor` -- the same RTL nested under
-    // g_cores[].tcu_unit.g_blocks[].tcu_core -- failed asic_gate before Yosys
-    // read a line. Expressing the value as constants avoids that folding path.
-    //
-    // A disabled format contributes 1, matching the old max_sf = 1 seed, so the
-    // computed value is unchanged for every configuration.
-`ifdef VX_CFG_TCU_FP8_ENABLE
-    localparam TCU_MX_SF_FP8 = mx_fedp_sf_count(8, 32);
-`else
-    localparam TCU_MX_SF_FP8 = 1;
-`endif
-`ifdef VX_CFG_TCU_MXFP4_ENABLE
-    localparam TCU_MX_SF_MXFP4 = mx_fedp_sf_count(4, 32);
-`else
-    localparam TCU_MX_SF_MXFP4 = 1;
-`endif
-`ifdef VX_CFG_TCU_NVFP4_ENABLE
-    localparam TCU_MX_SF_NVFP4 = mx_fedp_sf_count(4, 16);
-`else
-    localparam TCU_MX_SF_NVFP4 = 1;
-`endif
-
-    localparam TCU_MX_MAX_SF = `MAX(`MAX(TCU_MX_SF_FP8, TCU_MX_SF_MXFP4),
-                                    TCU_MX_SF_NVFP4);
 
     `ifdef VX_CFG_TCU_TF32_ENABLE
         localparam TCU_EXP_BITS = 10;
@@ -387,7 +300,6 @@ package VX_tcu_pkg;
                 trace_fmt(level, op_args.tcu.fmt_d);
                 `TRACE(level, (".%0d.%0d.%0d", op_args.tcu.step_m, op_args.tcu.step_n, op_args.tcu.step_k));
             end
-        `ifdef VX_CFG_TCU_WGMMA_ENABLE
             INST_TCU_WGMMA: begin
                 `TRACE(level, ("WGMMA."));
                 trace_fmt(level, op_args.tcu.fmt_s);
@@ -398,39 +310,8 @@ package VX_tcu_pkg;
                     op_args.tcu.a_from_smem ? "S" : "R",
                     op_args.tcu.step_m, op_args.tcu.step_n));
             end
-        `endif
-        `ifdef TCU_WG_GROUPS_ENABLE
             INST_TCU_COMMIT: `TRACE(level, ("WGMMA.COMMIT_GROUP"))
             INST_TCU_WAIT:   `TRACE(level, ("WGMMA.WAIT_GROUP.%0d", op_args.tcu.step_m))
-        `endif
-        `ifdef TCU_META_ENABLE
-            INST_TCU_LD: begin
-                `TRACE(level, ("TCU_LD.%s.slot=%0d.",
-                    op_args.tcu.fmt_d[4] ? "MX" : "SP", op_args.tcu.fmt_d[3:0]));
-                trace_fmt(level, op_args.tcu.fmt_s);
-            end
-        `endif
-        `ifdef VX_CFG_TCU_SPARSE_ENABLE
-            INST_TCU_WMMA_SP: begin
-                `TRACE(level, ("WMMA.SP."));
-                trace_fmt(level, op_args.tcu.fmt_s);
-                `TRACE(level, ("."));
-                trace_fmt(level, op_args.tcu.fmt_d);
-                `TRACE(level, (".%0d.%0d.%0d", op_args.tcu.step_m, op_args.tcu.step_n, op_args.tcu.step_k));
-            end
-          `ifdef VX_CFG_TCU_WGMMA_ENABLE
-            INST_TCU_WGMMA_SP: begin
-                `TRACE(level, ("WGMMA.SP."));
-                trace_fmt(level, op_args.tcu.fmt_s);
-                `TRACE(level, ("."));
-                trace_fmt(level, op_args.tcu.fmt_d);
-                `TRACE(level, (".%0d.%sS.%0d.%0d",
-                    (op_args.tcu.cd_nregs == 2'd0) ? 8 : (op_args.tcu.cd_nregs == 2'd1) ? 16 : 32,
-                    op_args.tcu.a_from_smem ? "S" : "R",
-                    op_args.tcu.step_m, op_args.tcu.step_n));
-            end
-          `endif
-        `endif
             default: `TRACE(level, ("?"))
         endcase
     endtask
@@ -446,11 +327,7 @@ package VX_tcu_pkg;
         logic [NW_WIDTH-1:0]        wid;
         logic [NCTA_WIDTH-1:0]      cta_id;
         logic [3:0]                 step_m;
-    `ifdef VX_CFG_TCU_H100_ENABLE
         logic [4:0]                 step_n;
-    `else
-        logic [3:0]                 step_n;
-    `endif
         logic [3:0]                 step_k;
         logic [1:0]                 cd_nregs;
         logic [`VX_CFG_XLEN-1:0]    desc_a;
@@ -461,9 +338,6 @@ package VX_tcu_pkg;
         logic                       is_first_uop;
         logic                       is_last_uop;
         logic                       setup_fire;
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-        logic                       is_sparse;
-`endif
     } tcu_tbuf_req_t;
 
 endpackage

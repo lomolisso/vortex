@@ -37,7 +37,6 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     VX_raster_launch_if.slave   raster_launch_if [GPCS_PER_PARTITION],
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     input  wire                 gang_mode,
     input  wire [GPCS_PER_PARTITION-1:0] alloc_valid,
     input  wire [GANG_ID_W-1:0] alloc_gang,
@@ -46,7 +45,6 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     output wire [GPCS_PER_PARTITION-1:0] done_valid,
     output dlmem_cta_done_t [GPCS_PER_PARTITION-1:0] done_data,
     output wire [GPCS_PER_PARTITION-1:0][DLMEM_NUM_GANGS-1:0] rel_pend,
-`endif
 
 `ifdef VX_CFG_VM_ENABLE
     input  wire [`VX_CFG_XLEN-1:0] mmu_satp,
@@ -115,9 +113,7 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         assign gpc_kmu_bus_if[0].eop   = kmu_bus_if[g].eop;
         assign gpc_kmu_bus_if[0].dest  = kmu_bus_if[g].dest;
         assign gpc_kmu_bus_if[0].data  = kmu_bus_if[g].data;
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         assign gpc_kmu_bus_if[0].pin   = kmu_bus_if[g].pin;
-    `endif
         assign kmu_bus_if[g].ready = gpc_kmu_bus_if[0].ready;
 
     `ifdef VX_CFG_EXT_RASTER_ENABLE
@@ -149,7 +145,6 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
             .raster_launch_if   (gpc_raster_launch_if),
         `endif
 
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .gang_mode          (gang_mode),
             .alloc_valid        (alloc_valid[g]),
             .alloc_gang         (alloc_gang),
@@ -158,7 +153,6 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
             .done_valid         (done_valid[g]),
             .done_data          (done_data[g]),
             .rel_pend           (rel_pend[g]),
-        `endif
 
         `ifdef VX_CFG_VM_ENABLE
             .mmu_satp           (mmu_satp),

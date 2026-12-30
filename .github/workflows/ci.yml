@@ -145,7 +145,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     strategy:
       matrix:
-        xlen: [32, 64]
+        xlen: [64]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -192,7 +192,6 @@ jobs:
       - name: Per-category deps
         run: |
           case "${{ matrix.category }}" in
-            vulkan) sudo bash ./ci/install_dependencies.sh --vulkan ;;
             mpi)    sudo bash ./ci/install_dependencies.sh --mpi ;;
             gem5)   sudo bash ./ci/install_dependencies.sh --gem5 ;;
           esac
@@ -202,7 +201,7 @@ jobs:
           chmod -R +x .
           EXPR="${{ matrix.category }}"
           [ "${{ matrix.driver }}" != "host" ] && EXPR="$EXPR and ${{ matrix.driver }}"
-          # A cross-cutting check (model_parity, perf_gate) has its own dedicated
+          # A cross-cutting check (model_parity) has its own dedicated
           # cell whose `-m <check>` sweeps every such case catalog-wide; exclude
           # those cases from every OTHER category's cell so each runs once, not
           # twice. The check list comes from the planner, never a copy of it.

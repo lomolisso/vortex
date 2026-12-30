@@ -225,8 +225,8 @@ static int run_store_amo(int mode, uint32_t iters) {
   bool lr = (mode == MODE_STORE_LR);
   const uint32_t lb = VX_CFG_DCACHE_LINE_SIZE;
   const uint32_t dw = VX_CFG_DCACHE_WORD_SIZE;
-  // one dcache word of the line per thread: more threads would share words
-  const uint32_t nt = std::min<uint32_t>((uint32_t)num_threads, lb / dw);
+  const uint32_t nt = std::min<uint32_t>((uint32_t)num_threads, lb / 4);
+  const uint32_t step = store_amo_step(nt, lb, dw);
   std::vector<uint32_t> buf((size_t)iters * lb / 4), out((size_t)iters * nt + nt, 0xdeadbeefu);
   for (size_t i = 0; i < buf.size(); ++i) {
     buf[i] = 0x11000000u + (uint32_t)i;
@@ -240,7 +240,7 @@ static int run_store_amo(int mode, uint32_t iters) {
   int errors = 0, checked = 0;
   for (uint32_t i = 0; i < iters; ++i) {
     for (uint32_t t = 0; t < nt; ++t) {
-      uint32_t s_off = (t * dw) % lb;
+      uint32_t s_off = t * step;
       uint32_t stored = STORE_AMO_BASE + i * 4 + t;
       uint32_t fin = buf[((size_t)i * lb + s_off) / 4];
       uint32_t got = out[(size_t)i * nt + t];

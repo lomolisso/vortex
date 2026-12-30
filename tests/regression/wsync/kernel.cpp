@@ -31,11 +31,11 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
   for (uint32_t iter = 0; iter < iterations; ++iter) {
     // Issue kLoadsPerIter loads to distinct cache lines.
     // base cycles through WSYNC_BUF_LINES lines so the working set
-    // (8 lines × ceil(iters/64) passes) always exceeds the 256-line L1.
+    // always exceeds the L1.
     uint32_t line = ((iter * kLoadsPerIter) % WSYNC_BUF_LINES) * WSYNC_LINE_WORDS;
 
     // Each lN targets a different cache line (stride = WSYNC_LINE_WORDS words
-    // = 64 bytes).  These dispatch to the LSU and proceed toward DRAM.
+    // = 128 bytes).  These dispatch to the LSU and proceed toward DRAM.
     // CSRR has no register dependency on lN, so the scoreboard does not
     // stall it; it dispatches to the SFU while the loads are still in-flight.
     uint32_t l0 = src[line + 0*WSYNC_LINE_WORDS];

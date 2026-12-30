@@ -22,7 +22,6 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
 
     VX_dcr_bus_if.slave dcr_bus_if,
 
-`ifdef DXA_MBAR_ENABLE
     // Map entries are RAM indexes COUNT + e, filled one map line at a time.
     input wire [DXA_DESC_ADDR_W-1:0] read_addr,
     input wire                       fill_valid,
@@ -32,9 +31,6 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     output wire                      fill_ready,
     output wire [31:0]               read_w22,
     output wire [31:0]               read_w23,
-`else
-    input wire [DXA_DESC_SLOT_W-1:0] read_addr,
-`endif
     output dxa_desc_t read_desc
 );
     localparam NUM_SLOTS = `VX_DCR_DXA_DESC_COUNT;
@@ -74,7 +70,6 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     // (ENTRY_W × NUM_SLOTS) descriptor store infer true BRAM instead of
     // distributed LUTRAM. The 1-cycle read latency is absorbed by the fetch
     // register in VX_dxa_core.
-`ifdef DXA_MBAR_ENABLE
     // DCR writes keep the write port; a fill is held while one is presented.
     assign fill_ready = ~dcr_write;
     wire                       ram_write = dcr_write || fill_valid;
@@ -103,25 +98,6 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
 
     assign read_w22 = entry_rdata[DXA_TMAP_W_STRIDE_HI*32 +: 32];
     assign read_w23 = entry_rdata[DXA_TMAP_W_ETYPE*32 +: 32];
-`else
-    VX_dp_ram #(
-        .DATAW    (ENTRY_W),
-        .SIZE     (NUM_SLOTS),
-        .WRENW    (STRIDE),
-        .OUT_REG  (1),
-        .RDW_MODE ("W")
-    ) desc_store (
-        .clk   (clk),
-        .reset (reset),
-        .read  (1'b1),
-        .write (dcr_write),
-        .wren  (dcr_wren),
-        .raddr (read_addr),
-        .waddr (dcr_slot),
-        .wdata (dcr_wdata),
-        .rdata (entry_rdata)
-    );
-`endif
 
     // Unpack fields
     assign read_desc.base_addr = `VX_CFG_MEM_ADDR_WIDTH'({
@@ -144,12 +120,10 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     assign read_desc.stride3 = entry_rdata[`VX_DCR_DXA_DESC_STRIDE3_OFF*32 +: 32];
     assign read_desc.smem_stride = entry_rdata[`VX_DCR_DXA_DESC_SMEM_STRIDE_OFF*32 +: 32];
     assign read_desc.estride2    = entry_rdata[`VX_DCR_DXA_DESC_ESTRIDE2_OFF*32 +: 32];
-`ifdef DXA_MBAR_ENABLE
     assign read_desc.estride0    = entry_rdata[`VX_DCR_DXA_DESC_ESTRIDE0_OFF*32 +: 32];
     assign read_desc.estride1    = entry_rdata[`VX_DCR_DXA_DESC_ESTRIDE1_OFF*32 +: 32];
     assign read_desc.estride3    = entry_rdata[`VX_DCR_DXA_DESC_ESTRIDE3_OFF*32 +: 32];
     assign read_desc.estride4    = entry_rdata[`VX_DCR_DXA_DESC_ESTRIDE4_OFF*32 +: 32];
-`endif
 
     assign dcr_bus_if.rsp_valid = '0;
     assign dcr_bus_if.rsp_data  = '0;

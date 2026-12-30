@@ -4,16 +4,12 @@ include $(ROOT_DIR)/config.mk
 # DeepGEMM's SM90 FP8 1D2D grouped GEMM at the ports' shape: RV64, 32
 # threads, a DLMEM device with the A extension, Zacas, mbarriers, the DXA,
 # FPAMO and the tensor unit with WGMMA, FP8 and the H100 mode.
-CONFIGS := $(if $(findstring -DVX_CFG_EXT_DLMEM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_DLMEM_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_EXT_A_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_A_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_EXT_ZACAS_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_ZACAS_ENABLE)
-CONFIGS := $(if $(findstring -DVX_CFG_EXT_MBAR_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_MBAR_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_EXT_DXA_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_DXA_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_EXT_FPAMO_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_FPAMO_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_EXT_TCU_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_TCU_ENABLE)
-CONFIGS := $(if $(findstring -DVX_CFG_TCU_WGMMA_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_TCU_WGMMA_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_TCU_FP8_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_TCU_FP8_ENABLE)
-CONFIGS := $(if $(findstring -DVX_CFG_TCU_H100_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_TCU_H100_ENABLE)
 # Both wgmma operands come from shared memory: keep common.mk's register-A default off.
 CONFIGS := $(if $(findstring -DWGMMA_SS,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DWGMMA_SS)
 
@@ -56,7 +52,6 @@ CXXFLAGS += $(DG_FLAGS)
 
 # vx_cuda.h builds the DXA operands in x30/x31 (t5/t6): the wgather that
 # broadcasts them also writes the parked lanes' destination register.
-VX_CFLAGS += $(VX_CUDA_FIXED_FLAGS)
 
 # Barriers, shuffles and votes are inline asm. Unless every call is convergent,
 # the compiler may copy one into both arms of a divergent branch, and a split

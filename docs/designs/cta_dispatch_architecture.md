@@ -132,9 +132,8 @@ thread index, and truncating it to `CTA_TID_WIDTH` bits would wrap it to 0.
 `CLUSTER_DIM_{X,Y,Z}` is **internal-only**: not a CSR, and not on the launch
 bus. It is sized `NW_WIDTH+1` at the source rather than stored 32-bit and
 sliced at each use, because cluster members are co-resident on one core and
-therefore bounded by `NUM_WARPS`. A DLMEM build (`VX_CFG_EXT_DLMEM_ENABLE`,
-RV64 only) sizes it, `intra_offset` and `cluster_size` by `CLUSTER_SIZE_W =
-RANK_W + 1` instead, where `RANK_W = UP(CLOG2(max(NUM_WARPS,
+therefore bounded by `NUM_WARPS`. A distributed cluster is not: it, `intra_offset`
+and `cluster_size` are sized by `CLUSTER_SIZE_W = RANK_W + 1`, where `RANK_W = UP(CLOG2(max(NUM_WARPS,
 VX_CFG_DLMEM_MAX_CLUSTER)))`: a distributed cluster spans up to
 `DLMEM_MAX_CLUSTER` cores.
 
@@ -511,7 +510,7 @@ without the message lock and passes with it, on both SimX and rtlsim. §11.
 
 ### 4.6 Distributed clusters: gang admission (DLMEM)
 
-A DLMEM build (`VX_CFG_EXT_DLMEM_ENABLE`, RV64) adds a second cluster policy,
+Distributed local memory adds a second cluster policy,
 chosen per launch by `vx_launch_info_t.cluster_policy`. The KMU latches
 `VX_DCR_KMU_CLUSTER_POLICY` and sends it in `kmu_compute_args_t.dlmem.policy`;
 its walk is the same for both policies, one message of K beats per cluster.

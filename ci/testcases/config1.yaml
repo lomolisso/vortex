@@ -1,9 +1,6 @@
 # Test cases for `config1`, drafted from regression.sh.in (review/collapse).
 category: config1
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: diverge-1
@@ -13,7 +10,7 @@ tests:
   app: diverge
   shape:
     warps: 1
-    threads: 1
+    threads: 16
 - id: diverge-2
   via: blackbox
   drivers:
@@ -21,31 +18,7 @@ tests:
   app: diverge
   shape:
     warps: 2
-    threads: 1
-- id: diverge-3
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: diverge
-  shape:
-    warps: 1
-    threads: 2
-- id: diverge-4
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: diverge
-  shape:
-    warps: 2
-    threads: 2
-- id: diverge-5
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: diverge
-  shape:
-    warps: 2
-    threads: 8
+    threads: 16
 - id: diverge-6
   via: blackbox
   drivers:
@@ -53,7 +26,7 @@ tests:
   app: diverge
   shape:
     warps: 8
-    threads: 2
+    threads: 16
 - id: diverge-7
   via: blackbox
   drivers:
@@ -61,7 +34,7 @@ tests:
   app: diverge
   shape:
     warps: 1
-    threads: 1
+    threads: 16
 - id: diverge-8
   via: blackbox
   drivers:
@@ -76,7 +49,7 @@ tests:
   - simx
   app: demo
   shape:
-    threads: 8
+    threads: 16
   args: -x1 -y4
 - id: demo-2
   via: blackbox
@@ -84,7 +57,7 @@ tests:
   - simx
   app: demo
   shape:
-    threads: 8
+    threads: 16
   args: -x2 -y4
 - id: demo-3
   via: blackbox
@@ -92,7 +65,7 @@ tests:
   - rtlsim
   app: demo
   shape:
-    threads: 8
+    threads: 16
   args: -x1 -y4
 - id: demo-4
   via: blackbox
@@ -100,79 +73,67 @@ tests:
   - rtlsim
   app: demo
   shape:
-    threads: 8
+    threads: 16
   args: -x2 -y4
 - id: diverge-9
+  shape: {cores: 4, l2cache: true}
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
-  shape:
-    cores: 4
   args: -n1
 - id: diverge-10
+  shape: {cores: 4, l2cache: true}
   via: blackbox
   drivers:
   - simx
   app: diverge
-  shape:
-    cores: 4
   args: -n1
 - id: diverge-11
+  shape: {clusters: 2, cores: 2, l3cache: true}
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
-  shape:
-    cores: 2
-    clusters: 2
   args: -n1
 - id: diverge-12
+  shape: {clusters: 2, cores: 2, l3cache: true}
   via: blackbox
   drivers:
   - simx
   app: diverge
-  shape:
-    cores: 2
-    clusters: 2
   args: -n1
 - id: diverge-13
+  shape: {clusters: 2, cores: 2, l3cache: true}
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
   configs: -DVX_CFG_SOCKET_SIZE=1
-  shape:
-    cores: 2
-    clusters: 2
   args: -n1
 - id: diverge-14
+  shape: {clusters: 2, cores: 2, l3cache: true}
   via: blackbox
   drivers:
   - simx
   app: diverge
   configs: -DVX_CFG_SOCKET_SIZE=1
-  shape:
-    cores: 2
-    clusters: 2
   args: -n1
 - id: diverge-15
+  shape: {cores: 4, l2cache: true}
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
   configs: -DVX_CFG_SOCKET_SIZE=4
-  shape:
-    cores: 4
   args: -n1
 - id: diverge-16
+  shape: {cores: 4, l2cache: true}
   via: blackbox
   drivers:
   - simx
   app: diverge
   configs: -DVX_CFG_SOCKET_SIZE=4
-  shape:
-    cores: 4
   args: -n1
 - id: diverge-17
   via: blackbox
@@ -203,14 +164,7 @@ tests:
   drivers:
   - rtlsim
   app: dogfood
-  configs: -DVX_CFG_SIMD_WIDTH=1
-  args: -ttrig
-- id: dogfood-2
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: dogfood
-  configs: -DVX_CFG_SIMD_WIDTH=2
+  configs:
   args: -ttrig
 - id: sgemm-1
   via: blackbox
@@ -220,65 +174,56 @@ tests:
   shape:
     warps: 2
     threads: 32
-- id: sgemm-2
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm
-  configs: -DVX_CFG_SIMD_WIDTH=32
-  shape:
-    warps: 2
-    threads: 32
 - id: dogfood-3
   via: blackbox
   drivers:
   - simx
   app: dogfood
-  configs: -DVX_CFG_SIMD_WIDTH=1
+  configs:
   args: -ttrig
 - id: dogfood-4
   via: blackbox
   drivers:
   - simx
   app: dogfood
-  configs: -DVX_CFG_SIMD_WIDTH=2
+  configs:
   args: -ttrig
 - id: diverge-21
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
-  configs: -DVX_CFG_ISSUE_WIDTH=1 -DNUM_ALU_BLOCK=1 -DVX_CFG_NUM_ALU_LANES=1
+  configs: -DVX_CFG_ISSUE_WIDTH=1 -DNUM_ALU_BLOCK=1
 - id: diverge-22
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=2 -DVX_CFG_NUM_ALU_LANES=2
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=2
 - id: diverge-23
   via: blackbox
   drivers:
   - rtlsim
   app: diverge
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=4 -DVX_CFG_NUM_ALU_LANES=4
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=4
 - id: diverge-24
   via: blackbox
   drivers:
   - simx
   app: diverge
-  configs: -DVX_CFG_ISSUE_WIDTH=1 -DNUM_ALU_BLOCK=1 -DVX_CFG_NUM_ALU_LANES=1
+  configs: -DVX_CFG_ISSUE_WIDTH=1 -DNUM_ALU_BLOCK=1
 - id: diverge-25
   via: blackbox
   drivers:
   - simx
   app: diverge
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=2 -DVX_CFG_NUM_ALU_LANES=2
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=2
 - id: diverge-26
   via: blackbox
   drivers:
   - simx
   app: diverge
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=4 -DVX_CFG_NUM_ALU_LANES=4
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_ALU_BLOCK=4
 - id: regression/vecadd-1
   via: blackbox
   drivers:
@@ -343,22 +288,22 @@ tests:
   drivers:
   - rtlsim
   app: regression/vecadd
-  configs: -DVX_CFG_ISSUE_WIDTH=2 -DNUM_LSU_BLOCK=1 -DVX_CFG_NUM_LSU_LANES=2
+  configs: -DVX_CFG_ISSUE_WIDTH=2 -DNUM_LSU_BLOCK=1 -DVX_CFG_NUM_LSU_LANES=16
 - id: regression/vecadd-6
   via: blackbox
   drivers:
   - rtlsim
   app: regression/vecadd
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_LSU_BLOCK=4 -DVX_CFG_NUM_LSU_LANES=4
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_LSU_BLOCK=4 -DVX_CFG_NUM_LSU_LANES=16
 - id: regression/vecadd-7
   via: blackbox
   drivers:
   - simx
   app: regression/vecadd
-  configs: -DVX_CFG_ISSUE_WIDTH=2 -DNUM_LSU_BLOCK=1 -DVX_CFG_NUM_LSU_LANES=2
+  configs: -DVX_CFG_ISSUE_WIDTH=2 -DNUM_LSU_BLOCK=1 -DVX_CFG_NUM_LSU_LANES=16
 - id: regression/vecadd-8
   via: blackbox
   drivers:
   - simx
   app: regression/vecadd
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_LSU_BLOCK=4 -DVX_CFG_NUM_LSU_LANES=4
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DNUM_LSU_BLOCK=4 -DVX_CFG_NUM_LSU_LANES=16

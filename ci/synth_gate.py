@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """synth_gate — synthesis-regression gate over a checked-in golden baseline.
 
-Same shape as the perf_gate (ci/perf_baseline.py): a golden baseline per build,
-a hard threshold around it, and baselines that only a human updates. The
-assertion differs: instead of rtlsim cycles it compares THIS commit's
+A golden baseline per build, a hard threshold around it, and baselines that
+only a human updates. It compares THIS commit's
 post-synthesis timing and area against the recorded numbers, so an RTL change
 that quietly costs timing closure or area cannot land green.
 

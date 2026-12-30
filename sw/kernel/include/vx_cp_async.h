@@ -35,10 +35,6 @@
 #error "cp.async requires XLEN 64"
 #endif
 
-#if !VX_CFG_EXT_MBAR_ENABLED
-#error "vx_cp_async.h needs a device built with VX_CFG_EXT_MBAR_ENABLE"
-#endif
-
 #include <vx_intrinsics.h>
 #include <vx_mbar.h>
 #include <stdbool.h>

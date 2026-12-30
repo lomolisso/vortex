@@ -11,11 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_FE_ENABLE
-
 `include "VX_define.vh"
-
-`ifdef DXA_TMAP_L2_ENABLE
 
 // A socket's DXA core to its cluster's tensor-map level 2.
 interface VX_tmap_l2_bus_if import VX_gpu_pkg::*, VX_dxa_pkg::*; ();
@@ -48,6 +44,3 @@ interface VX_tmap_l2_bus_if import VX_gpu_pkg::*, VX_dxa_pkg::*; ();
 
 endinterface
 
-`endif
-
-`endif

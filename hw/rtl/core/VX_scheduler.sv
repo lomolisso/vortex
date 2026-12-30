@@ -42,7 +42,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     VX_sched_csr_if.master  sched_csr_if,
     VX_gbar_bus_if.master   gbar_bus_if,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // the peer row of every admitted block, for the aperture table
     output wire             peer_wr_valid,
     output wire [NW_WIDTH-1:0] peer_wr_slot,
@@ -50,19 +49,16 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     output wire [`VX_CFG_LMEM_LOG_SIZE:0] peer_wr_stride,
     // per LSU block, the release of a warp stalled by an acquire AMO
     VX_sched_unlock_if.slave lsu_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
-`ifdef TCU_WG_GROUPS_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // per TCU block, the release of a warp stalled by a wgmma wait_group
     VX_sched_unlock_if.slave tcu_unlock_if [`VX_CFG_NUM_TCU_BLOCKS],
 `endif
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // the release of warps suspended in an mbarrier try_wait
     input wire              mbar_unlock_valid,
     input wire [`VX_CFG_NUM_WARPS-1:0] mbar_unlock_mask,
     // per LSU block, the release of a warp stalled by a cp.async.wait_group
     VX_sched_unlock_if.slave cpa_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
-`endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // the release of a warp stalled by a bulk wait_group
     VX_sched_unlock_if.slave bg_unlock_if,
     // CTA slot state, for the DXA's retired-slot checks
@@ -70,7 +66,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     output wire [`VX_CFG_NUM_WARPS-1:0][DXA_CTA_GEN_W-1:0] cta_slot_gen,
     output wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0] cta_warp_slot,
 `endif
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // each warp's CTA rank agrees with its warp id mod 4
     output wire [`VX_CFG_NUM_WARPS-1:0] wg_rank_ok,
 `endif
@@ -116,7 +112,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     // Warp retirement: TMC with tmask==0 permanently deactivates the warp
     wire cta_warp_done = warp_ctl_if.tmc_valid && (warp_ctl_if.tmc.tmask == 0);
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // CTA_DONE events, from the dispatcher to the barrier unit's request queue
     wire             cta_done_valid;
     dlmem_cta_done_t cta_done_data;
@@ -128,13 +123,10 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     wire [NW_WIDTH:0]   cbar_wr_warps;
     wire                cta_warp_exit;
     wire [NW_WIDTH-1:0] cta_warp_done_slot;
-`endif
 
     VX_cta_dispatch #(
         .INSTANCE_ID (`SFORMATF(("%s-cta_dispatch", INSTANCE_ID)))
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         , .CORE_ID   (CORE_ID)
-    `endif
     ) cta_dispatcher (
         .clk        (clk),
         .reset      (reset),
@@ -154,7 +146,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         .cta_rd_lane(cta_rd_lane),
         .schedule_wid(schedule_wid),
         .schedule_cta_id(schedule_cta_id),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .cta_done_valid (cta_done_valid),
         .cta_done_data  (cta_done_data),
         .cta_done_ready (cta_done_ready),
@@ -168,13 +159,12 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         .cbar_wr_warps  (cbar_wr_warps),
         .warp_done_cta  (cta_warp_exit),
         .warp_done_slot (cta_warp_done_slot),
-    `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .slot_valid     (cta_slot_valid),
         .slot_gen       (cta_slot_gen),
         .warp_slot      (cta_warp_slot),
     `endif
-    `ifdef VX_CFG_TCU_H100_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .wg_rank_ok     (wg_rank_ok),
     `endif
         .busy       (cta_dispatcher_busy)
@@ -238,14 +228,12 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     wire [`CLOG2(`VX_CFG_NUM_WARPS+1)-1:0] active_warps_cnt;
     `POP_COUNT(active_warps_cnt, active_warps);
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Releases of warps a wstall'd instruction left stalled at decode: acquire AMOs, per LSU block,
     // then wgmma wait_groups, per TCU block.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // then cp.async wait_groups, per LSU block
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // then bulk wait_groups, one input
-`ifdef TCU_WG_GROUPS_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     localparam NUM_UNLOCKS = `VX_CFG_NUM_LSU_BLOCKS + `VX_CFG_NUM_TCU_BLOCKS + `VX_CFG_NUM_LSU_BLOCKS + 1;
     localparam CPA_UNLOCK0 = `VX_CFG_NUM_LSU_BLOCKS + `VX_CFG_NUM_TCU_BLOCKS;
 `else
@@ -254,18 +242,13 @@ module VX_scheduler import VX_gpu_pkg::*; #(
 `endif
     localparam BG_UNLOCK = NUM_UNLOCKS - 1;
 `else
-`ifdef TCU_WG_GROUPS_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     localparam NUM_UNLOCKS = `VX_CFG_NUM_LSU_BLOCKS + `VX_CFG_NUM_TCU_BLOCKS + `VX_CFG_NUM_LSU_BLOCKS;
     localparam CPA_UNLOCK0 = `VX_CFG_NUM_LSU_BLOCKS + `VX_CFG_NUM_TCU_BLOCKS;
 `else
     localparam NUM_UNLOCKS = `VX_CFG_NUM_LSU_BLOCKS + `VX_CFG_NUM_LSU_BLOCKS;
     localparam CPA_UNLOCK0 = `VX_CFG_NUM_LSU_BLOCKS;
 `endif
-`endif
-`elsif TCU_WG_GROUPS_ENABLE
-    localparam NUM_UNLOCKS = `VX_CFG_NUM_LSU_BLOCKS + `VX_CFG_NUM_TCU_BLOCKS;
-`else
-    localparam NUM_UNLOCKS = `VX_CFG_NUM_LSU_BLOCKS;
 `endif
     wire [NUM_UNLOCKS-1:0]               unlock_valid;
     wire [NUM_UNLOCKS-1:0][NW_WIDTH-1:0] unlock_wid;
@@ -277,7 +260,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         `RUNTIME_ASSERT(~(unlock_valid[i] && schedule_fire && (schedule_wid == unlock_wid[i])),
             ("%s LSU unlock of the warp being scheduled: block=%0d, wid=%0d", INSTANCE_ID, i, unlock_wid[i]))
     end
-`ifdef TCU_WG_GROUPS_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     for (genvar i = 0; i < `VX_CFG_NUM_TCU_BLOCKS; ++i) begin : g_tcu_unlock
         localparam U = `VX_CFG_NUM_LSU_BLOCKS + i;
         assign unlock_valid[U] = tcu_unlock_if[i].valid;
@@ -288,7 +271,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
             ("%s TCU unlock of the warp being scheduled: block=%0d, wid=%0d", INSTANCE_ID, i, unlock_wid[U]))
     end
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_cpa_unlock
         localparam U = CPA_UNLOCK0 + i;
         assign unlock_valid[U] = cpa_unlock_if[i].valid;
@@ -298,8 +280,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         `RUNTIME_ASSERT(~(unlock_valid[U] && schedule_fire && (schedule_wid == unlock_wid[U])),
             ("%s cp.async unlock of the warp being scheduled: block=%0d, wid=%0d", INSTANCE_ID, i, unlock_wid[U]))
     end
-`endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     assign unlock_valid[BG_UNLOCK] = bg_unlock_if.valid;
     assign unlock_wid[BG_UNLOCK]   = bg_unlock_if.wid;
     `RUNTIME_ASSERT(~unlock_valid[BG_UNLOCK] || stalled_warps[unlock_wid[BG_UNLOCK]],
@@ -307,15 +288,12 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     `RUNTIME_ASSERT(~(unlock_valid[BG_UNLOCK] && schedule_fire && (schedule_wid == unlock_wid[BG_UNLOCK])),
         ("%s bulk wait_group unlock of the warp being scheduled: wid=%0d", INSTANCE_ID, unlock_wid[BG_UNLOCK]))
 `endif
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_mbar_unlock
         `RUNTIME_ASSERT(~(mbar_unlock_valid && mbar_unlock_mask[w]) || stalled_warps[w],
             ("%t: *** %s mbarrier unlock of a warp that is not stalled: wid=%0d", $time, INSTANCE_ID, w))
         `RUNTIME_ASSERT(~(mbar_unlock_valid && mbar_unlock_mask[w] && schedule_fire && (schedule_wid == NW_WIDTH'(w))),
             ("%t: *** %s mbarrier unlock of the warp being scheduled: wid=%0d", $time, INSTANCE_ID, w))
     end
-`endif
 
      always @(*) begin
         active_warps_n  = active_warps;
@@ -440,18 +418,14 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         end
     `endif
 
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         for (integer i = 0; i < NUM_UNLOCKS; ++i) begin
             if (unlock_valid[i]) begin
                 stalled_warps_n[unlock_wid[i]] = 1'b0;
             end
         end
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         if (mbar_unlock_valid) begin
             stalled_warps_n &= ~mbar_unlock_mask;
         end
-    `endif
     end
 
     always @(posedge clk) begin
@@ -556,7 +530,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         .read_phase (warp_ctl_if.bar_phase),
         .active_warps(active_warps),
         .gbar_bus_if(gbar_bus_if),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .read_cluster   (warp_ctl_if.bar_cluster),
         .cbar_wr_valid  (cbar_wr_valid),
         .cbar_wr_slot   (cbar_wr_slot),
@@ -568,7 +541,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         .cta_done_valid (cta_done_valid),
         .cta_done_data  (cta_done_data),
         .cta_done_ready (cta_done_ready),
-    `endif
         .unlock_valid(bar_unlock_valid),
         .unlock_mask(bar_unlock_mask)
     );
@@ -625,19 +597,10 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         end
     end
 
-    wire [`VX_CFG_NUM_WARPS-1:0] preferred_warps = ready_warps & ~ibuf_full;
-`ifndef L1_ENABLE
-    // without L1, we should ensure the icache never stalls,
-    // because it could deadlock dcache response since they share the same bus.
-    wire [`VX_CFG_NUM_WARPS-1:0] schedule_warps = preferred_warps;
-`else
-    reg all_ibuf_full;
-    always @(posedge clk) begin
-        if (reset) all_ibuf_full <= 1'b0;
-        else all_ibuf_full <= (& ibuf_full_n);
-    end
-    wire [`VX_CFG_NUM_WARPS-1:0] schedule_warps = all_ibuf_full ? ready_warps : preferred_warps;
-`endif
+    // Never fetch for a warp without room: its instruction would wait in the
+    // decode stage, which all warps share, and shut out a warp that the first
+    // one may be waiting for (the tensor unit's fetch engine).
+    wire [`VX_CFG_NUM_WARPS-1:0] schedule_warps = ready_warps & ~ibuf_full;
 
     VX_priority_encoder #(
         .N (`VX_CFG_NUM_WARPS)

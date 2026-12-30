@@ -1,9 +1,6 @@
 # Test cases for `mpi`, drafted from regression.sh.in (review/collapse).
 category: mpi
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: nightly
 tests:
 - id: isa-1

@@ -1,6 +1,8 @@
 ROOT_DIR := $(realpath ../../..)
 include $(ROOT_DIR)/config.mk
 
+# Several SMs share one last-level cache, so the default device has an L2.
+CONFIGS := $(or $(CONFIGS),-DVX_CFG_L2_ENABLE)
 # The global barrier only exists when a cluster holds more than one core
 # (VX_bar_unit's USE_GBAR = VX_CFG_NUM_CORES > 1), so default to 2 cores
 # unless the caller pinned a core count already.

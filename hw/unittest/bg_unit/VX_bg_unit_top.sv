@@ -13,7 +13,8 @@
 
 `include "VX_define.vh"
 
-// The bulk-group unit with its structs and unlock flattened; warp ids travel at 8 bits.
+// The bulk-group unit with its structs and unlock flattened; warp ids and group
+// sequences travel at 8 bits.
 module VX_bg_unit_top import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     input  wire                         clk,
     input  wire                         reset,
@@ -25,13 +26,13 @@ module VX_bg_unit_top import VX_gpu_pkg::*, VX_dxa_pkg::*; (
 
     input  wire                         compl_valid,
     input  wire [7:0]                   compl_wid,
-    input  wire [2:0]                   compl_seq,
+    input  wire [7:0]                   compl_seq,
     input  wire                         compl_read_done,
     input  wire                         compl_write_done,
 
     output wire [`VX_CFG_NUM_WARPS-1:0] stall_op,
     output wire [`VX_CFG_NUM_WARPS-1:0] stall_commit,
-    output wire [`VX_CFG_NUM_WARPS-1:0][2:0] seq,
+    output wire [`VX_CFG_NUM_WARPS-1:0][7:0] seq,
     output wire [`VX_CFG_NUM_WARPS-1:0] rd_pending,
     output wire                         wr_pending,
 
@@ -66,15 +67,13 @@ module VX_bg_unit_top import VX_gpu_pkg::*, VX_dxa_pkg::*; (
         .seq          (seq_w),
         .rd_pending   (rd_pending),
         .wr_pending   (wr_pending),
-    `ifdef VX_CFG_H100_FE_ENABLE
         .rel_valid    (1'b0),
         .rel_wid      ('0),
-    `endif
         .unlock_if    (unlock_if)
     );
 
     for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_seq
-        assign seq[w] = 3'(seq_w[w]);
+        assign seq[w] = 8'(seq_w[w]);
     end
 
     assign unlock_valid = unlock_if.valid;
@@ -82,5 +81,6 @@ module VX_bg_unit_top import VX_gpu_pkg::*, VX_dxa_pkg::*; (
 
     `UNUSED_VAR (evt_wid)
     `UNUSED_VAR (compl_wid)
+    `UNUSED_VAR (compl_seq)
 
 endmodule

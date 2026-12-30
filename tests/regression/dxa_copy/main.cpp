@@ -158,12 +158,6 @@ int main(int argc, char* argv[]) {
     desc_sizes[oob_dim] = sizes[oob_dim] - tiles[oob_dim] / 2;
   }
   const bool ext = mbar_mode || canary;
-#ifndef VX_CFG_EXT_MBAR_ENABLE
-  if (mbar_mode) {
-    std::cout << "Error: -m needs a device built with VX_CFG_EXT_MBAR_ENABLE\n";
-    return -1;
-  }
-#endif
 
   std::srand(42);
 
@@ -372,7 +366,7 @@ int main(int argc, char* argv[]) {
   if (errors != 0) {
     std::cout << "Found " << errors << " errors!\nFAILED!\n";
     cleanup();
-    return errors;
+    return errors ? 1 : 0;
   }
 
   std::cout << "PASSED\n";

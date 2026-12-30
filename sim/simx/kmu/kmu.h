@@ -18,9 +18,7 @@
 #include <vector>
 #include "types.h"
 #include "VX_types.h"
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include <dlmem_ref.h>
-#endif
 
 namespace vortex {
 
@@ -33,11 +31,7 @@ struct kmu_req_t {
   uint32_t block_dim[3];
   uint32_t grid_dim[3];
   uint32_t lmem_size;
-#ifdef VX_CFG_H100_SM_ENABLE
   uint32_t smem_bytes;      // the launch's shared-memory carve-out S (DCR 0x025)
-#else
-#line 35
-#endif
   uint32_t block_size;
   uint32_t warp_step[3];
   uint32_t cluster_dim[3];
@@ -45,7 +39,6 @@ struct kmu_req_t {
   // Launch identity: bumped on every start(), so consecutive launches of the
   // same kernel are still distinct contexts.
   uint8_t  ctx_id;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t cluster_rank;
   uint32_t policy;          // KMU_POLICY_* from the launch's cluster-policy DCR
   bool     explicit_cluster; // the launch named a cluster shape (cluster dispatch, even K = 1)
@@ -56,14 +49,11 @@ struct kmu_req_t {
   uint32_t gang_id;         // gang_id and epoch: valid only for K > 1
   uint32_t epoch;
   dlmem_ref::Row row;       // the gang's peer row, the same in all K beats
-#endif
 };
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 // Same encodings as VX_gpu_pkg.
 constexpr uint32_t KMU_POLICY_DEFAULT = 0;
 constexpr uint32_t KMU_POLICY_SPREAD  = 1;
-#endif
 
 class LaunchTree;
 
@@ -118,18 +108,12 @@ private:
   uint32_t block_dim_[3];
   uint32_t grid_dim_[3];
   uint32_t lmem_size_;
-#ifdef VX_CFG_H100_SM_ENABLE
   uint32_t smem_bytes_;
-#else
-#line 115
-#endif
   uint32_t block_size_;
   uint32_t warp_step_[3];
   uint32_t cluster_dim_[3];
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t policy_;
   bool     explicit_;
-#endif
   bool     running_;
   uint32_t cta_id_;
   uint8_t  ctx_id_;

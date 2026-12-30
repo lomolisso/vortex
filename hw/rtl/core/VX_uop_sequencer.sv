@@ -130,15 +130,7 @@ module VX_uop_sequencer import
     // ------------------------------------------------------------------
     assign uop_in_valid[UOP_TCU] = (uop_in_data.ex_type == EX_TCU)
         && (uop_in_data.op_type == INST_TCU_WMMA
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
         || uop_in_data.op_type == INST_TCU_WGMMA
-    `endif
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        || uop_in_data.op_type == INST_TCU_WMMA_SP
-      `ifdef VX_CFG_TCU_WGMMA_ENABLE
-        || uop_in_data.op_type == INST_TCU_WGMMA_SP
-      `endif
-    `endif
         );
     VX_tcu_uops tcu_uops (
         .clk       (clk),
@@ -195,7 +187,6 @@ module VX_uop_sequencer import
 
     wire uop_hold = is_uop_input && ~uop_active;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // ------------------------------------------------------------------
     // Release expander: [CFENCE, op], back to back. The CFENCE is a rewrite
     // of the waiting instruction, so it issues in the cycle the instruction
@@ -236,26 +227,10 @@ module VX_uop_sequencer import
         end
     end
     assign input_if.ready  = output_if.ready && (uop_active ? uop_done : (~uop_hold && ~rel_first));
-`else
-    assign output_if.valid = uop_active || (input_if.valid && ~uop_hold);
-    always_comb begin
-        if (uop_active) begin
-            output_if.data     = uop_data;
-            // fu_lock is set by the uop expander (e.g. VX_tcu_uops)
-        end else begin
-            output_if.data = input_if.data;
-        end
-    end
-    assign input_if.ready  = output_if.ready && (uop_active ? uop_done : ~uop_hold);
-`endif
 
 `ifdef DBG_TRACE_PIPELINE
     always @(posedge clk) begin
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         if (output_if.valid && output_if.ready && (uop_active || (input_if.valid && rel_valid))) begin
-    `else
-        if (output_if.valid && output_if.ready && uop_active) begin
-    `endif
             `TRACE(1, ("%t: %s decode: wid=%0d, cta_id=%0d, PC=0x%0h, ex=", $time, INSTANCE_ID, WARP_ID, output_if.data.cta_id, to_fullPC(output_if.data.PC)))
             VX_trace_pkg::trace_ex_type(1, output_if.data.ex_type);
             `TRACE(1, (", op="))

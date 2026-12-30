@@ -5,9 +5,6 @@
 category: rvc
 defaults:
   configs: "-DVX_CFG_EXT_C_ENABLE"
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 # --- compressed-ISA conformance (hand-written rv*uc-p-*): pass on both ---
@@ -31,14 +28,12 @@ tests:
   - simx
   dir: tests/riscv/isa
   target: run-{driver}-64c
-  xlen: [64]
 - id: isa-64c-2
   via: make-run
   drivers:
   - rtlsim
   dir: tests/riscv/isa
   target: run-{driver}-64c
-  xlen: [64]
 # --- real compiler-generated programs, compressed (exercise word-straddling
 #     32-bit instrs). Pass on both simx and rtlsim. ---
 - id: isa-1

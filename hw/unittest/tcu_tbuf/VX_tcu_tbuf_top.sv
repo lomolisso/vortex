@@ -21,7 +21,9 @@ module VX_tcu_tbuf_top import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     parameter NUM_BANKS       = `VX_CFG_LMEM_NUM_BANKS,
     parameter BANK_ADDR_WIDTH = `VX_CFG_LMEM_LOG_SIZE
                               - $clog2(`VX_CFG_XLEN / 8)
-                              - $clog2(`VX_CFG_LMEM_NUM_BANKS)
+                              - $clog2(`VX_CFG_LMEM_NUM_BANKS),
+    parameter ROW_SIZE        = LMEM_DMA_DATA_SIZE,
+    parameter ROW_ADDR_W      = `VX_CFG_LMEM_LOG_SIZE - $clog2(ROW_SIZE)
 ) (
     input  wire clk,
     input  wire reset,
@@ -41,11 +43,11 @@ module VX_tcu_tbuf_top import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
     output wire                                                 lmem_req_valid,
     input  wire                                                 lmem_req_ready,
-    output wire [BANK_ADDR_WIDTH-1:0]                           lmem_req_addr,
+    output wire [ROW_ADDR_W-1:0]                                lmem_req_addr,
     output wire                                                 lmem_req_rw,
     output wire [TCU_LMEM_TAG_W-1:0]                            lmem_req_tag,
     input  wire                                                 lmem_rsp_valid,
-    input  wire [NUM_BANKS*`VX_CFG_XLEN-1:0]                    lmem_rsp_data,
+    input  wire [ROW_SIZE*8-1:0]                                lmem_rsp_data,
     input  wire [TCU_LMEM_TAG_W-1:0]                            lmem_rsp_tag,
     output wire                                                 lmem_rsp_ready,
 
@@ -76,10 +78,10 @@ module VX_tcu_tbuf_top import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     end
 
     VX_mem_bus_if #(
-        .DATA_SIZE  (NUM_BANKS * (`VX_CFG_XLEN / 8)),
+        .DATA_SIZE  (ROW_SIZE),
         .TAG_WIDTH  (TCU_LMEM_TAG_W),
         .ATTR_WIDTH (LMEM_DMA_ATTR_W),
-        .ADDR_WIDTH (BANK_ADDR_WIDTH)
+        .ADDR_WIDTH (ROW_ADDR_W)
     ) lmem_if();
 
     assign lmem_req_valid        = lmem_if.req_valid;

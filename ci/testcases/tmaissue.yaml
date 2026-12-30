@@ -2,12 +2,11 @@
 # lane with the rest of the warp inactive (a 2-block cluster on 2 cores for the
 # shared::cta -> shared::cluster copy; global reductions need the L2), the per-warp issue cost of each
 # form (structural), kernels built without the reserved x30/x31, and wgmma descriptors read
-# from UR8/UR9. RV64 (DXA builds are RV64 only); the front-end switch on.
+# from UR8/UR9.
 category: tmaissue
 defaults:
-  xlen: [64]
   tier: smoke
-  configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE"
+  configs: "-DVX_CFG_EXT_DXA_ENABLE"
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_opc_unit.sv,
             hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_bg_unit.sv,
             hw/rtl/core/VX_sfu_unit.sv, hw/rtl/dxa/VX_dxa_unit.sv, sim/simx/decode.cpp, sim/simx/opc_unit.cpp,
@@ -28,7 +27,7 @@ tests:
     shape: {cores: 2, l2cache: true}
     args: "-k0 -s2"
   # The issuing thread's loads right after vx_bulk_wait_all() see a 4-KiB bulk
-  # store's and a 4-KiB bulk reduce's values, last word first; also on the H100 SM path.
+  # store's and a 4-KiB bulk reduce's values, last word first.
   - id: visible
     app: tma_issue
     drivers: [simx, rtlsim]
@@ -37,10 +36,10 @@ tests:
   - id: visible-org
     app: tma_issue
     drivers: [simx, rtlsim]
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     shape: {warps: 32, l2cache: true}
     args: "-k2 -s7"
-  # On the H100 SM path a bulk store bypasses the issuer's L1: after
+  # A bulk store bypasses the issuer's L1: after
   # vx_bulk_wait_group<0> (the wait, then vx_l1_inval) the written line, an
   # unwritten line and an unrelated resident line all miss and return the current
   # values, and so do a bulk reduce's lines; after wait_group.read 0 the stale
@@ -50,7 +49,7 @@ tests:
   - id: visible-l1-org
     app: tma_issue
     drivers: [simx, rtlsim]
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     shape: {warps: 32, l2cache: true}
     touches: &vl1_touch [hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/mem/VX_sm_l1.sv,
               sim/simx/decode.cpp, sim/simx/lsu_unit.cpp, sim/simx/mem/sm_l1.cpp, sim/simx/types.h,
@@ -59,7 +58,7 @@ tests:
   - id: visible-l1-sm
     app: tma_issue
     drivers: [simx, rtlsim]
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE -DVX_CFG_H100_SM_ENABLE"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE"
     shape: {threads: 16, l2cache: true}
     touches: *vl1_touch
     args: "-k3 -s7"
@@ -82,7 +81,7 @@ tests:
   - id: nofixed-cuda_api
     via: script
     driver: simx
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
     touches: [tests/regression/common.mk, tests/regression/cuda_api, sw/kernel/include/vx_cuda.h]
     run: &nofixed_run |
       set -u
@@ -99,7 +98,7 @@ tests:
   - id: nofixed-wgmma_h100
     via: script
     driver: simx
-    configs: &h100_fe_cfg "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS -DVX_CFG_H100_FE_ENABLE"
+    configs: &h100_fe_cfg "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS"
     touches: [tests/regression/common.mk, tests/regression/wgmma_h100, sw/kernel/include/vx_tensor.h]
     run: *nofixed_run
     env: {APP: wgmma_h100, BB_FLAGS: "--cores=1 --warps=4 --threads=32", ARGS: "-l 128 -t f16f32 -n 64 -c 2 -r 2",
@@ -117,14 +116,12 @@ tests:
   - id: parity-forms
     check: model_parity
     app: tma_issue
-    xlen: [64]
     shape: {cores: 2, l2cache: true}
     args: "-k0 -s7"
   # The UR8/UR9 descriptor read, its scoreboard wait and the operand path, SimX vs RTL.
   - id: parity-wgmma-ur
     check: model_parity
     app: wgmma_h100
-    xlen: [64]
     configs: *h100_fe_cfg
     shape: {cores: 1, warps: 4, threads: 32}
     touches: [hw/rtl/tcu/VX_tcu_uops.sv, hw/rtl/tcu/VX_tcu_wgmma.sv, sim/simx/tcu/tcu_h100.h,

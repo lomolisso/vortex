@@ -177,7 +177,6 @@ static void order(kernel_arg_t* arg) {
 	rec[ORDER_REC_DONE]    = 1 + blockIdx.x;
 }
 
-#if VX_CFG_EXT_DLMEM_ENABLED
 #include <vx_dlmem.h>
 
 // The blocks of a cluster pair up (rank r with r ^ 1) and pass messages
@@ -239,17 +238,14 @@ static void cluster_mp(cluster_arg_t* arg) {
 		rec[CLUSTER_REC_DONE]    = 1;
 	}
 }
-#endif
 
 __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
 	if (arg->mode == FENCE_MODE_STORM) {
 		storm(arg);
 	} else if (arg->mode == FENCE_MODE_ORDER) {
 		order(arg);
-#if VX_CFG_EXT_DLMEM_ENABLED
 	} else if (arg->mode == FENCE_MODE_CLUSTER) {
 		cluster_mp((cluster_arg_t*)arg);
-#endif
 	} else {
 		vecadd(arg);
 	}

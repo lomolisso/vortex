@@ -912,12 +912,7 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(R.dev, VX_CAPS_LOCAL_MEM_SIZE, &R.caps.lmem_size));
   CHECK(vx_device_query(R.dev, VX_CAPS_ISA_FLAGS,      &R.caps.isa));
   if (space == SPACE_REMOTE) {
-#if VX_CFG_EXT_DLMEM_ENABLED
     CHECK(vx_device_query(R.dev, VX_CAPS_DLMEM_MAX_CLUSTER, &R.caps.max_cluster));
-#else
-    std::printf("Error: -s remote needs a DLMEM build\n");
-    return 1;
-#endif
   }
   std::printf("atomic_fp: %u cores, %u warps of %u threads, %u bytes of local memory\n",
               (uint32_t)R.caps.num_cores, (uint32_t)R.caps.num_warps, (uint32_t)R.caps.num_threads,

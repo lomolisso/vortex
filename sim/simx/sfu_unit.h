@@ -64,14 +64,12 @@ public:
 	// DxaUnit is a plain helper sub-class).
 	SimChannel<DxaReq> dxa_req_out;
 #endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 	// The core's CTA slots, for the slot and generation a DXA request records.
 	SimChannel<CtaSlotEvt> dxa_slot_in;
 
 	// The DXA sub-unit, whose bulk-group ports the core binds.
 	DxaUnit& dxa_unit() { return *dxa_unit_; }
-#else
-#line 66
 #endif
 
 #ifdef VX_CFG_EXT_TEX_ENABLE
@@ -124,11 +122,7 @@ public:
 
 protected:
 	void on_tick() override;
-#if defined(DXA_MBAR_ENABLE) || defined(VX_CFG_H100_FE_ENABLE)
 	void on_reset() override;
-#else
-#line 117
-#endif
 
 private:
 	uint32_t latency_of(const instr_trace_t* trace) const;

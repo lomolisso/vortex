@@ -25,15 +25,12 @@ BarrierUnit::BarrierUnit(const SimContext& ctx, const char* name, Core* core, Sc
   : SimObject<BarrierUnit>(ctx, name)
 #ifdef VX_CFG_EXT_DXA_ENABLE
   , TxbarIn(this)
-#else
-#line 25
 #endif
   , gbar_send_next_(0)
   , core_(core)
   , scheduler_(scheduler)
   , barriers_(VX_CFG_NUM_WARPS * VX_CFG_NUM_BARRIERS)
 {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   cinfo_.resize(VX_CFG_NUM_WARPS);
   clive_.resize(VX_CFG_NUM_WARPS);
   carr_.resize(VX_CFG_NUM_WARPS);
@@ -43,13 +40,8 @@ BarrierUnit::BarrierUnit(const SimContext& ctx, const char* name, Core* core, Sc
   cwait_.resize(VX_CFG_NUM_WARPS);
   cpend_.resize(VX_CFG_NUM_WARPS);
   cphase_.resize(VX_CFG_NUM_WARPS);
-#else
-#line 43
-#endif
 #ifdef VX_CFG_EXT_DXA_ENABLE
   TxbarIn.bind(this, &BarrierUnit::on_txbar);
-#else
-#line 38
 #endif
 }
 
@@ -60,16 +52,10 @@ BarrierUnit::~BarrierUnit() {}
 // immediately. Mirrors the RTL request FIFO's drain rate.
 void BarrierUnit::gbar_send(uint32_t bar_id, uint32_t count) {
   uint64_t now = SimPlatform::instance().cycles();
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint64_t due = this->gbar_book(now);
-#else
-  uint64_t due = std::max(now + 1, gbar_send_next_);
-  gbar_send_next_ = due + 1;
-#endif
   core_->gbar_arrive_out.send({bar_id, count, core_->id()}, due - now);
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 uint64_t BarrierUnit::gbar_book(uint64_t now) {
   this->book_dones(now);
   // the arrival takes the queue's write port: a done event due to enter this
@@ -87,10 +73,10 @@ uint64_t BarrierUnit::gbar_book(uint64_t now) {
 // retirement pipe (2) and its pending register (1) push it into the request
 // queue; after the queue, one arbiter stage per fan-in level that exists, and
 // the gbar unit's output register, where the gang table takes it (the
-// admission's copy then crosses the GPC boundary in H100 builds).
+// admission's copy then crosses the GPC boundary).
 static constexpr uint64_t CTA_DONE_PUSH_DELAY = 3;
 static constexpr uint64_t CTA_DONE_LINK_DELAY = VX_CFG_CTA_DONE_LINK_DELAY
-    - (VX_CFG_H100_ORG_ENABLED ? VX_CFG_DOMAIN_BOUNDARY_DELAY : 0);
+    - VX_CFG_DOMAIN_BOUNDARY_DELAY;
 
 void BarrierUnit::send_cta_done(const CtaDone& done) {
   uint64_t now  = SimPlatform::instance().cycles();
@@ -287,44 +273,33 @@ void BarrierUnit::cluster_release(uint32_t gang_id, uint32_t epoch) {
     }
   }
 }
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 222
-#else
-#line 214
-#endif
 
 void BarrierUnit::on_reset() {
   gbar_send_next_ = 0;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   done_q_.clear();
   for (uint32_t s = 0; s < VX_CFG_NUM_WARPS; ++s) {
     CbarSlot info;
     info.base = s;
     this->slot_admit(s, info);
   }
-#endif
   for (auto& barrier : barriers_) {
     barrier.reset();
   }
 }
 
 uint32_t BarrierUnit::get_phase(uint32_t bar_id) const {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (bar_id & BAR_CLUSTER_BIT) {
     return this->cluster_phase(bar_id);
   }
-#endif
   auto bar_index = bar_id & 0x7fffffff;
   return barriers_.at(bar_index).phase;
 }
 
 void BarrierUnit::arrive(uint32_t bar_id, uint32_t count, uint32_t wid, bool is_sync_bar) {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (bar_id & BAR_CLUSTER_BIT) {
     this->cluster_arrive(bar_id, count, wid, is_sync_bar);
     return;
   }
-#endif
   bool is_global = (bar_id >> 31);
   auto bar_index = bar_id & 0x7fffffff;
 
@@ -378,11 +353,9 @@ void BarrierUnit::arrive(uint32_t bar_id, uint32_t count, uint32_t wid, bool is_
 }
 
 bool BarrierUnit::wait(uint32_t bar_id, uint32_t phase, uint32_t wid) {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (bar_id & BAR_CLUSTER_BIT) {
     return this->cluster_wait(bar_id, phase, wid);
   }
-#endif
   auto bar_index = bar_id & 0x7fffffff;
 
   auto& barrier = barriers_.at(bar_index);

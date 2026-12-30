@@ -34,10 +34,6 @@ module VX_tcu_tfr_mul_f8 import VX_tcu_pkg::*;
 
     input wire [N-1:0][31:0]        a_row,
     input wire [N-1:0][31:0]        b_col,
-`ifdef VX_CFG_TCU_MX_ENABLE
-    input wire [7:0]                sf_a,
-    input wire [7:0]                sf_b,
-`endif
 
     // result_exp/exceptions are pre-seam (classify cycle); result_sig and
     // sig_zero are post-seam (PROD_REG cycles later). sig_zero flags exact
@@ -197,31 +193,7 @@ module VX_tcu_tfr_mul_f8 import VX_tcu_pkg::*;
         wire [EXP_W-1:0] max_pre_sum_cpa, bias_sel_cpa;
         wire [EXP_W-1:0] final_exp;
 
-    `ifdef VX_CFG_TCU_MX_ENABLE
-        wire [EXP_W-1:0] bias_cpa_sum, bias_cpa_carry;
-        wire [3*EXP_W-1:0] sf_comp = fmt_f[3] ? {EXP_W'(sf_a), EXP_W'(sf_b), -EXP_W'(254)} : (3*EXP_W)'(0);
-        VX_csa_tree #(
-            .N(4),
-            .W(EXP_W),
-            .S(EXP_W)
-        ) exp_sf_csa (
-            .operands ({EXP_W'(bias_sel), sf_comp}),
-            .sum      (bias_cpa_sum),
-            .carry    (bias_cpa_carry)
-        );
-        VX_ks_adder #(
-            .N(EXP_W),
-            .BYPASS(`FORCE_BUILTIN_ADDER(EXP_W))
-        ) exp_bias_add (
-            .dataa(bias_cpa_sum),
-            .datab(bias_cpa_carry),
-            .cin(1'b0),
-            .sum(bias_sel_cpa),
-            `UNUSED_PIN(cout)
-        );
-    `else
         assign bias_sel_cpa = EXP_W'(bias_sel);
-    `endif
         assign max_pre_sum_cpa = EXP_W'(max_pre_sum);
         VX_ks_adder #(
             .N(EXP_W),

@@ -10,7 +10,6 @@ SIMX_DIR := $(ROOT_DIR)/sim/simx
 SRC_DIR  := $(VORTEX_HOME)/tests/unittest/$(PROJECT)
 OUT      := $(CURDIR)/simx
 
-CONFIGS := $(if $(findstring -DVX_CFG_H100_SM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_H100_SM_ENABLE)
 # The switch needs the LSU lanes to cover an L1 line (SM_LANES_SPAN_LINE).
 CONFIGS := $(if $(findstring -DVX_CFG_NUM_THREADS,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_NUM_THREADS=32)
 

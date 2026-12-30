@@ -13,7 +13,6 @@
 
 // Gated on the knob so the file preprocesses to nothing with it off:
 // VX_define.vh itself emits DPI imports.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
 
 `include "VX_define.vh"
 
@@ -583,4 +582,3 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif

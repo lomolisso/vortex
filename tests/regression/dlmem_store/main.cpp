@@ -334,7 +334,7 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(dev, VX_CAPS_NUM_CLUSTERS,      &caps.num_clusters));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_WARPS,         &caps.num_warps));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_THREADS,       &caps.num_threads));
-  CHECK(vx_device_query(dev, VX_CAPS_LOCAL_MEM_SIZE,    &caps.lmem_size));
+  CHECK(vx_device_query(dev, VX_CAPS_SMEM_PER_SM,       &caps.lmem_size));
   CHECK(vx_device_query(dev, VX_CAPS_DLMEM_MAX_CLUSTER, &caps.max_cluster));
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS,         &caps.isa));
   std::printf("dlmem_store: %u cores, %u warps of %u threads, %u bytes of local memory,"

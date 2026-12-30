@@ -132,12 +132,10 @@ module VX_sm_sram_top import VX_gpu_pkg::*; #(
     // Width of one amo_attr entry, for the bench's packing
     output wire [15:0]                                    amo_attr_bits,
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0]              mbar_evt_valid,
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0]              mbar_evt_flip,
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0] mbar_evt_wid,
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0][SM_SRAM_ROW_W-1:0] mbar_evt_row,
-`endif
 
     // The L1's line port to the SM's egress / ingress
     output wire                                           mem_req_valid,
@@ -199,13 +197,8 @@ module VX_sm_sram_top import VX_gpu_pkg::*; #(
             attr.is_addr_local = 1'b1;
             attr.amo.amo_valid = in_amo[b];
             attr.amo.amo_op    = amo_op_e'(in_amo_op[b]);
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             attr.is_lacc       = in_lacc[b];
-        `endif
         end
-    `ifndef VX_CFG_EXT_DLMEM_ENABLE
-        `UNUSED_VAR (in_lacc[b])
-    `endif
         assign lsu_if[b].req_valid        = in_valid[b];
         assign lsu_if[b].req_data.mask    = in_mask[b];
         assign lsu_if[b].req_data.rw      = in_rw[b];
@@ -406,13 +399,12 @@ module VX_sm_sram_top import VX_gpu_pkg::*; #(
         .acc_commit_valid (acc_commit_valid),
         .acc_commit_wid   (acc_wid),
         .acc_commit_cnt   (acc_commit_cnt)
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         ,
         .mbar_evt_valid   (mbar_evt_valid),
         .mbar_evt_flip    (mbar_evt_flip),
         .mbar_evt_wid     (mbar_evt_wid),
-        .mbar_evt_row     (mbar_evt_row)
-    `endif
+        .mbar_evt_row     (mbar_evt_row),
+        `UNUSED_PIN (mbar_evt_lanes)
     );
 
 endmodule

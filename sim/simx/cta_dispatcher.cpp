@@ -26,16 +26,11 @@ CtaDispatcher::CtaDispatcher(const SimContext& ctx, const char* name, Core* core
   : SimObject<CtaDispatcher>(ctx, name)
   , bus_in(this, 2)
   , credit_out(this)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , PeerWrOut(this)
-#endif
-#ifdef VX_CFG_TCU_H100_ENABLE
+#ifdef VX_CFG_EXT_TCU_ENABLE
   , DxaSlotOut(4, SimChannel<CtaSlotEvt>(this, 4 * VX_CFG_NUM_WARPS + 8))
-#elif defined(DXA_MBAR_ENABLE)
-#line 33
+#elif defined(VX_CFG_EXT_DXA_ENABLE)
   , DxaSlotOut(3, SimChannel<CtaSlotEvt>(this, 4 * VX_CFG_NUM_WARPS + 8))
-#else
-#line 31
 #endif
   , core_(core)
   , num_threads_(VX_CFG_NUM_THREADS)
@@ -61,7 +56,6 @@ CtaDispatcher::CtaDispatcher(const SimContext& ctx, const char* name, Core* core
   , cur_kernel_pc_(0)
   , cur_ctx_id_(0)
   , warp_init_lanes_(num_warps_)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , my_core_(core->id() % (NUM_SOCKETS * VX_CFG_SOCKET_SIZE))
   , evt_(num_warps_, false)
   , gang_(num_warps_, 0)
@@ -70,11 +64,8 @@ CtaDispatcher::CtaDispatcher(const SimContext& ctx, const char* name, Core* core
   , legacy_base_(0)
   , cbar_wr_valid_(false)
   , cbar_wr_slot_(0)
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   , dxa_gen_(VX_CFG_NUM_WARPS, 0)
-#else
-#line 65
 #endif
 {
   thread_idx_[0] = thread_idx_[1] = thread_idx_[2] = 0;
@@ -100,17 +91,13 @@ void CtaDispatcher::on_reset() {
   }
   done_cycle_.fill(0);
   cur_kernel_pc_ = 0;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   for (uint32_t i = 0; i < num_warps_; ++i) {
     evt_[i] = false;
   }
   legacy_base_ = 0;
   cbar_wr_valid_ = false;
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   std::fill(dxa_gen_.begin(), dxa_gen_.end(), 0);
-#else
-#line 96
 #endif
   // warp_init_lanes_ and cur_ctx_id_ are excluded: which lanes of a slot have
   // already run the startup is keyed on the context, and a launch is not a
@@ -190,10 +177,8 @@ bool CtaDispatcher::step(const WarpMask& active_warps, uint32_t* wid_out, cta_wa
         inited.set(t);
       }
       wid_to_slot_[free_wid] = cur_slot_;
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       this->dxa_slot_evt({CtaSlotEvt::WARP, cur_slot_, 0, 0, uint32_t(free_wid), {}}, 1, false);
-#else
-#line 174
 #endif
       dispatched_.set(free_wid);
       fire_wid_  = uint32_t(free_wid);
@@ -215,27 +200,12 @@ void CtaDispatcher::admit(uint64_t now) {
   }
   const kmu_req_t& next = bus_in.peek();
 
-  // Fixed-stride admission. Round the per-CTA LMEM size up to a
-  // MEM_BLOCK_SIZE multiple — this uniform stride is the slot pitch.
-  // Multicast resolves receiver destinations as `issuer_base + r * stride`
-  // and the LMEM model is block-addressed (byteen-masked), so a non-aligned
-  // stride would truncate the destination; the descriptor handler rounds
-  // its stride the same way to stay consistent.
-#if defined(VX_CFG_EXT_DXA_ENABLE) && (VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8) > VX_CFG_MEM_BLOCK_SIZE)
-  // A DXA multicast offsets its receivers by whole DMA words (a banked
-  // local-memory row), so every slot must start on one.
-  constexpr uint32_t kSlotAlign = VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
-  uint32_t stride = (next.lmem_size + kSlotAlign - 1u) & ~(kSlotAlign - 1u);
-#else
-  uint32_t stride = (next.lmem_size + VX_CFG_MEM_BLOCK_SIZE - 1u) & ~uint32_t(VX_CFG_MEM_BLOCK_SIZE - 1u);
-#endif
-#line 202
-#ifdef VX_CFG_H100_SM_ENABLE
-  stride = (next.lmem_size + VX_CFG_LMEM_SLOT_ALIGN - 1u) / VX_CFG_LMEM_SLOT_ALIGN * VX_CFG_LMEM_SLOT_ALIGN;
+  // Fixed-stride admission: the slot pitch is the CTA's shared memory rounded
+  // up to the slot alignment. A multicast resolves its receivers as
+  // `issuer_base + r * stride` in whole DMA words; the descriptor handler
+  // rounds its stride the same way to stay consistent.
+  uint32_t stride = (next.lmem_size + VX_CFG_LMEM_SLOT_ALIGN - 1u) / VX_CFG_LMEM_SLOT_ALIGN * VX_CFG_LMEM_SLOT_ALIGN;
   lmem_capacity_ = next.smem_bytes;
-#else
-#line 201
-#endif
   uint32_t max_slots = usable_slots(stride);
 
   // Round-robin slot allocation over the usable range. Normalize the tail in
@@ -245,12 +215,10 @@ void CtaDispatcher::admit(uint64_t now) {
   }
   uint32_t base = tail_slot_;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // A SPREAD block takes the slot its gang reserved, past the window and tail.
   bool is_pinned = (next.policy == KMU_POLICY_SPREAD);
   __assert(next.pinned == is_pinned, "a SPREAD block must arrive pinned");
   __assert(!is_pinned || next.dest_core == my_core_, "a pinned block reached core " << my_core_ << ", not " << next.dest_core);
-#endif
   auto slot_busy = [&](uint32_t s) {
     return slot_rem_warps_[s] != 0 || now < slot_free_at_[s];
   };
@@ -260,7 +228,6 @@ void CtaDispatcher::admit(uint64_t now) {
   // (members must occupy consecutive slots for multicast). All K must be free
   // up front so the following members never stall mid-cluster.
   uint32_t k = 1;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (is_pinned) {
     base = next.forced_slot;
     // The admission's mirror frees a slot only after its done event left; the
@@ -270,7 +237,6 @@ void CtaDispatcher::admit(uint64_t now) {
       return;
     }
   } else
-#endif
   if (next.is_first_of_cluster) {
     k = next.cluster_dim[0]
       * next.cluster_dim[1]
@@ -317,7 +283,6 @@ void CtaDispatcher::admit(uint64_t now) {
   cur_slot_  = base;
   lmem_addr_ = lmem_base_ + uint64_t(base) * stride;
   slot_rem_warps_[base] = cta_size_;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (!is_pinned) {
     tail_slot_ = (base + 1) % max_slots;
   }
@@ -349,32 +314,19 @@ void CtaDispatcher::admit(uint64_t now) {
   }
   // The RTL registers the row write one cycle after admission.
   PeerWrOut.send({base, peer_row_[base], stride}, 1);
-#else
-#line 310
-  tail_slot_ = (base + 1) % max_slots;
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   dxa_gen_[base] = (dxa_gen_[base] + 1) & ((1u << DXA_CTA_GEN_BITS) - 1);
   this->dxa_slot_evt({CtaSlotEvt::ADMIT, base, dxa_gen_[base], stride, 0, peer_row_[base]}, 1, true);
-#else
-#line 311
 #endif
 
   dispatched_.reset();
   has_cta_ = true;
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 std::optional<CtaDone> CtaDispatcher::warp_done(uint32_t wid) {
   exited_.set(wid);
   uint32_t slot = wid_to_slot_[wid];
   if (slot >= num_warps_) return std::nullopt;  // not a CTA-dispatcher warp
-#else
-void CtaDispatcher::warp_done(uint32_t wid) {
-  exited_.set(wid);
-  uint32_t slot = wid_to_slot_[wid];
-  if (slot >= num_warps_) return;  // not a CTA-dispatcher warp
-#endif
   wid_to_slot_[wid] = num_warps_;  // clear assignment
   assert(slot_rem_warps_[slot] > 0);
   // When the last warp of a CTA exits, its slot (and the LMEM region at
@@ -384,15 +336,12 @@ void CtaDispatcher::warp_done(uint32_t wid) {
   if (--slot_rem_warps_[slot] == 0) {
     slot_free_at_[slot] = now + RETIRE_DELAY;
   }
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   if (slot_rem_warps_[slot] == 0) {
     // The slot is free once its warp count is written back.
     this->dxa_slot_evt({CtaSlotEvt::FREE, slot, 0, 0, 0, {}}, RETIRE_DELAY + (evt_[slot] ? 1 : 0), true);
   }
-#else
-#line 336
 #endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (slot_rem_warps_[slot] != 0 || !evt_[slot]) {
     return std::nullopt;
   }
@@ -400,10 +349,8 @@ void CtaDispatcher::warp_done(uint32_t wid) {
   evt_[slot] = false;
   slot_free_at_[slot] = now + RETIRE_DELAY + 1;
   return CtaDone{slot, gang_[slot], epoch_[slot]};
-#endif
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 bool CtaDispatcher::take_cbar_wr(uint32_t* slot, CbarSlot* info) {
   if (!cbar_wr_valid_)
     return false;
@@ -412,7 +359,6 @@ bool CtaDispatcher::take_cbar_wr(uint32_t* slot, CbarSlot* info) {
   *info = cbar_wr_info_;
   return true;
 }
-#endif
 
 bool CtaDispatcher::slot_needs_init(uint32_t wid, const ThreadMask& tmask) const {
   const auto& inited = warp_init_lanes_[wid];
@@ -459,12 +405,11 @@ void CtaDispatcher::next_warp(bool do_init, cta_warp_record_t* out) {
 
   out->lmem_addr = lmem_addr_;
   out->cluster_size = cta_.cluster_dim[0] * cta_.cluster_dim[1] * cta_.cluster_dim[2];
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   out->cluster_rank = cta_.cluster_rank;
-#endif
 
   // Thread mask: full warp or partial last warp.
-  out->tmask.resize(num_threads_);
+  // The record is reused, so the last warp's lanes must not remain set.
+  out->tmask = ThreadMask(num_threads_);
   uint32_t active = (block_size_rem_ >= num_threads_) ? num_threads_ : block_size_rem_;
   for (uint32_t t = 0; t < active; ++t) {
     out->tmask.set(t);
@@ -486,14 +431,14 @@ void CtaDispatcher::next_warp(bool do_init, cta_warp_record_t* out) {
   ++rank_;
 }
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 void CtaDispatcher::dxa_slot_evt(const CtaSlotEvt& e, uint64_t delay, bool to_compl) {
   if (to_compl) {
     DxaSlotOut.at(0).send(e, delay);
     DxaSlotOut.at(2).send(e, delay);
   }
   DxaSlotOut.at(1).send(e, delay);
-#ifdef VX_CFG_TCU_H100_ENABLE
+#ifdef VX_CFG_EXT_TCU_ENABLE
   DxaSlotOut.at(3).send(e, delay);
 #endif
 }

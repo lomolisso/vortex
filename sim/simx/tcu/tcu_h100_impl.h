@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Members of TcuUnit::Impl for WGMMA as on the H100 (VX_CFG_TCU_H100_ENABLE).
+// Members of TcuUnit::Impl for WGMMA as on the H100 (VX_CFG_EXT_TCU_ENABLE).
 // Textually included inside the class: it uses the unit's channels, the
 // wgmma group state and the tile buffers of tcu_h100.h. Each cycle mirrors
 // VX_tcu_wgmma: the CTA gate, then every block's operand readiness, then the

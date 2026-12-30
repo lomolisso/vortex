@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_platform.vh"
 
 `TRACING_OFF
@@ -90,4 +88,3 @@ module VX_level_arbiter #(
 endmodule
 `TRACING_ON
 
-`endif

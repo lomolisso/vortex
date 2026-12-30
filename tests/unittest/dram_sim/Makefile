@@ -7,9 +7,9 @@ SRC_DIR := $(VORTEX_HOME)/tests/unittest/$(PROJECT)
 
 # The DRAM knobs are compile-time, so each memory shape is its own binary.
 # Memory side of the micro/nano/pocket/h100 presets, with the SM counts that set
-# the per-SM share; the legacy binary is the default shape on the HBM2 model.
+# the per-SM share; the legacy binary is one SM on the HBM2 model.
 H100_MEM := -DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2
-SHAPE_legacy :=
+SHAPE_legacy := -DVX_CFG_DRAM_MODEL=HBM2
 SHAPE_micro  := $(H100_MEM) -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2
 SHAPE_nano   := $(H100_MEM) -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4
 SHAPE_pocket := $(H100_MEM) -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 \

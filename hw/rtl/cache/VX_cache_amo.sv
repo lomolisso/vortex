@@ -519,7 +519,6 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
                             ? 64'({32'h0, rhs_lane_shifted_st1[31:0]})
                             : 64'(rhs_lane_shifted_st1[AMO_OLD_BITS-1:0]);
     `ifdef VX_CFG_EXT_ZACAS_ENABLE
-    `ifdef VX_CFG_H100_SM_ENABLE
         // An SM sends a compare-and-swap's comparand in the other 16-B half of
         // the operand's 32-B sector, the flit that carries both operands.
         localparam CMP_LANE_XOR = 16 / LANE_SIZE;
@@ -530,7 +529,6 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
         wire [63:0] cas_cmp_st1 = (width_st1 == 2'd2)
                                 ? 64'({32'h0, cmp_lane_shifted_st1[31:0]})
                                 : 64'(cmp_lane_shifted_st1[AMO_OLD_BITS-1:0]);
-    `endif
     `endif
         wire [63:0] old_st1 = (width_st1 == 2'd2)
                             ? 64'({32'h0, line_lane_shifted_st1[31:0]})
@@ -582,10 +580,8 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
         `endif
             .compute_new_word (new_word),
             .compute_ret_word (ret_word_unused),
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             `UNUSED_PIN (compute_mbar_flip),
             `UNUSED_PIN (compute_mbar_err),
-        `endif
             .res_reserve   (res_reserve),
             .res_clear     (res_clear),
             .res_invalidate(res_invalidate),
@@ -628,7 +624,7 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
             ("%t: atomic not supported at this site: op=%0d width=%0d addr=0x%0h", $time, amo_st1.amo_op, width_st1, addr_st1))
         // A float or inc/dec atomic is a naturally aligned word or doubleword of its lane.
         wire st1_is_fpamo = (amo_st1.amo_op >= AMO_OP_INC);
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         // A DXA reduction's 16-bit pair at a box edge: one half of a packed op,
         // computed in lane 0 of the float unit and written back alone.
         wire st1_half = ((amo_st1.amo_op == AMO_OP_FADD2) || (amo_st1.amo_op == AMO_OP_FADD2_BF)
@@ -727,11 +723,7 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
                     cmp_old      <= old_st1;
                     cmp_rhs      <= rhs_st1;
                 `ifdef VX_CFG_EXT_ZACAS_ENABLE
-                `ifdef VX_CFG_H100_SM_ENABLE
                     cmp_cmp      <= cas_cmp_st1;
-                `else
-                    cmp_cmp      <= 64'(amo_st1.amo_cmp);
-                `endif
                 `endif
                     cmp_op       <= amo_st1.amo_op;
                     cmp_width    <= width_st1;
@@ -1012,9 +1004,7 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
                                || (core_req_is_amo && amo_admit_full));
 
         `UNUSED_VAR (amo_st0) // only amo_valid/amo_op are consumed at S0
-    `ifdef VX_CFG_H100_SM_ENABLE
         `UNUSED_VAR (amo_st1)
-    `endif
         `UNUSED_VAR (is_replay_st1)
         `UNUSED_VAR (mshr_alloc_id_st0)
         `UNUSED_VAR (mshr_id_st1)

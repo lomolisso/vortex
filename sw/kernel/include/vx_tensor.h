@@ -15,9 +15,7 @@
 
 #include <tensor_cfg.h>
 #include <vx_intrinsics.h>
-#if VX_CFG_H100_FE_ENABLED
 #include <vx_uniform.h>
-#endif
 
 // wgmma ordering, after PTX wgmma.fence / commit_group / wait_group. A wgmma
 // reads its local-memory operands after it issues, so a warp that releases
@@ -26,7 +24,7 @@
 // The scoreboard already orders a wgmma's register operands: nothing to emit.
 inline __attribute__((always_inline)) void vx_wgmma_fence() {}
 
-#if VX_CFG_EXT_MBAR_ENABLED && VX_CFG_TCU_WGMMA_ENABLED
+#if VX_CFG_EXT_TCU_ENABLED
 
 // Closes a group with the warp's wgmmas issued since the previous commit. At
 // most 8 committed groups may be incomplete at once.
@@ -703,8 +701,8 @@ template <uint32_t NT,
           bool is_sparse = false,
           uint32_t NRC_ = 8>
 struct wgmma_context {
-#if VX_CFG_TCU_H100_ENABLED
-  static_assert(sizeof(It) == 0, "wgmma_context is not available with VX_CFG_TCU_H100_ENABLE: use vortex::h100::wgmma");
+#if VX_CFG_EXT_TCU_ENABLED
+  static_assert(sizeof(It) == 0, "wgmma_context is not available on this TCU: use vortex::h100::wgmma");
 #endif
 private:
   static constexpr uint32_t NRA = 4;
@@ -759,11 +757,7 @@ public:
   // Per-warp tile geometry. WGMMA-2K keeps the logical tile K fixed and
   // consumes both K halves inside one widened FEDP uop.
   static constexpr uint32_t fedpK =
-#ifdef VX_CFG_TCU_FEDP2K
-      2 * tcK;
-#else
       tcK;
-#endif
   static constexpr uint32_t m_steps = 2;
   static constexpr uint32_t k_steps = (2 * tcK) / fedpK;
   static constexpr uint32_t a_reg_k_steps = 2;
@@ -999,7 +993,7 @@ public:
 
   // ---- wgmma groups (vx_wgmma_*) ----
   static __attribute__((always_inline)) void fence() { vx_wgmma_fence(); }
-#if VX_CFG_EXT_MBAR_ENABLED && VX_CFG_TCU_WGMMA_ENABLED
+#if VX_CFG_EXT_TCU_ENABLED
   static __attribute__((always_inline)) void commit_group() { vx_wgmma_commit_group(); }
 
   template <int N>
@@ -1215,7 +1209,7 @@ public:
 } // namespace tensor
 } // namespace vortex
 
-#if VX_CFG_TCU_H100_ENABLED
+#if VX_CFG_EXT_TCU_ENABLED
 
 // WGMMA as on the H100 (wgmma.mma_async.sp-free, A and B from shared
 // memory): 64-bit PTX matrix descriptors, the PTX accumulator fragment of a
@@ -1226,9 +1220,6 @@ public:
 #if !defined(__riscv_xlen) || __riscv_xlen != 64
 #error "H100 WGMMA requires XLEN 64"
 #endif
-#if !VX_CFG_EXT_TCU_ENABLED || !VX_CFG_TCU_WGMMA_ENABLED
-#error "H100 WGMMA requires the TCU with WGMMA"
-#endif
 #if VX_CFG_NUM_THREADS != 32
 #error "H100 WGMMA requires 32 threads"
 #endif
@@ -1238,20 +1229,8 @@ public:
 #if !defined(VX_CFG_TCU_TYPE_TFR) && !defined(VX_CFG_TCU_TYPE_DPI)
 #error "H100 WGMMA needs the TFR or DPI backend"
 #endif
-#if !VX_CFG_EXT_DXA_ENABLED || !VX_CFG_EXT_MBAR_ENABLED
+#if !VX_CFG_EXT_DXA_ENABLED
 #error "H100 WGMMA requires DXA and mbarriers"
-#endif
-#if VX_CFG_TCU_SPARSE_ENABLED
-#error "H100 WGMMA does not support sparse WGMMA"
-#endif
-#if VX_CFG_TCU_MX_ENABLED || VX_CFG_TCU_MXFP4_ENABLED || VX_CFG_TCU_NVFP4_ENABLED
-#error "H100 WGMMA does not support MX formats"
-#endif
-#ifdef VX_CFG_TCU_FEDP2K
-#error "H100 WGMMA does not support FEDP2K"
-#endif
-#if VX_CFG_TCU_DSM_ENABLED
-#error "H100 WGMMA does not support DSM"
 #endif
 
 namespace vortex {
@@ -1366,14 +1345,9 @@ constexpr uint32_t acc_col(uint32_t t, uint32_t r, uint32_t half = 0) {
   "+f"(__vx_f##a), "+f"(__vx_f##b), "+f"(__vx_f##c), "+f"(__vx_f##e),           \
   "+f"(__vx_f##f), "+f"(__vx_f##g), "+f"(__vx_f##h), "+f"(__vx_f##k)
 #define __VX_H100_L8(M)  M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7)
-#if VX_CFG_H100_FE_ENABLED
 // The uops read descriptor A from UR8 and B from UR9, written in the wgmma's own asm block.
 #define __VX_H100_DESC VX_UASM_R2UR(8, "%[da]") VX_UASM_R2UR(9, "%[db]")
 #define __VX_H100_DIN  [da]"r"(ra), [db]"r"(rb)
-#else
-#define __VX_H100_DESC
-#define __VX_H100_DIN  "r"(ra), "r"(rb)
-#endif
 #define __VX_H100_L16(M) __VX_H100_L8(M) M(8) M(9) M(10) M(11) M(12) M(13) M(14) M(15)
 #define __VX_H100_L32(M) __VX_H100_L16(M) M(16) M(17) M(18) M(19) M(20) M(21) M(22) M(23) \
                          M(24) M(25) M(26) M(27) M(28) M(29) M(30) M(31)
@@ -1397,13 +1371,8 @@ inline __attribute__((always_inline)) void wgmma(uint64_t da, uint64_t db, acc<N
 
   if (!scale_d)
     d.zero();
-#if VX_CFG_H100_FE_ENABLED
   const uint64_t ra = da | (tnspA ? desc_mn_major_bit : 0);
   const uint64_t rb = db | (tnspB ? desc_mn_major_bit : 0);
-#else
-  register uint64_t ra __asm__("a0") = da | (tnspA ? desc_mn_major_bit : 0);
-  register uint64_t rb __asm__("a1") = db | (tnspB ? desc_mn_major_bit : 0);
-#endif
   if constexpr (NRC == 8) {
     __VX_H100_L8(__VX_H100_DECL)
     __asm__ volatile (__VX_H100_DESC ".insn r %[insn], 1, 2, x%[fmd], x%[fms], x%[flags]"
@@ -1441,4 +1410,4 @@ inline __attribute__((always_inline)) void wgmma(uint64_t da, uint64_t db, acc<N
 } // namespace h100
 } // namespace vortex
 
-#endif // VX_CFG_TCU_H100_ENABLED
+#endif

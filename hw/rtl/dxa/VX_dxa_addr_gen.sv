@@ -66,10 +66,8 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     output wire [15:0]                 out_k_row,    // dim1 index (K-row) of this CL
     output wire [15:0]                 out_n_base,   // N index of this CL's element 0
     output wire [DXA_SMEM_ADDR_W-1:0]  out_smem_base // tile SMEM byte base (for tiled dest)
-`ifdef DXA_MBAR_ENABLE
     // A prefetch walk ended after tokens it dropped (a pulse).
   , output wire                        out_pf_end
-`endif
 );
     localparam VLEN_W      = CL_OFF_BITS + 1;
 
@@ -89,11 +87,7 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // Outer-dim odometer.
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0] dim_count_r;   // Current index per dim
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0] dim_last_r;    // Last index per dim (tile-1)
-`ifdef DXA_MBAR_ENABLE
     reg [DXA_MAX_OUTER_DIMS-1:0][`VX_CFG_MEM_ADDR_WIDTH-1:0] delta_r;  // Wrap delta per dim, signed
-`else
-    reg [DXA_MAX_OUTER_DIMS-1:0][31:0] delta_r;       // Wrap delta per dim
-`endif
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0] oob_limit_r;   // OOB limit per dim
 
     // SMEM byte address tracking.
@@ -138,7 +132,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign out_n_base     = n_base_r;
     assign out_smem_base  = tiled_base_r;
 
-`ifdef DXA_MBAR_ENABLE
     // ════════════════════════════════════════════════════════════════════
     // Row-major box walk (PTX tile and im2col modes). A row (one outer
     // index, an im2col pixel) is up to three segments: the dim-0 elements
@@ -216,9 +209,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire g_tok = gather && (seg_r == SEG_IB);
 
     wire [CL_OFF_BITS-1:0] first_off = tma_r ? first_off_r : gmem_cursor_r[CL_OFF_BITS-1:0];
-`else
-    wire [CL_OFF_BITS-1:0] first_off = gmem_cursor_r[CL_OFF_BITS-1:0];
-`endif
 
     // ---- Narrow token: byte_offset + valid_length ----
     // is_last_line is a decremented trip-count reaching 1 — a register-fed
@@ -249,7 +239,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire is_last_outer = dim0_last && dim1_last && dim2_last && dim3_last;
 
     // ---- Output ----
-`ifdef DXA_MBAR_ENABLE
     wire tok_seg_last = pf_skip || (g_tok ? g_last : is_last_line);
     wire is_last_row  = tp.im2col ? (pix_r == (tp.ppc - 11'd1)) : is_last_outer;
     wire [VLEN_W-1:0] tok_len = g_tok ? VLEN_W'(g_cnt << esz) : cur_valid_length;
@@ -262,15 +251,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign out_oob            = tma_r ? ((seg_r != SEG_IB) || row_oob_r) : is_oob;
     assign out_last           = tma_r ? (tok_seg_last && ~seg_has_next && is_last_row)
                                       : (is_last_line && is_last_outer);
-`else
-    assign out_valid          = active_r;
-    assign out_cl_addr        = cl_addr_r;
-    assign out_smem_byte_addr = smem_byte_addr_r;
-    assign out_byte_offset    = cur_byte_offset;
-    assign out_valid_length   = cur_valid_length;
-    assign out_oob            = is_oob;
-    assign out_last           = is_last_line && is_last_outer;
-`endif
 
     // ---- Advance logic ----
     wire advance = out_valid && out_ready;
@@ -282,19 +262,11 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire dim2_steps = ~dim2_last;
     // dim3 must step otherwise (we already checked is_last_outer).
 
-`ifdef DXA_MBAR_ENABLE
     wire [`VX_CFG_MEM_ADDR_WIDTH-1:0] step_delta =
         dim0_steps ? delta_r[0] :
         dim1_steps ? delta_r[1] :
         dim2_steps ? delta_r[2] :
                      delta_r[3];
-`else
-    wire [`VX_CFG_MEM_ADDR_WIDTH-1:0] step_delta =
-        dim0_steps ? `VX_CFG_MEM_ADDR_WIDTH'(delta_r[0]) :
-        dim1_steps ? `VX_CFG_MEM_ADDR_WIDTH'(delta_r[1]) :
-        dim2_steps ? `VX_CFG_MEM_ADDR_WIDTH'(delta_r[2]) :
-                     `VX_CFG_MEM_ADDR_WIDTH'(delta_r[3]);
-`endif
 
     // K-major SMEM step = (elements in this CL) * per_lane_stride/esize.
     //   Interior CL: valid_length == LINE, so step == tile1 << log2(LINE) — a
@@ -324,7 +296,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         calc_last_vend = (off == '0) ? VLEN_W'(GMEM_LINE_SIZE) : {1'b0, off};
     endfunction
 
-`ifdef DXA_MBAR_ENABLE
     // ---- Row wrap: the next row's outer coordinates and cursor ----
     // Tile: the odometer's dims wrap at their last index, back to the first
     // coordinate. im2col: a pixel coordinate past xhi wraps to xlo; a carry
@@ -378,7 +349,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     `UNUSED_VAR (tp.blk_base)
     wire [31:0] ent_len = (ent_seg == SEG_LEAD) ? lead_b : ((ent_seg == SEG_IB) ? ib_b : trail_b);
     wire [31:0] ent_span = 32'(ent_off) + ent_len;
-`endif
 
     always @(posedge clk) begin
         if (reset) begin
@@ -409,11 +379,9 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             for (int d = 0; d < DXA_MAX_OUTER_DIMS; d++) begin
                 dim_count_r[d] <= '0;
             end
-        `ifdef DXA_MBAR_ENABLE
             tma_r            <= 1'b0;
             seg_r            <= SEG_IB;
             row_oob_r        <= 1'b0;
-        `endif
         end else if (start) begin
             active_r         <= 1'b1;
             gmem_cursor_r    <= setup_params.initial_gmem_base;
@@ -444,7 +412,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 delta_r[d]     <= setup_params.delta[d];
                 oob_limit_r[d] <= setup_params.oob_limit[d];
             end
-        `ifdef DXA_MBAR_ENABLE
             tma_r    <= tp.en;
             if (pf_empty) begin
                 active_r <= 1'b0;
@@ -461,8 +428,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 acmp_r       <= '0;
                 pix_r        <= '0;
             end
-        `endif
-`ifdef DXA_MBAR_ENABLE
         end else if (advance || pf_skip) begin
           if (tma_r) begin
             smem_byte_addr_r <= smem_after;
@@ -510,9 +475,6 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 is_first_r   <= 1'b0;
             end
           end else begin
-`else
-        end else if (advance) begin
-`endif
             // SMEM byte address advance:
             //   Row-major: linear += valid_length.
             //   K-major:   per-CL += km_step (scatter each element to its column
@@ -571,9 +533,7 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 // Tiled scatter: advance N by the elements drained from this CL.
                 n_base_r     <= n_base_r + 16'(cur_valid_length >> km_esize_r);
             end
-        `ifdef DXA_MBAR_ENABLE
           end
-        `endif
         end
     end
 
@@ -584,11 +544,7 @@ module VX_dxa_addr_gen import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     always @(posedge clk) begin
         if (~reset && advance) begin
             $write("DXA_PIPE,%0d,AG_OUT,addr=0x%0h,off=%0d,len=%0d,oob=%0d,last=%0d,dim={%0d,%0d,%0d,%0d},left=%0d,smem=0x%0h\n",
-            `ifdef DXA_MBAR_ENABLE
                 $time, out_cl_addr, out_byte_offset, out_valid_length, out_oob, out_last,
-            `else
-                $time, cl_addr_r, cur_byte_offset, cur_valid_length, is_oob, out_last,
-            `endif
                 dim_count_r[0], dim_count_r[1], dim_count_r[2], dim_count_r[3],
                 lines_left_r, smem_byte_addr_r);
         end

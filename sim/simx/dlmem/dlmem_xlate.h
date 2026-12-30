@@ -42,12 +42,10 @@ public:
   SimChannel<dlmem_ref::RowWrite> PeerWrIn;
   std::vector<SimChannel<WtInc>>  WtIncOut; // remote lanes, in the cycle of the output fire
   std::vector<SimChannel<WtInc>>  LaccIncOut; // local-access lanes, likewise
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // A proxy fence goes no further: once its hold releases it, the stage
   // answers it here a cycle later, one at a time per block.
   std::vector<SimChannel<LsuRsp>> PfRspOut;
-#else
-#line 44
 #endif
 
   // drained(wid): both trackers' registered drained[wid] as the RTL stage reads them.
@@ -78,11 +76,7 @@ private:
   using RowPtr = std::shared_ptr<const dlmem_ref::Row>;
 
   uint32_t translate(LsuReq& req, const dlmem_ref::Row& row);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   void translate_async(LsuReq& req, uint32_t lane, const dlmem_ref::Xlate& x);
-#else
-#line 73
-#endif
   static uint32_t local_access_lanes(const LsuReq& req);
 
   dlmem_ref::Cfg cfg_;

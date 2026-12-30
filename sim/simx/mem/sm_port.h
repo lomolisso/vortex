@@ -23,10 +23,8 @@
 #include <vector>
 #include "types.h"
 #include "sm_port_ref.h"
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include "dlmem/dlmem_types.h"
 #include "dlmem/dlmem_switch.h"
-#endif
 
 namespace vortex {
 
@@ -84,12 +82,10 @@ public:
   std::vector<SimChannel<MemRsp>> SrcRspOut;
   SimChannel<MemReq> MemReqOut;
   SimChannel<MemRsp> MemRspIn;
-#if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // Each TMA request the request FIFO takes, as its head block.
   SimChannel<MemReq> TmaAccOut;
 #endif
-#line 87
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   SimChannel<DlmemReqPkt> DsmReqIn;    // this SM's SM-to-SM requests
   SimChannel<DlmemReqPkt> DsmReqOut;
   SimChannel<DlmemRspPkt> DsmRspIn;    // the replies this SM serves
@@ -98,7 +94,6 @@ public:
   SimChannel<DlmemReqPkt> ArrReqOut;
   SimChannel<DlmemRspPkt> ArrRspIn;    // replies arriving for this SM
   SimChannel<DlmemRspPkt> ArrRspOut;
-#endif
 
   SmPort(const SimContext& ctx, const char* name, const Config& config)
     : SimObject<SmPort>(ctx, name)
@@ -106,11 +101,9 @@ public:
     , SrcRspOut(config.num_srcs, this)
     , MemReqOut(this)
     , MemRspIn(this)
-  #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
+  #ifdef VX_CFG_EXT_DXA_ENABLE
     , TmaAccOut(this)
   #endif
-#line 104
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     , DsmReqIn(this)
     , DsmReqOut(this)
     , DsmRspIn(this)
@@ -119,7 +112,6 @@ public:
     , ArrReqOut(this)
     , ArrRspIn(this)
     , ArrRspOut(this)
-  #endif
     , config_(config)
     , cfg_(sm_port_cfg())
     , egress_(cfg_)
@@ -157,11 +149,9 @@ public:
     }
     return egress_.empty() && req_items_.empty() && rsp_items_.empty() && out_reg_.empty()
         && in_reg_.empty() && MemReqOut.size() == 0 && MemRspIn.empty()
-      #ifdef VX_CFG_EXT_DLMEM_ENABLE
         && DsmReqOut.size() == 0 && DsmRspOut.size() == 0
         && ArrReqOut.size() == 0 && ArrRspOut.size() == 0
         && DsmReqIn.empty() && DsmRspIn.empty() && ArrReqIn.empty() && ArrRspIn.empty()
-      #endif
         ;
   }
 
@@ -209,9 +199,7 @@ private:
     std::vector<MemReq> blocks;
     uint32_t rsp_sect = 0;
     bool expects = false;
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     DlmemReqPkt dsm;
-  #endif
   };
 
   struct RegItem {
@@ -342,11 +330,7 @@ private:
   // sources; the response queue takes one reply per cycle.
   void admit(uint64_t now) {
     uint32_t nsrc = SrcReqIn.size();
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     uint32_t nin = nsrc + 1;
-  #else
-    uint32_t nin = nsrc;
-  #endif
     for (uint32_t k = 1; k <= nin; ++k) {
       uint32_t j = (rr_last_ + k) % nin;
       sm_port_ref::SmEgressItem eit;
@@ -358,14 +342,12 @@ private:
           continue;
         it = this->src_item(j, nblk, &eit);
       } else {
-      #ifdef VX_CFG_EXT_DLMEM_ENABLE
         if (DsmReqIn.empty())
           continue;
         it.src = DSM;
         it.dsm = DsmReqIn.peek();
         eit.flits = 1;
         eit.l2 = false;
-      #endif
       }
       if (!egress_.req_can_push())
         continue;
@@ -373,21 +355,17 @@ private:
       DT(3, this->name() << " push src" << j << " flits=" << eit.flits << " blocks=" << nblk);
       if (j < nsrc) {
         staged_[j].erase(staged_[j].begin(), staged_[j].begin() + nblk);
-    #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
+    #ifdef VX_CFG_EXT_DXA_ENABLE
       if (j == SRC_TMA)
         TmaAccOut.send(it.blocks.front(), 1);
     #endif
-#line 367
       } else {
-      #ifdef VX_CFG_EXT_DLMEM_ENABLE
         DsmReqIn.pop();
-      #endif
       }
       req_items_.push_back(std::move(it));
       rr_last_ = j;
       break;
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (!DsmRspIn.empty()) {
       auto& rsp = DsmRspIn.peek();
       sm_port_ref::SmEgressItem eit;
@@ -399,7 +377,6 @@ private:
         DsmRspIn.pop();
       }
     }
-  #endif
   }
 
   template <typename T>
@@ -409,13 +386,8 @@ private:
 
   void drain(uint64_t now) {
     bool l2_ready = out_reg_.size() < OUT_DEPTH;
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     bool dsm_ready = room(DsmReqOut, 1);
     bool rsp_ready = room(DsmRspOut, 1);
-  #else
-    bool dsm_ready = false;
-    bool rsp_ready = false;
-  #endif
     auto pops = egress_.tick(l2_ready, dsm_ready, rsp_ready);
     if (pops.req) {
       Item it = std::move(req_items_.front());
@@ -423,19 +395,13 @@ private:
       if (pops.req_item.l2) {
         out_reg_.push_back(RegItem{now + sm_port_ref::SM_PORT_OUT_STAGES, std::move(it)});
       } else {
-      #ifdef VX_CFG_EXT_DLMEM_ENABLE
         DsmReqOut.send(it.dsm, 1);
-      #endif
       }
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (pops.rsp) {
       DsmRspOut.send(rsp_items_.front(), 1);
       rsp_items_.pop_front();
     }
-  #else
-    __unused(pops);
-  #endif
   }
 
   // One memory block per cycle from the output register's head line;
@@ -513,7 +479,6 @@ private:
       sectors[G::FILL] = r.sectors;
       ready[G::FILL] = room(SrcRspOut.at(r.src), r.blocks.size());
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (!ArrReqIn.empty()) {
       valid[G::DSM_REQ] = true;
       sectors[G::DSM_REQ] = 1;
@@ -524,7 +489,6 @@ private:
       sectors[G::DSM_RSP] = 1;
       ready[G::DSM_RSP] = room(ArrRspOut, 1);
     }
-  #endif
     ingress_.tick(valid, sectors, ready, pass);
     if (pass[G::FILL]) {
       auto& r = in_reg_.front();
@@ -532,7 +496,6 @@ private:
         SrcRspOut.at(r.src).send(b, 1);
       in_reg_.pop_front();
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (pass[G::DSM_REQ]) {
       ArrReqOut.send(ArrReqIn.peek(), 1);
       ArrReqIn.pop();
@@ -541,7 +504,6 @@ private:
       ArrRspOut.send(ArrRspIn.peek(), 1);
       ArrRspIn.pop();
     }
-  #endif
   }
 
   Config config_;
@@ -552,11 +514,7 @@ private:
   uint32_t blocks_;
   std::deque<Staged> staged_[MAX_SRCS];
   std::deque<Item> req_items_;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   std::deque<DlmemRspPkt> rsp_items_;
-#else
-  std::deque<int> rsp_items_;
-#endif
   std::deque<RegItem> out_reg_;
   std::vector<Pending> pend_;
   std::vector<std::vector<uint32_t>> tags_;

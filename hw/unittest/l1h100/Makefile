@@ -8,9 +8,6 @@ DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 
-# The H100 L1 exists only on the H100 SM path.
-CONFIGS := $(if $(findstring -DVX_CFG_H100_SM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_H100_SM_ENABLE)
-
 CXXFLAGS := -I$(SRC_DIR) -I$(VORTEX_HOME)/hw/unittest/common -I$(SW_COMMON_DIR)
 CXXFLAGS += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw
 

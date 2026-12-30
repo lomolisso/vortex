@@ -33,14 +33,10 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     VX_dcr_bus_if.slave     dcr_bus_if,
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // The SM's L1 is in the core: its one bus of line requests and refills.
     VX_mem_bus_if.master    dcache_bus_if [1],
 `ifdef PERF_ENABLE
     output cache_perf_t     dcache_perf,
-`endif
-`else
-    VX_mem_bus_if.master    dcache_bus_if [DCACHE_NUM_REQS],
 `endif
 
     VX_mem_bus_if.master    icache_bus_if,
@@ -57,7 +53,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     VX_dxa_req_bus_if.master dxa_req_bus_if,
     VX_mem_bus_if.slave     dxa_lmem_bus_if,
 `endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // The launch's slot stride, for the socket DXA's cluster multicasts.
     output wire [`VX_CFG_LMEM_LOG_SIZE:0] dxa_slot_stride,
     // bulk_group operation progress from the socket DXA, always accepted
@@ -69,11 +65,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     VX_tex_bus_if.master    tex_bus_if,
 `endif
 
-`ifdef VX_CFG_EXT_OM_ENABLE
-`endif
 
-`ifdef VX_CFG_EXT_RASTER_ENABLE
-`endif
 
 `ifdef VX_CFG_EXT_RTU_ENABLE
     VX_rtu_bus_if.master    rtu_bus_if,
@@ -89,13 +81,11 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     // Global barrier
     VX_gbar_bus_if.master   gbar_bus_if,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // DLMEM request and response networks
     VX_dlmem_bus_if.master  dlmem_req_out_if,
     VX_dlmem_bus_if.slave   dlmem_req_in_if,
     VX_dlmem_bus_if.master  dlmem_rsp_out_if,
     VX_dlmem_bus_if.slave   dlmem_rsp_in_if,
-`endif
 
     // Status
     output wire             busy
@@ -136,14 +126,12 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     // LSU client interfaces flow from execute as client 0.
     VX_lsu_sched_if lsu_client_if [`VX_CFG_NUM_LSU_BLOCKS]();
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] lsu_sched_empty;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Each block's LSU requests reach its scheduler through the aperture translation stage.
     VX_lsu_sched_if xlate_out_if [`VX_CFG_NUM_LSU_BLOCKS]();
     VX_sched_unlock_if lsu_unlock_if [`VX_CFG_NUM_LSU_BLOCKS]();  // acquire AMO release -> scheduler
-`ifdef TCU_WG_GROUPS_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     VX_sched_unlock_if tcu_unlock_if [`VX_CFG_NUM_TCU_BLOCKS]();  // wgmma wait_group release -> scheduler
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // mbarrier try_wait retires -> waiter table (VX_mem_unit) -> scheduler
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]               mbar_retire_valid;
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][NW_WIDTH-1:0] mbar_retire_wid;
@@ -156,7 +144,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .TAG_WIDTH (LSU_TAG_WIDTH)
     ) cpa_lmem_if[`VX_CFG_NUM_LSU_BLOCKS]();
     VX_sched_unlock_if cpa_unlock_if [`VX_CFG_NUM_LSU_BLOCKS]();
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // bulk async-group wait releases -> scheduler
     VX_sched_unlock_if bg_unlock_if();
     // Per warp, a bulk_group source not yet read; any bulk_group write not yet performed.
@@ -172,7 +160,6 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
             cpa_warp_idle &= cpa_idle[b];
         end
     end
-`endif
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] lsu_sched_raw_empty;
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] xlate_empty;
     // The slice's read-tag pool (LSU_PENDING_SIZE) relies on the scheduler to refuse
@@ -183,25 +170,11 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     // The scheduler's memory tag is sized by its own pool, the dcache port's by LSU_PENDING_SIZE.
     `STATIC_ASSERT (`CLOG2(LSU_SCHED_PENDING_SIZE) == `CLOG2(`VX_CFG_LSU_PENDING_SIZE),
         ("LSU_PENDING_SIZE less the translation stage changes the LSU memory tag width"))
-`else
-    localparam LSU_SCHED_PENDING_SIZE = `VX_CFG_LSU_PENDING_SIZE;
-`endif
 
-`ifdef TCU_META_ENABLE
-    VX_lsu_sched_if tcu_mem_if();
-`endif
-
-`ifdef VX_CFG_H100_SM_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE (DCACHE_MEM_DATA_SIZE),
         .TAG_WIDTH (SM_L1_MEM_TAG_WIDTH)
     ) mmu_dcache_if[1]();
-`else
-    VX_mem_bus_if #(
-        .DATA_SIZE (DCACHE_WORD_SIZE),
-        .TAG_WIDTH (DCACHE_TAG_WIDTH_BASE)
-    ) mmu_dcache_if[DCACHE_NUM_REQS]();
-`endif
 
     // VX_fetch -> VX_dcr_flush -> mmu_icache_if -> (i)MMU -> icache_bus_if.
     // The flush wrapper consumes the dcr-triggered cache-flush request and
@@ -217,23 +190,13 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .TAG_WIDTH (ICACHE_TAG_WIDTH_BASE)
     ) mmu_icache_if[1]();
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-`ifdef VX_CFG_H100_SM_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
         .TAG_WIDTH  (TCU_LMEM_TAG_W),
         .ATTR_WIDTH (LMEM_DMA_ATTR_W),
         .ADDR_WIDTH (LMEM_DMA_ADDR_WIDTH)
     ) tcu_lmem_if();
-`else
-    localparam TCU_LMEM_BANK_ADDR_W = `VX_CFG_LMEM_LOG_SIZE - `CLOG2(LSU_WORD_SIZE) - `CLOG2(`VX_CFG_LMEM_NUM_BANKS);
-    VX_mem_bus_if #(
-        .DATA_SIZE  (`VX_CFG_LMEM_NUM_BANKS * LSU_WORD_SIZE),
-        .TAG_WIDTH  (TCU_LMEM_TAG_W),
-        .ATTR_WIDTH (LMEM_DMA_ATTR_W),
-        .ADDR_WIDTH (TCU_LMEM_BANK_ADDR_W)
-    ) tcu_lmem_if();
-`endif
 `endif
 
 
@@ -293,9 +256,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     assign dcr_flush_if.done = dcr_flush_dcache_if.done & dcr_flush_icache_if.done;
 `endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
     smem_cfg_t smem_cfg;
-`endif
 
     VX_dcr_data #(
         .INSTANCE_ID (`SFORMATF(("%s-dcr_data", INSTANCE_ID))),
@@ -305,9 +266,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .reset      (reset),
         .dcr_bus_if (dcr_bus_if),
         .dcr_csr_if (dcr_csr_if),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .smem_cfg   (smem_cfg),
-    `endif
         .dcr_flush_if(dcr_flush_if)
     );
 
@@ -315,19 +274,17 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
 
     wire sched_busy;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Peer rows of admitted blocks, for the aperture translation table.
     wire                           peer_wr_valid;
     wire [NW_WIDTH-1:0]            peer_wr_slot;
     dlmem_row_t                    peer_wr_row;
     wire [`VX_CFG_LMEM_LOG_SIZE:0] peer_wr_stride;
-`endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // CTA slot state, for the DXA's retired-slot checks
     wire [`VX_CFG_NUM_WARPS-1:0]                    cta_slot_valid;
     wire [`VX_CFG_NUM_WARPS-1:0][DXA_CTA_GEN_W-1:0] cta_slot_gen;
     wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0]      cta_warp_slot;
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     wire [`VX_CFG_NUM_WARPS-1:0]                    tcu_wg_rank_ok;
 `endif
     // The peer table's DXA read port
@@ -365,28 +322,24 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .sched_csr_if   (sched_csr_if),
         .gbar_bus_if    (gbar_bus_if),
 
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .peer_wr_valid  (peer_wr_valid),
         .peer_wr_slot   (peer_wr_slot),
         .peer_wr_row    (peer_wr_row),
         .peer_wr_stride (peer_wr_stride),
         .lsu_unlock_if  (lsu_unlock_if),
-    `endif
-    `ifdef TCU_WG_GROUPS_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_unlock_if  (tcu_unlock_if),
     `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .mbar_unlock_valid (mbar_unlock_valid),
         .mbar_unlock_mask (mbar_unlock_mask),
         .cpa_unlock_if  (cpa_unlock_if),
-    `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .bg_unlock_if   (bg_unlock_if),
         .cta_slot_valid (cta_slot_valid),
         .cta_slot_gen   (cta_slot_gen),
         .cta_warp_slot  (cta_warp_slot),
     `endif
-    `ifdef VX_CFG_TCU_H100_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .wg_rank_ok     (tcu_wg_rank_ok),
     `endif
 
@@ -470,23 +423,15 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         // execute exposes LSU client interfaces; lsu_scheduler sits between
         // execute and lsu_mem_if (which connects to mem_unit).
         .lsu_client_if  (lsu_client_if),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .lsu_unlock_if  (lsu_unlock_if),
-    `endif
-    `ifdef TCU_WG_GROUPS_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_unlock_if  (tcu_unlock_if),
     `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .mbar_retire_valid (mbar_retire_valid),
         .mbar_retire_wid (mbar_retire_wid),
         .cpa_lmem_if    (cpa_lmem_if),
         .cpa_unlock_if  (cpa_unlock_if),
         .cpa_idle       (cpa_idle),
-    `endif
-
-    `ifdef TCU_META_ENABLE
-        .tcu_mem_if     (tcu_mem_if),
-    `endif
 
         .dispatch_if    (dispatch_if),
         .commit_if      (commit_if),
@@ -495,14 +440,14 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
         .dcr_csr_if     (dcr_csr_if),
 
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_lmem_if    (tcu_lmem_if),
     `endif
     `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_req_bus_if (dxa_req_bus_if),
         .dxa_txbar_bus_if(dxa_txbar_bus_if),
     `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_bg_compl_valid (dxa_bg_compl_valid),
         .dxa_bg_compl   (dxa_bg_compl),
         .bg_unlock_if   (bg_unlock_if),
@@ -515,13 +460,11 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .dxa_peer_slot_base (dxa_peer_slot_base),
         .dxa_peer_stride (dxa_peer_stride),
     `endif
-    `ifdef VX_CFG_TCU_H100_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
     `endif
     `ifdef VX_CFG_EXT_TEX_ENABLE
         .tex_bus_if     (tex_bus_if),
-    `endif
-    `ifdef VX_CFG_EXT_OM_ENABLE
     `endif
     `ifdef VX_CFG_EXT_RTU_ENABLE
         .rtu_bus_if     (rtu_bus_if),
@@ -545,7 +488,6 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .commit_sched_if(commit_sched_if)
     );
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_LSU_LANES-1:0] xlate_remote, xlate_oob;
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]                         xlate_wt_inc_valid;
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][NW_WIDTH-1:0]           xlate_wt_inc_wid;
@@ -581,7 +523,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .lacc_inc_valid (xlate_lacc_inc_valid),
         .lacc_inc_wid   (xlate_lacc_inc_wid),
         .lacc_inc_cnt   (xlate_lacc_inc_cnt),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_rd_slot    (dxa_peer_rd_slot),
         .dxa_rd_row     (dxa_peer_row),
         .dxa_slot_base  (dxa_peer_slot_base),
@@ -594,57 +536,24 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     // A request held in a stage keeps the LSU busy and undrained.
     assign lsu_sched_empty = lsu_sched_raw_empty & xlate_empty;
-`endif
 
     // Per-block VX_lsu_scheduler instances: all parameterized NUM_CLIENTS=2.
     // Block 0 wires client 1 to the warp-level TCU AGU; other blocks tie it off.
     // Symmetric NUM_CLIENTS keeps module generation uniform — tied-off clients
     // cost only a few muxes inside the round-robin arbiter.
-`ifdef TCU_META_ENABLE
-    localparam LSU_SCHED_NUM_CLIENTS = 2;
-`else
     localparam LSU_SCHED_NUM_CLIENTS = 1;
-`endif
     for (genvar block_idx = 0; block_idx < `VX_CFG_NUM_LSU_BLOCKS; ++block_idx) begin : g_lsu_scheduler
         VX_lsu_sched_if sched_client_if [LSU_SCHED_NUM_CLIENTS]();
 
         // Client 0 — LSU (per-block). Forward the per-block lsu_client_if
         // master onto the scheduler's slave port via per-signal assigns
         // (interface arrays can't be wired with a single assign).
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         assign sched_client_if[0].req_valid    = xlate_out_if[block_idx].req_valid;
         assign sched_client_if[0].req_data     = xlate_out_if[block_idx].req_data;
         assign xlate_out_if[block_idx].req_ready   = sched_client_if[0].req_ready;
         assign xlate_out_if[block_idx].rsp_valid   = sched_client_if[0].rsp_valid;
         assign xlate_out_if[block_idx].rsp_data    = sched_client_if[0].rsp_data;
         assign sched_client_if[0].rsp_ready    = xlate_out_if[block_idx].rsp_ready;
-    `else
-        assign sched_client_if[0].req_valid    = lsu_client_if[block_idx].req_valid;
-        assign sched_client_if[0].req_data     = lsu_client_if[block_idx].req_data;
-        assign lsu_client_if[block_idx].req_ready  = sched_client_if[0].req_ready;
-        assign lsu_client_if[block_idx].rsp_valid  = sched_client_if[0].rsp_valid;
-        assign lsu_client_if[block_idx].rsp_data   = sched_client_if[0].rsp_data;
-        assign sched_client_if[0].rsp_ready    = lsu_client_if[block_idx].rsp_ready;
-    `endif
-
-    `ifdef TCU_META_ENABLE
-        // Client 1 — TCU AGU on block 0; tied off on other blocks.
-        if (block_idx == 0) begin : g_tcu_client
-            assign sched_client_if[1].req_valid = tcu_mem_if.req_valid;
-            assign sched_client_if[1].req_data  = tcu_mem_if.req_data;
-            assign tcu_mem_if.req_ready         = sched_client_if[1].req_ready;
-            assign tcu_mem_if.rsp_valid         = sched_client_if[1].rsp_valid;
-            assign tcu_mem_if.rsp_data          = sched_client_if[1].rsp_data;
-            assign sched_client_if[1].rsp_ready = tcu_mem_if.rsp_ready;
-        end else begin : g_tcu_client_tieoff
-            assign sched_client_if[1].req_valid = 1'b0;
-            assign sched_client_if[1].req_data  = '0;
-            assign sched_client_if[1].rsp_ready = 1'b1;
-            `UNUSED_VAR (sched_client_if[1].req_ready)
-            `UNUSED_VAR (sched_client_if[1].rsp_valid)
-            `UNUSED_VAR (sched_client_if[1].rsp_data)
-        end
-    `endif
 
         VX_lsu_scheduler #(
             .INSTANCE_ID    (`SFORMATF(("%s-lsusched%0d", INSTANCE_ID, block_idx))),
@@ -657,46 +566,27 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
             .clk        (clk),
             .reset      (reset),
             .client_if  (sched_client_if),
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .empty      (lsu_sched_raw_empty[block_idx]),
-        `else
-            .empty      (lsu_sched_empty[block_idx]),
-        `endif
             .lsu_mem_if (lsu_mem_if[block_idx])
         );
     end
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_lsu_mem_if #(
         .NUM_LANES (`VX_CFG_NUM_LSU_LANES),
         .DATA_SIZE (LSU_WORD_SIZE),
         .TAG_WIDTH (LSU_TAG_WIDTH)
     ) dlmem_remote_if[`VX_CFG_NUM_LSU_BLOCKS]();
 
-`ifdef VX_CFG_H100_SM_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE  (LMEM_INGRESS_DATA_SIZE),
         .TAG_WIDTH  (LSU_TAG_WIDTH),
         .ADDR_WIDTH (VX_dlmem_pkg::DLMEM_LMEM_AW - `CLOG2(LMEM_INGRESS_DATA_SIZE / LSU_WORD_SIZE))
     ) dlmem_lmem_if();
-`else
-    VX_mem_bus_if #(
-        .DATA_SIZE  (LSU_WORD_SIZE),
-        .TAG_WIDTH  (LSU_TAG_WIDTH),
-        .ADDR_WIDTH (VX_dlmem_pkg::DLMEM_LMEM_AW)
-    ) dlmem_lmem_if();
-`endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
     wire [2:0]                                      lmem_commit_valid;
     wire [2:0][NW_WIDTH-1:0]                        lmem_commit_wid;
     wire [2:0][`CLOG2(`VX_CFG_NUM_LSU_LANES+1)-1:0] lmem_commit_cnt;
-`else
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0]               lmem_commit_valid;
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0] lmem_commit_wid;
-`endif
-`endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
         .TAG_WIDTH  (LMEM_DMA_IN_TAG_MAX),
@@ -710,37 +600,29 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     ) mem_unit (
         .clk           (clk),
         .reset         (reset),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .smem_cfg      (smem_cfg),
-    `endif
     `ifdef PERF_ENABLE
         .lmem_perf     (lmem_perf),
         .coalescer_perf(coalescer_perf),
     `endif
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_lmem_if   (tcu_lmem_if),
     `endif
     `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_lmem_bus_if(dxa_lmem_bus_if),
         .dxa_txbar_bus_if(dxa_txbar_bus_if),
     `endif
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .dlmem_remote_if(dlmem_remote_if),
         .dlmem_lmem_if (dlmem_lmem_if),
         .lmem_commit_valid (lmem_commit_valid),
         .lmem_commit_wid (lmem_commit_wid),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .lmem_commit_cnt (lmem_commit_cnt),
-    `endif
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .mbar_retire_valid (mbar_retire_valid),
         .mbar_retire_wid (mbar_retire_wid),
         .mbar_unlock_valid (mbar_unlock_valid),
         .mbar_unlock_mask (mbar_unlock_mask),
         .cpa_lmem_if   (cpa_lmem_if),
-    `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .cta_slot_valid (cta_slot_valid),
         .cta_slot_gen   (cta_slot_gen),
         .cta_slot_stride (peer_wr_stride),
@@ -749,15 +631,12 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .empty         (mem_unit_empty),
         .lsu_mem_if    (lsu_mem_if),
         .dcr_flush_if  (dcr_flush_dcache_if),
-    `ifdef VX_CFG_H100_SM_ENABLE
     `ifdef PERF_ENABLE
         .dcache_perf   (dcache_perf),
-    `endif
     `endif
         .dcache_bus_if (mmu_dcache_if)
     );
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire                dlmem_ack_valid;
     wire [NW_WIDTH-1:0] dlmem_ack_wid;
     wire                dlmem_done_valid;
@@ -792,7 +671,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .req_in_if   (dlmem_req_in_if),
         .lmem_bus_if (dlmem_lmem_if),
         .rsp_out_if  (dlmem_rsp_out_if),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .slot_valid  (cta_slot_valid),
         .dma_out_if  (dlmem_dma_if),
     `endif
@@ -808,9 +687,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         // The egress never raises ack and done in one cycle.
         .dec_valid (dlmem_ack_valid || dlmem_done_valid),
         .dec_wid   (dlmem_ack_valid ? dlmem_ack_wid : dlmem_done_wid),
-`ifdef VX_CFG_H100_SM_ENABLE
         .dec_cnt   (`CLOG2(`VX_CFG_NUM_LSU_LANES+1)'(1)),
-`endif
         .drained   (dlmem_drained),
         .empty     (dlmem_wtrack_empty)
     );
@@ -820,11 +697,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         ("the local-access bound covers at most three crossbar arbiter levels"))
     VX_dlmem_wtrack #(
         .NUM_INC   (`VX_CFG_NUM_LSU_BLOCKS),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .NUM_DEC   (3),
-    `else
-        .NUM_DEC   (`VX_CFG_LMEM_NUM_BANKS),
-    `endif
         .MAX_COUNT (VX_dlmem_pkg::DLMEM_LACC_MAX)
     ) lmem_acc_track (
         .clk       (clk),
@@ -832,32 +705,20 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .inc_valid (xlate_lacc_inc_valid),
         .inc_wid   (xlate_lacc_inc_wid),
         .inc_cnt   (xlate_lacc_inc_cnt),
-`ifdef VX_CFG_H100_SM_ENABLE
         .dec_valid (lmem_commit_valid),
         .dec_wid   (lmem_commit_wid),
         .dec_cnt   (lmem_commit_cnt),
-`else
-        .dec_valid (lmem_commit_valid),
-        .dec_wid   (lmem_commit_wid),
-`endif
         .drained   (lmem_acc_drained),
         .empty     (lmem_acc_track_empty)
     );
 
     wire dlmem_empty = dlmem_egress_empty && dlmem_ingress_empty && dlmem_wtrack_empty && lmem_acc_track_empty;
-`endif
 
     // Address translation is relocated to the socket (one MMU per L1 cache).
     // The core's dcache/icache buses carry the addresses the mem_unit and fetch
     // produce straight through — virtual under VM, physical otherwise. Same
     // widths on both sides (BASE == full for both L1s).
-`ifdef VX_CFG_H100_SM_ENABLE
     `ASSIGN_VX_MEM_BUS_IF (dcache_bus_if[0], mmu_dcache_if[0]);
-`else
-    for (genvar i = 0; i < DCACHE_NUM_REQS; ++i) begin : g_dcache_passthru
-        `ASSIGN_VX_MEM_BUS_IF (dcache_bus_if[i], mmu_dcache_if[i]);
-    end
-`endif
     `ASSIGN_VX_MEM_BUS_IF (icache_bus_if, mmu_icache_if[0]);
 
 `ifdef VX_CFG_VM_ENABLE
@@ -880,32 +741,25 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     // busy tracks only kernel execution: warps resident or stores not yet at L1.
     // ~mmu_empty also keeps the core busy while a translation or parked store is
     // still in flight, so kernel completion cannot race un-drained accesses.
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // Also a bulk_group write not yet performed: a grid completes only with its bulk writes.
     assign busy = sched_busy || ~(&lsu_sched_empty) || ~mem_unit_empty || ~mmu_empty || ~dlmem_empty
                || ~(&cpa_warp_idle) || bg_wr_pending;
-`elsif VX_CFG_EXT_MBAR_ENABLE
+`else
     // A remote access in flight, a peer's access to this core's local memory,
     // or cp.async work whose warp may already have exited.
     assign busy = sched_busy || ~(&lsu_sched_empty) || ~mem_unit_empty || ~mmu_empty || ~dlmem_empty
                || ~(&cpa_warp_idle);
-`elsif VX_CFG_EXT_DLMEM_ENABLE
-    // A remote access in flight, or a peer's access to this core's local memory.
-    assign busy = sched_busy || ~(&lsu_sched_empty) || ~mem_unit_empty || ~mmu_empty || ~dlmem_empty;
-`else
-    assign busy = sched_busy || ~(&lsu_sched_empty) || ~mem_unit_empty || ~mmu_empty;
 `endif
 
     // BAR (vx_barrier / vx_barrier_arrive) drains LSU + MMU before suspending or registering arrival.
     assign warp_ctl_if.lsu_sched_drained = (&lsu_sched_empty) && mmu_empty;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign warp_ctl_if.dlmem_drained = dlmem_drained & lmem_acc_drained;
-`endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // A warp's exit also waits for its bulk_group sources to be read: its
     // block's local memory could be handed to the next block.
     assign warp_ctl_if.cpa_idle = cpa_warp_idle & ~bg_rd_pending;
-`elsif VX_CFG_EXT_MBAR_ENABLE
+`else
     assign warp_ctl_if.cpa_idle = cpa_warp_idle;
 `endif
 

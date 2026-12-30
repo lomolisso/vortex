@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // A DXA block request onto the SM port's line-wide bus: the block's bytes of
@@ -60,4 +58,3 @@ module VX_dxa_gmem_line import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif

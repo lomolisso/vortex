@@ -1,9 +1,6 @@
 # Test cases for `hip`, drafted from regression.sh.in (review/collapse).
 category: hip
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: isa-1

@@ -2,7 +2,6 @@
 # regression.sh --synthesis delegation. CONFIGS flows to the make via env.
 category: synthesis
 defaults:
-  xlen: [32, 64]
   tier: nightly
 tests:
   - id: base

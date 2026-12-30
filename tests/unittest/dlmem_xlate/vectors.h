@@ -26,8 +26,10 @@
 
 namespace dlmem_xlate_vec {
 
-constexpr uint64_t kDlmemBase = 0x0000000200000000ull;  // VX_MEM_DLMEM_BASE_ADDR
-constexpr uint64_t kLmemBase  = 0x00000001FFFC0000ull;  // VX_MEM_LMEM_BASE_ADDR
+// The bases the table is written for. The build's bases move with the size of
+// global memory, which depends on the number of SMs: rebase() moves a case there.
+constexpr uint64_t kDlmemBase = 0x0000000200000000ull;
+constexpr uint64_t kLmemBase  = 0x00000001FFFC0000ull;
 
 // Same order as dlmem_ref::Kind.
 enum : uint32_t { K_NONE = 0, K_LOCAL = 1, K_REMOTE = 2, K_OOB = 3 };
@@ -130,5 +132,17 @@ constexpr Vector kVectors[] = {
 };
 
 constexpr uint32_t kNumVectors = sizeof(kVectors) / sizeof(kVectors[0]);
+
+// The window and the shared aperture below it move together; an address below
+// both (I/O, global memory) stays.
+inline Vector rebase(Vector v, uint64_t dlmem_base) {
+  if (v.addr >= kLmemBase) {
+    v.addr = v.addr - kDlmemBase + dlmem_base;
+  }
+  if (v.out_addr >= kLmemBase) {
+    v.out_addr = v.out_addr - kDlmemBase + dlmem_base;
+  }
+  return v;
+}
 
 } // namespace dlmem_xlate_vec

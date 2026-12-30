@@ -347,11 +347,7 @@ public:
   static constexpr uint32_t tcN = 1u << (lg_NT / 2);
   static constexpr uint32_t tcK = tcN;
   static constexpr uint32_t fedpK =
-#ifdef VX_CFG_TCU_FEDP2K
-      2 * tcK;
-#else
       tcK;
-#endif
   static constexpr uint32_t xtileM = 2 * tcM;
   static constexpr uint32_t xtileN = (NRC_ * NT) / xtileM;
   static constexpr uint32_t xtileK = 2 * tcK;

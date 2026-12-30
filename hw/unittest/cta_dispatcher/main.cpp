@@ -16,11 +16,7 @@
 #include <iostream>
 #include "VX_config.h"
 #include "VX_types.h"
-#ifdef VX_CFG_H100_SM_ENABLE
 #include "smem_carveout.h"
-#else
-#line 18
-#endif
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -66,22 +62,10 @@ using Sim = vl_simulator<VVX_cta_dispatch_top>;
 constexpr uint32_t NUM_WARPS   = VX_CFG_NUM_WARPS;
 constexpr uint32_t NUM_SLOTS   = VX_CFG_MAX_CTAS_PER_SM;
 constexpr uint32_t NUM_THREADS = VX_CFG_NUM_THREADS;
-#ifdef VX_CFG_H100_SM_ENABLE
 // A launch from the KMU's reset carve-out S: the largest block fills S with its reserve.
 constexpr uint32_t LMEM_SIZE   = VX_CFG_SMEM_PER_CTA_MAX;
 constexpr uint32_t BLOCK_ALIGN = VX_CFG_LMEM_SLOT_ALIGN;
-#else
-#line 64
-constexpr uint32_t LMEM_SIZE   = 1u << VX_CFG_LMEM_LOG_SIZE;
-constexpr uint32_t BLOCK_ALIGN = VX_CFG_MEM_BLOCK_SIZE;
-#line 65
-#endif
 
-#if !VX_CFG_EXT_DLMEM_ENABLED
-constexpr uint32_t MAX_K       = NUM_WARPS;
-#endif
-
-#if VX_CFG_EXT_DLMEM_ENABLED
 static constexpr uint32_t c_clog2(uint64_t x) {
   uint32_t n = 0;
   while ((uint64_t(1) << n) < x) {
@@ -95,7 +79,7 @@ static constexpr uint32_t c_up(uint32_t x) {
 constexpr uint32_t NCC     = c_up(VX_CFG_NUM_CORES / VX_CFG_SOCKET_SIZE) * VX_CFG_SOCKET_SIZE;
 constexpr uint32_t MAXC    = VX_CFG_DLMEM_MAX_CLUSTER;
 // VX_gpu_pkg MAX_CLUSTER_SIZE: the widest K the cluster-size field carries.
-constexpr uint32_t MAX_K   = VX_CFG_CLUSTER_DISTINCT_SMS_ENABLED ? MAXC : std::max<uint32_t>(NUM_WARPS, MAXC);
+constexpr uint32_t MAX_K   = MAXC;
 constexpr uint32_t CORE_W  = c_up(c_clog2(NCC));
 constexpr uint32_t NW_W    = c_up(c_clog2(NUM_WARPS));
 constexpr uint32_t K_W     = c_clog2(MAXC + 1);
@@ -172,7 +156,6 @@ static std::vector<uint32_t> legacy_row_words(uint32_t base, uint32_t k) {
   }
   return row_words(kk, peers);
 }
-#endif
 
 // Single launch: one KMU request, warps retire on a timer.
 static uint64_t smoke(Sim& sim, uint64_t tick) {
@@ -199,14 +182,8 @@ static uint64_t smoke(Sim& sim, uint64_t tick) {
   sim->in_warp_step_z = 0;
   sim->in_ctx_id      = 0;
   sim->in_cluster_size = 1;
-#ifdef VX_CFG_H100_SM_ENABLE
   sim->in_smem_bytes  = VX_CFG_SMEM_PER_SM_MAX;
-#else
-#line 188
-#endif
-#if VX_CFG_EXT_DLMEM_ENABLED
   sim->in_cluster_rank = 0;
-#endif
   sim->in_is_first    = 1;
   sim->csr_rd_wid     = 0;
   sim->csr_rd_cta_id  = 0;
@@ -270,35 +247,16 @@ struct Cta {
   uint32_t gang       = 0;
   uint32_t epoch      = 0;
   std::vector<uint32_t> row;
-#ifdef VX_CFG_H100_SM_ENABLE
   uint32_t smem_bytes = VX_CFG_SMEM_PER_SM_MAX;
-#else
-#line 254
-#endif
 };
 
 static uint32_t stride_of(uint32_t lmem_size) {
   return (lmem_size + BLOCK_ALIGN - 1) & ~(BLOCK_ALIGN - 1);
 }
 
-#ifdef VX_CFG_H100_SM_ENABLE
 static uint32_t usable_slots(uint32_t stride, uint32_t s_bytes) {
   return smem_usable_slots(s_bytes, stride, NUM_SLOTS, smem_carve_cfg());
 }
-#else
-#line 261
-static uint32_t usable_slots(uint32_t stride) {
-  if (stride == 0) {
-    return NUM_SLOTS;
-  }
-  uint32_t fit = LMEM_SIZE / stride;
-  if (fit > NUM_SLOTS) {
-    fit = NUM_SLOTS;
-  }
-  return fit ? fit : 1;
-}
-#line 270
-#endif
 
 // Reference slot choice: the round-robin pointer restarts at 0 on every
 // launch, as in the C++ model. A pinned block takes its forced slot and leaves
@@ -314,13 +272,7 @@ public:
     if (is_new) {
       tail_ = 0;
     }
-#ifdef VX_CFG_H100_SM_ENABLE
     uint32_t max_slots = usable_slots(stride_of(c.lmem_size), c.smem_bytes);
-#else
-#line 286
-    uint32_t max_slots = usable_slots(stride_of(c.lmem_size));
-#line 286
-#endif
     if (tail_ >= max_slots) {
       tail_ = 0;
     }
@@ -436,11 +388,9 @@ public:
       if (csr_read_ && !this->check_csrs(ctas[*csr_read_])) {
         return false;
       }
-#if VX_CFG_EXT_DLMEM_ENABLED
       if (!this->check_dlmem(ctas, present ? int(next) : -1, accept)) {
         return false;
       }
-#endif
       csr_read_.reset();
       if (lookup_) {
         int slot = sim_->schedule_cta_id;
@@ -537,13 +487,7 @@ private:
     if (pinned_ready_ == &c) {
       return true;
     }
-#ifdef VX_CFG_H100_SM_ENABLE
     uint32_t usable = usable_slots(stride_of(c.lmem_size), c.smem_bytes);
-#else
-#line 501
-    uint32_t usable = usable_slots(stride_of(c.lmem_size));
-#line 501
-#endif
     std::vector<uint32_t> free;
     for (uint32_t s = 0; s < usable; ++s) {
       if (taken_.count(s) == 0 && (c.want_slot < 0 || uint32_t(c.want_slot) == s)) {
@@ -554,7 +498,6 @@ private:
       return false;
     }
     c.forced = free[rng_() % free.size()];
-#if VX_CFG_EXT_DLMEM_ENABLED
     c.gang  = rng_() % GANGS;
     c.epoch = rng_() & 1;
     std::vector<std::pair<uint32_t, uint32_t>> peers;
@@ -563,12 +506,10 @@ private:
       peers.push_back({uint32_t(rng_() % NCC), uint32_t(rng_() % NUM_WARPS)});
     }
     c.row = row_words(k, peers);
-#endif
     pinned_ready_ = &c;
     return true;
   }
 
-#if VX_CFG_EXT_DLMEM_ENABLED
   // Peer-row writes, CTA_DONE events and the CTA_DONE back-pressure.
   bool check_dlmem(const std::vector<Cta>& ctas, int presented, bool accept) {
     // only the warps the dispatcher launched retire from a CTA slot
@@ -595,13 +536,7 @@ private:
       uint32_t slot = model_.place(c);
       wr_slot = slot;
       std::vector<uint32_t> row = c.pinned ? c.row
-#ifdef VX_CFG_H100_SM_ENABLE
           : legacy_row_words(model_.window(), std::min(c.k, usable_slots(stride_of(c.lmem_size), c.smem_bytes)));
-#else
-#line 553
-          : legacy_row_words(model_.window(), std::min(c.k, usable_slots(stride_of(c.lmem_size))));
-#line 553
-#endif
       std::vector<uint32_t> got = words_of(sim_->peer_wr_row);
       if (sim_->peer_wr_slot != slot || sim_->peer_wr_stride != stride_of(c.lmem_size) || !same_bits(got, row, ROW_W)) {
         std::printf("FAIL: launch %u CTA %u (%s, K=%u): peer row slot %u stride %u, want slot %u stride %u%s\n",
@@ -621,13 +556,7 @@ private:
     if (want_wr) {
       const Cta& c = ctas[prev_accept_];
       uint32_t slot = wr_slot;
-#ifdef VX_CFG_H100_SM_ENABLE
       uint32_t k = c.pinned ? std::min(c.k, MAXC) : std::min(c.k, usable_slots(stride_of(c.lmem_size), c.smem_bytes));
-#else
-#line 573
-      uint32_t k = c.pinned ? std::min(c.k, MAXC) : std::min(c.k, usable_slots(stride_of(c.lmem_size)));
-#line 573
-#endif
       bool gang = c.pinned && k > 1;
       uint32_t base = c.pinned ? slot : model_.window();
       uint32_t warps = (c.block_size + NUM_THREADS - 1) / NUM_THREADS;
@@ -691,16 +620,11 @@ private:
     }
     return true;
   }
-#endif
-#ifndef VX_CFG_H100_SM_ENABLE
-#line 637
-#endif
 
   // The CTA CSRs of the slot read last cycle must be the launching CTA's own.
   bool check_csrs(const Cta& c) {
     ++csr_checks_;
     bool ok = (sim_->rd_block_idx_x == c.block_idx) && (sim_->rd_cluster_size == c.k);
-#if VX_CFG_EXT_DLMEM_ENABLED
     ok = ok && (sim_->rd_cluster_rank == c.rank);
     uint32_t rank = sim_->rd_cluster_rank;
     // a block's local memory is its slot's: LMEM_BASE + slot * stride
@@ -712,9 +636,6 @@ private:
                   (unsigned long)lmem);
       ok = false;
     }
-#else
-    uint32_t rank = c.rank;
-#endif
     if (!ok) {
       std::printf("FAIL: launch %u CTA %u (K=%u, rank %u) reads back block %u, cluster size %u, cluster rank %u from slot %u\n",
                   c.launch + 1, c.block_idx, c.k, c.rank, (uint32_t)sim_->rd_block_idx_x,
@@ -745,16 +666,9 @@ private:
     sim_->in_warp_step_z = 0;
     sim_->in_ctx_id      = d.ctx_id;
     sim_->in_cluster_size = d.k;
-#ifdef VX_CFG_H100_SM_ENABLE
     sim_->in_smem_bytes  = d.smem_bytes;
-#else
-#line 687
-#endif
-#if VX_CFG_EXT_DLMEM_ENABLED
     sim_->in_cluster_rank = d.rank;
-#endif
     sim_->in_is_first    = (d.rank == 0);
-#if VX_CFG_EXT_DLMEM_ENABLED
     sim_->in_policy      = d.pinned;
     sim_->in_pin         = d.pinned;
     sim_->in_forced_slot = d.forced;
@@ -763,7 +677,6 @@ private:
     set_words(sim_->in_row, d.row);
     bool hold = (cycle_ >= done_hold_from && cycle_ < done_hold_to);
     sim_->cta_done_ready = !hold && (done_ready_pct >= 100 || (rng_() % 100) < done_ready_pct);
-#endif
     sim_->schedule_wid   = lookup_ ? lookup_->first : 0;
     // One retirement per cycle; the warp leaves active_warps as it retires.
     sim_->warp_done = 0;
@@ -773,9 +686,7 @@ private:
       active_ &= ~(1u << w);
       sim_->warp_done     = 1;
       sim_->warp_done_wid = w;
-#if VX_CFG_EXT_DLMEM_ENABLED
       done_slot_ = (warp_cta_[w] >= 0) ? slot_of_[warp_cta_[w]] : -1;
-#endif
       // The CTA's last warp: a pinned block now owes its done event. A legacy
       // block's slot frees in the dispatcher two cycles later, so the bench's
       // gang reuses it only after that.
@@ -792,7 +703,6 @@ private:
         }
       }
     }
-#if VX_CFG_EXT_DLMEM_ENABLED
     // Now and then an idle warp exits as a vx_wspawn warp would: no slot counts it.
     spawned_exit_ = false;
     for (uint32_t i = 0; i < NUM_WARPS && !sim_->warp_done && (cycle_ % 7) == 3; ++i) {
@@ -805,7 +715,6 @@ private:
         spawned_exit_ = true;
       }
     }
-#endif
     sim_->active_warps = active_;
   }
 
@@ -867,13 +776,7 @@ static bool check_slots(const char* name, const std::vector<Cta>& ctas, const st
   for (size_t i = 0; i < ctas.size(); ++i) {
     const Cta& c = ctas[i];
     int want = model.place(c);
-#ifdef VX_CFG_H100_SM_ENABLE
     uint32_t usable = usable_slots(stride_of(c.lmem_size), c.smem_bytes);
-#else
-#line 802
-    uint32_t usable = usable_slots(stride_of(c.lmem_size));
-#line 802
-#endif
     bool ok = (slots[i] == want);
     if (!c.pinned) {
       if (c.rank == 0) {
@@ -928,54 +831,37 @@ static bool multi_launch(Sim& sim, uint64_t& tick, uint32_t seed, uint32_t num_l
   for (uint32_t l = 0; l < num_launches; ++l) {
     ctx_id = static_cast<uint8_t>(ctx_id + 1 + rng() % 3);
     bool pinned = false;
-#if VX_CFG_EXT_DLMEM_ENABLED
     pinned = (rng() % 2) != 0;
-#endif
     uint32_t k;
     do {
       k = 1 + rng() % std::min(NUM_WARPS, MAX_K);
     } while (k > 4 && (k & (k - 1)) != 0);
-#if VX_CFG_EXT_DLMEM_ENABLED
     if (pinned) {
       k = 1 + rng() % MAXC;
     }
-#endif
     uint32_t num_ctas = k * (1 + rng() % 5);
     uint32_t lmem_size = lmem_choices[rng() % 7];
     uint32_t block_size = 1 + rng() % std::min(2 * NUM_THREADS, NUM_WARPS * NUM_THREADS);
     add_launch(ctas, l, ctx_id, k, num_ctas, lmem_size, block_size, pinned);
   }
   PlacementBench bench(sim, tick, seed);
-#if VX_CFG_EXT_DLMEM_ENABLED
   bench.done_ready_pct = 40 + rng() % 61;
-#endif
   std::vector<int> slots;
   bool ok = bench.run(ctas, slots);
   tick = bench.tick();
   ok = ok && check_slots("multi-launch", ctas, slots);
-#if VX_CFG_EXT_DLMEM_ENABLED
   std::printf("multi-launch: %u launches, %zu CTAs, %u done events, %lu cycles a block waited on one,"
               " %u cluster-barrier records (%u gangs): %s\n", num_launches, ctas.size(), bench.events,
               (unsigned long)bench.pend_blocked, bench.cbar_records, bench.cbar_gangs, ok ? "ok" : "FAILED");
-#else
-  std::printf("multi-launch: %u launches, %zu CTAs: %s\n", num_launches, ctas.size(), ok ? "ok" : "FAILED");
-#endif
   return ok;
 }
 
-#if VX_CFG_EXT_DLMEM_ENABLED
 // Pinned blocks of one launch land in their forced slots, every slot of the
 // core in turn, under done-event back-pressure; each reports exactly one done
 // event after its last warp, carrying its gang id and epoch.
 static bool pinned_launch(Sim& sim, uint64_t& tick) {
   std::vector<Cta> ctas;
-#ifdef VX_CFG_H100_SM_ENABLE
   uint32_t stride = stride_of(VX_CFG_SMEM_PER_SM_MAX / NUM_WARPS / BLOCK_ALIGN * BLOCK_ALIGN);
-#else
-#line 898
-  uint32_t stride = stride_of(LMEM_SIZE / NUM_WARPS);
-#line 898
-#endif
   add_launch(ctas, 0, 1, std::min<uint32_t>(2, MAXC), 3 * NUM_WARPS, stride, NUM_THREADS + 1, true);
   PlacementBench bench(sim, tick, 7);
   bench.done_ready_pct = 30;
@@ -1043,10 +929,6 @@ static bool pinned_keeps_tail(Sim& sim, uint64_t& tick) {
   std::printf("pinned-tail: slots %d %d %d: %s\n", slots[0], slots[1], slots[2], ok ? "ok" : "FAILED");
   return ok;
 }
-#endif
-#ifndef VX_CFG_H100_SM_ENABLE
-#line 966
-#endif
 
 // CTA refill: CTAs of one kind follow each other on the core, each needing what
 // the one before frees, and nothing but the retirement path stands between them.
@@ -1103,12 +985,10 @@ static bool refill_gap(Sim& sim, uint64_t& tick) {
   for (bool warp_bound : {false, true}) {
     int64_t g = -1;
     ok = refill_case(sim, tick, "plain", 1, false, warp_bound, warp_bound ? g : gap[0]) && ok;
-#if VX_CFG_EXT_DLMEM_ENABLED
     ok = refill_case(sim, tick, "cluster of 1", 1, true, warp_bound, warp_bound ? g : gap[1]) && ok;
     if (MAXC >= 2) {
       ok = refill_case(sim, tick, "cluster of 2", 2, true, warp_bound, warp_bound ? g : gap[2]) && ok;
     }
-#endif
   }
   // last exit to the next CTA's acceptance; the H100's block-to-block refill is compared by tests/regression/cta_refill
   std::printf("refill slot-bound gaps (plain / cluster of 1 / cluster of 2): %ld/%ld/%ld cycles\n", (long)gap[0],
@@ -1116,7 +996,6 @@ static bool refill_gap(Sim& sim, uint64_t& tick) {
   return ok;
 }
 
-#ifdef VX_CFG_H100_SM_ENABLE
 // Carve-out switch: two blocks more than S's usable slots per launch at every
 // configured S, the list's ends first so S jumps both ways, each launch followed
 // by one at the same S. The block's footprint is half the smallest
@@ -1189,9 +1068,6 @@ static bool carve_switch(Sim& sim, uint64_t& tick) {
   return ok && check_slots("carve-out switch", ctas, slots);
 }
 
-#else
-#line 1014
-#endif
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
 
@@ -1213,27 +1089,19 @@ int main(int argc, char **argv) {
 
   Sim sim;
   uint64_t tick = 0;
-  std::printf("cta_dispatcher: warps=%u slots=%u threads=%u lmem=%u dlmem=%d seed=%u\n", NUM_WARPS, NUM_SLOTS,
-              NUM_THREADS, LMEM_SIZE, VX_CFG_EXT_DLMEM_ENABLED, seed);
-#if VX_CFG_EXT_DLMEM_ENABLED
+  std::printf("cta_dispatcher: warps=%u slots=%u threads=%u lmem=%u seed=%u\n", NUM_WARPS, NUM_SLOTS,
+              NUM_THREADS, LMEM_SIZE, seed);
   std::printf("cta_dispatcher: core %u of %u, max cluster %u\n", MY_CORE, NCC, MAXC);
-#endif
 
   tick = smoke(sim, tick);
 
   bool ok = two_launch(sim, tick);
-#if VX_CFG_EXT_DLMEM_ENABLED
   ok = pinned_launch(sim, tick) && ok;
   ok = done_pend_blocks(sim, tick) && ok;
   ok = pinned_keeps_tail(sim, tick) && ok;
-#endif
   ok = refill_gap(sim, tick) && ok;
   ok = multi_launch(sim, tick, seed, launches) && ok;
-#ifdef VX_CFG_H100_SM_ENABLE
   ok = carve_switch(sim, tick) && ok;
-#else
-#line 1051
-#endif
 
   if (!ok) {
     std::cout << "FAILED!" << std::endl;

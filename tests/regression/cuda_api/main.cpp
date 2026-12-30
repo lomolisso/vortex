@@ -83,7 +83,7 @@ vc::dim3 opt_cluster;
 vx_device_h dev = nullptr;
 vx_queue_h q = nullptr;
 vx_module_h mod = nullptr;
-uint64_t num_cores = 0, nw = 0, nt = 0, lmem_cap = 0, max_cluster = 0, isa = 0;
+uint64_t num_cores = 0, nw = 0, nt = 0, lmem_cap = 0, block_cap = 0, max_cluster = 0, isa = 0;
 int failures = 0;
 
 void usage() {
@@ -1097,22 +1097,24 @@ void mode_launch() {
     vc::launch_config_t cfg = config(vc::dim3(blocks), vc::dim3(bt), vc::dim3(0, 0, 0), (uint32_t)over_default);
     ck.eq(vc::func_max_dynamic_shared_memory_size(k), vc::kDefaultMaxDynamicSharedMemorySize, "default limit", 0);
     ck.eq(run<launch_k_cluster_dims>(k, cfg, arg), VX_ERR_INVALID_VALUE, "past the default 48 KB", 0);
-    ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::max_dynamic_shared_memory_size, (int)lmem_cap + 1),
-          VX_ERR_INVALID_VALUE, "past the local memory", 0);
+    ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::max_dynamic_shared_memory_size, (int)block_cap + 1),
+          VX_ERR_INVALID_VALUE, "past the opt-in limit", 0);
+    ck.eq(vc::func_max_dynamic_shared_memory_size(k), vc::kDefaultMaxDynamicSharedMemorySize,
+          "a refused limit is not recorded", 0);
     ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::max_dynamic_shared_memory_size, -1),
           VX_ERR_INVALID_VALUE, "negative", 0);
     ck.eq(vc::func_set_attribute(nullptr, k, vc::func_attribute::max_dynamic_shared_memory_size, 1024),
           VX_ERR_INVALID_VALUE, "no device", 0);
     ck.eq(vc::func_set_attribute(dev, nullptr, vc::func_attribute::max_dynamic_shared_memory_size, 1024),
           VX_ERR_INVALID_HANDLE, "no kernel", 0);
-    ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::max_dynamic_shared_memory_size, (int)lmem_cap),
-          VX_SUCCESS, "the local memory", 0);
-    ck.eq(vc::func_max_dynamic_shared_memory_size(k), lmem_cap, "recorded limit", 0);
+    ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::max_dynamic_shared_memory_size, (int)block_cap),
+          VX_SUCCESS, "the opt-in limit", 0);
+    ck.eq(vc::func_max_dynamic_shared_memory_size(k), block_cap, "recorded limit", 0);
     ck.eq(vc::func_set_cache_config(k, vc::func_cache::prefer_shared), VX_SUCCESS, "func_set_cache_config", 0);
     aux.zero();
-    cfg.dyn_smem = (uint32_t)lmem_cap;
+    cfg.dyn_smem = (uint32_t)block_cap;
     ck.eq(run<launch_k_cluster_dims>(k, cfg, arg), VX_SUCCESS, "at the limit", 0);
-    check_launch(ck, aux, blocks, bt, (uint32_t)lmem_cap, "at the limit");
+    check_launch(ck, aux, blocks, bt, (uint32_t)block_cap, "at the limit");
     ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::non_portable_cluster_size_allowed, 2),
           VX_ERR_INVALID_VALUE, "non_portable 2", 0);
     ck.eq(vc::func_set_attribute(dev, k, vc::func_attribute::non_portable_cluster_size_allowed, 1), VX_SUCCESS,
@@ -1603,6 +1605,7 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(dev, VX_CAPS_NUM_WARPS, &nw));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_THREADS, &nt));
   CHECK(vx_device_query(dev, VX_CAPS_LOCAL_MEM_SIZE, &lmem_cap));
+  CHECK(vx_device_query(dev, VX_CAPS_SMEM_PER_BLOCK_OPTIN, &block_cap));
   CHECK(vx_device_query(dev, VX_CAPS_DLMEM_MAX_CLUSTER, &max_cluster));
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS, &isa));
 

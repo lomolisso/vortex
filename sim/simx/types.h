@@ -45,14 +45,6 @@
 #include <fixed_vector.h>
 #include <iostream>
 #include "debug.h"
-#ifdef VX_CFG_H100_SM_ENABLE
-// Text only the H100 SM path has, written at the end of a line that exists
-// without it, so knob-off line numbers (assert's __LINE__) are kept.
-#define VX_SM_ONLY(...) __VA_ARGS__
-#else
-#define VX_SM_ONLY(...)
-#line 46
-#endif
 // Synchronization quantum of the functional kernel, in cycles (e.g.
 // CONFIGS="-DSIMX_FUNCTIONAL -DSIMX_MT=8 -DSIMX_QUANTUM=100"); 1 keeps
 // per-cycle lockstep. The timed kernel accepts only 1.
@@ -64,9 +56,7 @@
 #include "constants.h"
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
 // PTX atomics beyond RISC-V A (name, MemOp value), in amo_ref op order from
-// AMO_INC. Their enumerators, names and tests expand at the end of lines that
-// exist without the knob, so knob-off line numbers (assert's __LINE__) are kept
-// in every configuration.
+// AMO_INC.
 #define VX_FPAMO_OPS(X) \
   X(INC, 19) X(DEC, 20) X(FADD, 21) X(FADD_BF, 22) X(FADD2, 23) X(FADD2_BF, 24) \
   X(FMIN2, 25) X(FMAX2, 26) X(FMIN2_BF, 27) X(FMAX2_BF, 28)
@@ -84,12 +74,9 @@
 #else
 #define VX_FPAMO_OPS(X)
 #define VX_FPAMO_ONLY(...)
-#line 55
 #endif
-#if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+#ifdef VX_CFG_EXT_DXA_ENABLE
 #include <dlmem_ref.h>
-#else
-#line 55
 #endif
 
 namespace vortex {
@@ -201,7 +188,7 @@ struct op_string_t {
 enum class RegType {
   None,
   Integer,
-  Float, VX_FE_ONLY(Uniform,)
+  Float, Uniform,
   Count
 };
 
@@ -209,7 +196,8 @@ inline std::ostream &operator<<(std::ostream &os, const RegType& type) {
   switch (type) {
   case RegType::None: break;
   case RegType::Integer: os << "x"; break;
-  case RegType::Float:   os << "f"; break; VX_FE_ONLY(case RegType::Uniform: os << "u"; break;)
+  case RegType::Float:   os << "f"; break;
+  case RegType::Uniform: os << "u"; break;
   default: assert(false);
   }
   return os;
@@ -432,9 +420,7 @@ enum class LsuType {
   LOAD,
   STORE,
   FENCE
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , CFENCE  // conditional CTA fence: the first uop of a release
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // st.async / red.async: a store or reduction into a cluster block that
   // completes on that block's mbarrier, which the instruction names in rd.
   , ST_ASYNC
@@ -449,29 +435,16 @@ enum class LsuType {
   // fence.proxy.async: the warp's earlier local-memory stores are committed
   // and its remote ones acknowledged before a later DXA copy reads them.
   , PFENCE
-#else
-#line 387
-#endif
-#else
-#line 382
-#endif
-#else
-#line 380
 #endif
 };
 
 struct IntrLsuArgs {
   uint32_t width : 3;
   uint32_t stride : 4;  // per-uop multiplier: 0 = regular LD/ST; 0..N-1 = packLD uop_idx
-  int32_t  offset;      VX_SM_ONLY(bool l1_inval = false;)  // immediate addr offset (signed); 0 for packLD uops; l1_inval: a FENCE that is vx_l1_inval
-#ifdef VX_CFG_EXT_MBAR_ENABLE
+  int32_t  offset;         // immediate addr offset (signed); 0 for packLD uops
+  bool     l1_inval = false; // a FENCE that is vx_l1_inval
   uint32_t red_op = 0;  // red.async: the op's funct5, cp.async: its funct3, a proxy fence: its rs1 field (its form); a default keeps {w, s, off} initialisers complete
   uint32_t cpa_n  = 0;  // cp.async.wait_group: the groups that may stay pending
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 389
-#else
-#line 386
-#endif
 };
 
 inline std::ostream &operator<<(std::ostream &os, const LsuType& type) {
@@ -479,9 +452,7 @@ inline std::ostream &operator<<(std::ostream &os, const LsuType& type) {
   case LsuType::LOAD:   os << "LOAD"; break;
   case LsuType::STORE:  os << "STORE"; break;
   case LsuType::FENCE:  os << "FENCE"; break;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   case LsuType::CFENCE: os << "CFENCE"; break;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   case LsuType::ST_ASYNC:  os << "ST_ASYNC"; break;
   case LsuType::RED_ASYNC: os << "RED_ASYNC"; break;
   case LsuType::CP_ASYNC:   os << "CP_ASYNC"; break;
@@ -490,14 +461,6 @@ inline std::ostream &operator<<(std::ostream &os, const LsuType& type) {
   case LsuType::CPA_ARRIVE: os << "CPA_ARRIVE"; break;
 #ifdef VX_CFG_EXT_DXA_ENABLE
   case LsuType::PFENCE:    os << "PFENCE"; break;
-#else
-#line 411
-#endif
-#else
-#line 400
-#endif
-#else
-#line 393
 #endif
   default:
     assert(false);
@@ -530,16 +493,12 @@ enum class MemOp : uint8_t {
   // it is the only atomic that reads a third operand (the comparand, which
   // the instruction takes from rd).
   AMO_CAS   = 12, VX_FPAMO_OPS(VX_FPAMO_MEMOP)
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   MBAR_ARRIVE      = 13,
   MBAR_ARRIVE_TX   = 14,
   MBAR_EXPECT_TX   = 15,
   MBAR_COMPLETE_TX = 16,
   MBAR_TEST_WAIT   = 17,
   MBAR_TRY_WAIT    = 18,
-#else
-#line 424
-#endif
 }; VX_FPAMO_ONLY(VX_FPAMO_MEMOP_TESTS)
 
 inline bool memop_is_atomic(MemOp op) { VX_FPAMO_ONLY(if (memop_is_ptx_amo(op)) return true;)
@@ -552,15 +511,11 @@ inline bool memop_is_write(MemOp op) {
   return op == MemOp::ST || op == MemOp::AMO_SC || memop_is_amo_rmw(op);
 }
 inline bool memop_is_amo(MemOp op) { return memop_is_atomic(op); }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // mbarrier ops: atomics that only the local-memory banks execute, outside the
 // AMO_LR..AMO_CAS range helpers.
 inline bool memop_is_mbar(MemOp op) {
   return op >= MemOp::MBAR_ARRIVE && op <= MemOp::MBAR_TRY_WAIT;
 }
-#else
-#line 436
-#endif
 
 // Memory-request flags.
 struct MemFlags {
@@ -588,26 +543,17 @@ struct MemFlags {
     #endif
       // LSU fence token: the caches above the device's shared level walk on
       // it and the shared level drains; the host cache flush never sets it.
-      uint32_t fence             : 1;   VX_SM_ONLY(uint32_t inval : 1;)  // bit 22; inval (H100 SM path, bit 23, shifts the rest): with fence, vx_l1_inval
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
+      uint32_t fence             : 1;   // bit 22
+      uint32_t inval             : 1;   // bit 23; with fence: vx_l1_inval
       // lacc: a local access the DLMEM translation counted, whose bank reports the commit.
       // fence_cta: with fence, a CTA fence; the first cache level drains it, nothing below sees it.
-      uint32_t lacc              : 1;   // bit 23
-      uint32_t fence_cta         : 1;   // bit 24
-#ifdef VX_CFG_EXT_MBAR_ENABLE
+      uint32_t lacc              : 1;   // bit 24
+      uint32_t fence_cta         : 1;   // bit 25
       // async: an st.async / red.async, whose amo_cmp lane is its mbarrier.
-      uint32_t async             : 1;   // bit 25
+      uint32_t async             : 1;   // bit 26
 #ifdef VX_CFG_EXT_DXA_ENABLE
       // fence_proxy: with fence, a proxy fence, which the translation answers.
-      uint32_t fence_proxy       : 1;   // bit 26
-#else
-#line 515
-#endif
-#else
-#line 469
-#endif
-#else
-#line 464
+      uint32_t fence_proxy       : 1;   // bit 27
 #endif
     };
   };
@@ -643,16 +589,12 @@ inline std::ostream &operator<<(std::ostream &os, const MemOp& op) {
   case MemOp::AMO_MIN:   os << "AMO_MIN"; break;
   case MemOp::AMO_MAX:   os << "AMO_MAX"; break;
   case MemOp::AMO_CAS:   os << "AMO_CAS"; break; VX_FPAMO_OPS(VX_FPAMO_MEMOP_NAME)
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   case MemOp::MBAR_ARRIVE:      os << "MBAR_ARRIVE"; break;
   case MemOp::MBAR_ARRIVE_TX:   os << "MBAR_ARRIVE_TX"; break;
   case MemOp::MBAR_EXPECT_TX:   os << "MBAR_EXPECT_TX"; break;
   case MemOp::MBAR_COMPLETE_TX: os << "MBAR_COMPLETE_TX"; break;
   case MemOp::MBAR_TEST_WAIT:   os << "MBAR_TEST_WAIT"; break;
   case MemOp::MBAR_TRY_WAIT:    os << "MBAR_TRY_WAIT"; break;
-#else
-#line 498
-#endif
   default:               os << "?MemOp" << (int)op; break;
   }
   return os;
@@ -671,11 +613,7 @@ enum class AmoType {
   AMOMINU,
   AMOMAXU,
   AMOCAS VX_FPAMO_OPS(VX_FPAMO_AMOTYPE)
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   , MBAR_ARRIVE, MBAR_ARRIVE_TX, MBAR_EXPECT_TX, MBAR_COMPLETE_TX, MBAR_TEST_WAIT, MBAR_TRY_WAIT
-#else
-#line 516
-#endif
 };
 
 struct IntrAmoArgs {
@@ -697,16 +635,12 @@ inline std::ostream &operator<<(std::ostream &os, const AmoType& type) {
   case AmoType::AMOMAX:  os << "AMOMAX"; break;
   case AmoType::AMOMINU: os << "AMOMINU"; break;
   case AmoType::AMOMAXU: os << "AMOMAXU"; break; VX_FPAMO_OPS(VX_FPAMO_AMOTYPE_NAME)
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   case AmoType::MBAR_ARRIVE:      os << "MBAR_ARRIVE"; break;
   case AmoType::MBAR_ARRIVE_TX:   os << "MBAR_ARRIVE_TX"; break;
   case AmoType::MBAR_EXPECT_TX:   os << "MBAR_EXPECT_TX"; break;
   case AmoType::MBAR_COMPLETE_TX: os << "MBAR_COMPLETE_TX"; break;
   case AmoType::MBAR_TEST_WAIT:   os << "MBAR_TEST_WAIT"; break;
   case AmoType::MBAR_TRY_WAIT:    os << "MBAR_TRY_WAIT"; break;
-#else
-#line 537
-#endif
   default:
     assert(false);
   }
@@ -807,7 +741,6 @@ inline std::ostream &operator<<(std::ostream &os, const WctlType& type) {
 
 enum class DxaType {
   ISSUE
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   , BULK  // cp.async.bulk from the block's local memory into a cluster block
   , TLOAD      // the PTX tensor load or tensor prefetch
   , BLOAD      // cp.async.bulk from global memory into a cluster block
@@ -815,29 +748,20 @@ enum class DxaType {
   , STORE      // a bulk or tensor store or reduction out of the block's local memory
   , BGOP       // cp.async.bulk commit_group, wait_group and wait_group.read
   , TMAP       // prefetch.tensormap and fence.proxy.tensormap acquire (funct3 7)
-#else
-#line 637
-#endif
 };
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // BGOP: the instruction's rs1 field (0 commit, 1 wait, 2 wait.read) and its
 // rs2 field (the wait's N); no register is read. TMAP: the op in bg_n (the
 // rs2 field), only rs1 read.
 struct IntrDxaArgs {
   uint32_t bg_op = 0;
-  uint32_t bg_n  = 0; VX_FE_ONLY(uint32_t ur_form = 0;)
+  uint32_t bg_n  = 0;
+  uint32_t ur_form = 0;
 };
-#else
-#line 640
-struct IntrDxaArgs {};
-#line 640
-#endif
 
 inline std::ostream &operator<<(std::ostream &os, const DxaType& type) {
   switch (type) {
   case DxaType::ISSUE: os << "DXA.ISSUE"; break;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   case DxaType::BULK:  os << "DXA.BULK"; break;
   case DxaType::TLOAD: os << "DXA.TLOAD"; break;
   case DxaType::BLOAD: os << "DXA.BLOAD"; break;
@@ -845,20 +769,11 @@ inline std::ostream &operator<<(std::ostream &os, const DxaType& type) {
   case DxaType::STORE: os << "DXA.STORE"; break;
   case DxaType::BGOP:  os << "DXA.BGOP"; break;
   case DxaType::TMAP:  os << "DXA.TMAP"; break;
-#else
-#line 644
-#endif
   default: os << "?"; break;
   }
   return os;
 }
 
-#endif
-#if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 730
-#else
-#line 650
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -976,11 +891,9 @@ enum class TcuType {
   WMMA_SP,    // Sparse variants live in distinct op_types so IntrTcuArgs
   WGMMA_SP,   // doesn't carry a per-uop is_sparse bit.
   TCU_LD,     // Warp-level metadata load. rd[4] selects sparse/MX namespace.
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
+#ifdef VX_CFG_EXT_TCU_ENABLE
   COMMIT,     // wgmma.commit_group
   WAIT,       // wgmma.wait_group N (N in step_m)
-#else
-#line 766
 #endif
 };
 
@@ -990,28 +903,10 @@ struct IntrTcuArgs {
   uint32_t fmt_s        : 5;
   uint32_t fmt_d        : 5;
   uint32_t step_m       : 4;
-#if defined(VX_CFG_TCU_H100_ENABLE)
+#ifdef VX_CFG_EXT_TCU_ENABLE
   uint32_t step_n       : 5; // packed f16 n128 has 32 column groups
-#elif !defined(VX_CFG_EXT_MBAR_ENABLE) || !defined(VX_CFG_TCU_WGMMA_ENABLE)
-#line 775
-  uint32_t step_n       : 4;
-#line 759
-#elif !defined(VX_CFG_EXT_DXA_ENABLE)
-#line 863
-  uint32_t step_n       : 4;
-#line 851
-#elif !defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 846
-  uint32_t step_n       : 4;
-#line 838
-#elif !defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 944
-  uint32_t step_n       : 4;
-#line 940
 #else
-#line 968
   uint32_t step_n       : 4;
-#line 968
 #endif
   uint32_t step_k       : 4;
   uint32_t is_first_uop : 1; // set per-uop by tcu_uops expansion (C4)
@@ -1041,11 +936,9 @@ inline std::ostream &operator<<(std::ostream &os, const TcuType& type) {
   case TcuType::WMMA_SP:    os << "WMMA.SP"; break;
   case TcuType::WGMMA_SP:   os << "WGMMA.SP"; break;
   case TcuType::TCU_LD:     os << "TCU_LD"; break;
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
+#ifdef VX_CFG_EXT_TCU_ENABLE
   case TcuType::COMMIT:     os << "WGMMA_COMMIT"; break;
   case TcuType::WAIT:       os << "WGMMA_WAIT"; break;
-#else
-#line 803
 #endif
   default:
     assert(false);
@@ -1082,7 +975,7 @@ using OpType = std::variant<
 #ifdef VX_CFG_EXT_RTU_ENABLE
 , GfxwType
 #endif
-VX_FE_ONLY(, UniformType, WarpOpType)>;
+, UniformType, WarpOpType>;
 
 using IntrArgs = std::variant<
   IntrAluArgs
@@ -1393,12 +1286,10 @@ struct LsuReq {
   uint32_t cid;
   uint32_t wid;
   uint64_t uuid;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t cta_id;                   // selects the issuing CTA's peer row
   BitVector<> dlmem_remote, dlmem_oob; // per lane, set by the aperture translation
   std::vector<uint32_t> dlmem_core;  // target core of a remote lane
   bool amo_rl;                       // release AMO: held at the translation like a fence
-#endif
 
   LsuReq(uint32_t size)
     : op(MemOp::LD)
@@ -1413,12 +1304,10 @@ struct LsuReq {
     , cid(0)
     , wid(0)
     , uuid(0)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     , cta_id(0)
     , dlmem_remote(size), dlmem_oob(size)
     , dlmem_core(size, 0)
     , amo_rl(false)
-#endif
   {}
 
   bool is_write() const { return memop_is_write(op); }
@@ -1442,13 +1331,11 @@ struct LsuReq {
   }
 };
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 // Remote lanes a request issued for one warp, counted until each is performed.
 struct WtInc {
   uint32_t wid;
   uint32_t cnt;
 };
-#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -1495,16 +1382,12 @@ inline MemOp amo_to_memop(AmoType t) {
   case AmoType::AMOMAX:
   case AmoType::AMOMAXU: return MemOp::AMO_MAX;
   case AmoType::AMOCAS:  return MemOp::AMO_CAS; VX_FPAMO_OPS(VX_FPAMO_AMO_TO_MEMOP)
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   case AmoType::MBAR_ARRIVE:      return MemOp::MBAR_ARRIVE;
   case AmoType::MBAR_ARRIVE_TX:   return MemOp::MBAR_ARRIVE_TX;
   case AmoType::MBAR_EXPECT_TX:   return MemOp::MBAR_EXPECT_TX;
   case AmoType::MBAR_COMPLETE_TX: return MemOp::MBAR_COMPLETE_TX;
   case AmoType::MBAR_TEST_WAIT:   return MemOp::MBAR_TEST_WAIT;
   case AmoType::MBAR_TRY_WAIT:    return MemOp::MBAR_TRY_WAIT;
-#else
-#line 1247
-#endif
   }
   std::abort();
 }
@@ -1526,18 +1409,12 @@ inline uint32_t make_hart_id(uint32_t cid, uint32_t wid, uint32_t tid) {
 }
 
 #ifdef VX_CFG_EXT_DXA_ENABLE
-#ifdef VX_CFG_EXT_MBAR_ENABLE
-// DXA copies that can complete on an mbarrier transaction count.
-#define DXA_MBAR_ENABLE
-#endif
-
 // What a DXA write into a local memory carries for the copy's completion.
 struct DxaWrTag {
   uint32_t xfer   = 0;  // the copy into one block it belongs to, unique per engine
   uint32_t writes = 0;  // on the copy's final write: all the writes of the copy
   uint32_t beat   = 0;      // the engine's row beat into this core, in emission order
   bool     last   = false;  // on every write of a copy's final beat
-#ifdef DXA_MBAR_ENABLE
   bool     mode     = false;  // complete_tx on an mbarrier instead of a barrier event
   uint32_t mbar_off = 0;      // the mbarrier's doubleword offset in the local memory
   uint32_t tx_bytes = 0;
@@ -1550,9 +1427,6 @@ struct DxaWrTag {
   uint32_t dst_core = 0;
   // A bulk copy's access, which holds every bank it touches at once.
   bool     bulk     = false;
-#else
-#line 1286
-#endif
 };
 
 // A DXA write the local memory has committed at its bank.
@@ -1563,7 +1437,6 @@ struct DxaWrCommit {
   uint64_t uuid   = 0;
 };
 
-#ifdef DXA_MBAR_ENABLE
 constexpr uint32_t DXA_CTA_GEN_BITS = 4;
 
 // A CTA slot change, from the dispatcher to the DXA's mirrors of the slots.
@@ -1576,14 +1449,7 @@ struct CtaSlotEvt {
   uint32_t wid    = 0;  // WARP: a warp the block runs on
   dlmem_ref::Row row;   // ADMIT: the block's peer row
 };
-#else
-#line 1309
-#endif
 
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1275
-#else
-#line 1267
 #endif
 struct MemReq {
   MemOp    op;
@@ -1599,10 +1465,6 @@ struct MemReq {
   MemFlags flags;
 #ifdef VX_CFG_EXT_DXA_ENABLE
   DxaWrTag dxa;
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1287
-#else
-#line 1279
 #endif
 
   MemReq(MemOp _op = MemOp::LD,
@@ -2031,10 +1893,6 @@ public:
     }
     return false;
   }
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1674
-#else
-#line 1666
 #endif
 
 protected:
@@ -2054,10 +1912,6 @@ protected:
 #ifdef VX_CFG_EXT_DXA_ENABLE
   std::function<void(const std::vector<SimChannel<ReqType>>&)> gate_begin_;
   std::function<bool(uint32_t, const ReqType&)> gate_admit_;
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1689
-#else
-#line 1681
 #endif
 
   friend class SimObject<TxCrossBar<Type>>;
@@ -2078,10 +1932,6 @@ void TxCrossBar<Type>::on_tick() {
   if (gate_begin_) {
     gate_begin_(Inputs);
   }
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1704
-#else
-#line 1696
 #endif
 
   // process incoming requests
@@ -2112,10 +1962,6 @@ void TxCrossBar<Type>::on_tick() {
       if (gate_admit_ && !gate_admit_(i, req_in.peek())) {
         continue;
       }
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1729
-#else
-#line 1721
 #endif
       if (input_idx != -1) {
         has_collision = true;
@@ -2366,10 +2212,6 @@ public:
   bool would_win(uint32_t input, const std::function<bool(uint32_t)>& absent) const {
     return crossbar_ && crossbar_->would_win(input, absent);
   }
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 1966
-#else
-#line 1958
 #endif
 
 protected:
@@ -2452,21 +2294,17 @@ struct GbarArrive {
   uint32_t bar_id;
   uint32_t count;
   uint32_t core_id;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t kind = 0;     // GBAR_KIND_* of VX_gpu_pkg; 0 is a barrier arrival
   uint32_t gang_id = 0, epoch = 0;  // valid only for a SPREAD gang of K > 1
   uint32_t slot = 0;     // CTA_DONE: the freed CTA slot
   bool     arrived = false;  // CTA_DONE: the block's arrival counts in its gang's open phase
-#endif
 };
 
 struct GbarResume {
   uint32_t bar_id;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t kind = 0;     // GBAR_KIND_BAR or GBAR_KIND_CBAR
   uint32_t gang_id = 0;  // CBAR: the released gang and its epoch
   uint32_t epoch = 0;
-#endif
 };
 
 // Fragment-work-distributor control messages, carried on raster-core <-> core

@@ -14,9 +14,7 @@
 #include "dlmem_xlate.h"
 #include <algorithm>
 #include <iostream>
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include "mbar_ref.h"
-#endif
 
 using namespace vortex;
 
@@ -36,10 +34,8 @@ DlmemXlate::DlmemXlate(const SimContext& ctx,
   , PeerWrIn(this)
   , WtIncOut(num_blocks, SimChannel<WtInc>(this))
   , LaccIncOut(num_blocks, SimChannel<WtInc>(this))
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   , PfRspOut(num_blocks, SimChannel<LsuRsp>(this))
-#else
-#line 38
 #endif
   , cfg_(cfg)
   , my_core_(0)
@@ -68,14 +64,12 @@ bool DlmemXlate::empty() const {
       return false;
     }
   }
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   for (auto& out : PfRspOut) {
     if (out.size() != 0) {
       return false;
     }
   }
-#else
-#line 65
 #endif
   return true;
 }
@@ -118,7 +112,7 @@ void DlmemXlate::on_tick() {
     // A fence or release AMO waits at the stage output, so the requests behind it wait too.
     bool hold = !in.empty() && (in.peek().flags.fence || in.peek().amo_rl)
              && drained_ && !drained_(in.peek().wid);
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     if (!in.empty() && in.peek().flags.fence_proxy) {
       auto& pf_out = PfRspOut.at(b);
       if (!hold && pf_out.size() == 0) {
@@ -136,8 +130,6 @@ void DlmemXlate::on_tick() {
       busy |= (in.size() != 0);
       continue;
     }
-#else
-#line 106
 #endif
     if (!in.empty() && !out.full() && !hold) {
       auto& entry_rows = entry_rows_.at(b);
@@ -189,11 +181,9 @@ uint32_t DlmemXlate::translate(LsuReq& req, const dlmem_ref::Row& row) {
   int remote_lane = -1;
   uint64_t remote_addr = 0;
   uint32_t remote_core = 0;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // An mbarrier lives in local memory: an op on a global lane has no object.
   const bool is_mbar = memop_is_mbar(req.op) && !req.flags.fence;
   int global_lane = -1;
-#endif
   for (uint32_t i = 0; i < req.mask.size(); ++i) {
     req.dlmem_remote.reset(i);
     req.dlmem_oob.reset(i);
@@ -203,7 +193,6 @@ uint32_t DlmemXlate::translate(LsuReq& req, const dlmem_ref::Row& row) {
       continue;
     uint64_t addr = req.addrs.at(i);
     auto x = dlmem_ref::translate(cfg_, addr, row, my_core_, req.cta_id, stride_);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     if (is_mbar && global_lane < 0 && x.kind == dlmem_ref::NONE && get_addr_type(addr) != AddrType::Shared) {
       global_lane = i;
     }
@@ -216,15 +205,10 @@ uint32_t DlmemXlate::translate(LsuReq& req, const dlmem_ref::Row& row) {
       remote_addr = addr & ~uint64_t(LSU_WORD_SIZE - 1);
       remote_core = x.core;
     }
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     if (req.flags.async) {
       this->translate_async(req, i, x);
       continue;
     }
-#else
-#line 175
-#endif
     if (x.kind == dlmem_ref::NONE)
       continue;
     req.addrs.at(i) = x.out_addr;
@@ -253,7 +237,6 @@ uint32_t DlmemXlate::translate(LsuReq& req, const dlmem_ref::Row& row) {
               << " (#" << req.uuid << ")" << std::endl;
     std::abort();
   }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   if (global_lane >= 0) {
     std::cerr << SimPlatform::instance().cycles() << ": " << this->name() << " " << mbar_ref::MSG_GLOBAL
               << ": wid=" << req.wid << " cta=" << req.cta_id << " lane=" << global_lane << " addr=0x" << std::hex
@@ -267,7 +250,6 @@ uint32_t DlmemXlate::translate(LsuReq& req, const dlmem_ref::Row& row) {
               << remote_addr << std::dec << " core=" << remote_core << " (#" << req.uuid << ")" << std::endl;
     std::abort();
   }
-#endif
   if (remote_lane >= 0 && abort_on_remote_) {
     std::cerr << SimPlatform::instance().cycles() << ": " << this->name()
               << " remote DLMEM access is not supported yet: wid=" << req.wid << " cta=" << req.cta_id
@@ -278,7 +260,6 @@ uint32_t DlmemXlate::translate(LsuReq& req, const dlmem_ref::Row& row) {
   return remote;
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // An st.async / red.async lane names a block of the cluster, which may be on
 // this core, and an mbarrier in that same block. Every such lane leaves through
 // the egress, the issuer's own core included, and none is counted by the
@@ -324,4 +305,3 @@ void DlmemXlate::translate_async(LsuReq& req, uint32_t lane,
   req.dlmem_remote.set(lane);
   req.dlmem_core.at(lane) = x.core;
 }
-#endif

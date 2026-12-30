@@ -133,12 +133,8 @@ module VX_cp_axil_regfile
   `STATIC_ASSERT ((GPU_LG_BANK_SIZE >= 20) && (GPU_LG_BANK_SIZE <= 51), ("a DRAM channel must hold 1 MiB to 2^51 bytes (caps field)"))
 
   wire [63:0] gpu_dev_caps = {
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     15'b0,
     7'(`VX_CFG_DLMEM_MAX_CLUSTER),
-`else
-    22'b0,
-`endif
     5'(GPU_LG_BANK_SIZE - 20),
     3'($clog2(`VX_CFG_DRAM_CHANNELS)),
     8'(`VX_CFG_LMEM_ENABLED ? `VX_CFG_LMEM_LOG_SIZE : 0),
@@ -155,7 +151,7 @@ module VX_cp_axil_regfile
   wire [63:0] gpu_org_caps = {
     32'b0,
     9'b0,
-    1'(`VX_CFG_CLUSTER_DISTINCT_SMS_ENABLED),
+    1'b1, // the CTAs of a cluster sit on distinct SMs
     7'(`VX_CFG_MAX_CTAS_PER_SM_CLUSTER),
     7'(`VX_CFG_MAX_CTAS_PER_SM),
     4'($clog2(`VX_CFG_CPCS_PER_GPC)),

@@ -24,9 +24,7 @@ using namespace vortex;
 Sequencer::Sequencer(const SimContext& ctx, const char* name, Core* core, PoolAllocator<Instr, 64>& instr_pool)
   : SimObject<Sequencer>(ctx, name)
   , core_(core)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , instr_pool_(instr_pool)
-#endif
   , lsu_uop_gen_(instr_pool)
 #ifdef VX_CFG_EXT_TCU_ENABLE
   , tcu_uop_gen_(instr_pool)
@@ -43,7 +41,6 @@ void Sequencer::on_reset() {
   state_.reset();
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 bool Sequencer::is_release(const instr_trace_t* trace) {
   if (std::get_if<AmoType>(&trace->op_type)) {
     return std::get<IntrAmoArgs>(trace->instr_ptr->get_args()).rl;
@@ -76,8 +73,6 @@ instr_trace_t* Sequencer::make_cfence(instr_trace_t* trace) {
   uop->op_type   = LsuType::CFENCE;
   return uop;
 }
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 bool Sequencer::is_async_q(const instr_trace_t* trace) {
   auto type = std::get_if<LsuType>(&trace->op_type);
   return type && (*type == LsuType::ST_ASYNC || *type == LsuType::CP_ASYNC)
@@ -129,16 +124,12 @@ instr_trace_t* Sequencer::split_q(instr_trace_t* trace) {
   }
   return uop;
 }
-#else
-#line 79
-#endif
 
 instr_trace_t* Sequencer::get(instr_trace_t* trace) {
   // Idempotent: return cached micro-op if available
   if (state_.current_uop)
     return state_.current_uop;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // The CFENCE rewrites the waiting instruction, so it can issue in the cycle
   // the instruction would have; the instruction follows.
   if (state_.release == Release::None && is_release(trace)) {
@@ -150,8 +141,6 @@ instr_trace_t* Sequencer::get(instr_trace_t* trace) {
     state_.current_uop = trace;
     return trace;
   }
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // Like the release pair, the low half issues in the cycle the instruction
   // would have, and the high half follows.
   if (state_.qpair == QPair::None && is_async_q(trace)) {
@@ -163,9 +152,6 @@ instr_trace_t* Sequencer::get(instr_trace_t* trace) {
     state_.current_uop = trace;
     return trace;
   }
-#else
-#line 98
-#endif
 
   // Activate sequencing for macro-op instructions
   if (!state_.active && trace->instr_ptr->is_macro_op()) {
@@ -259,7 +245,6 @@ instr_trace_t* Sequencer::get(instr_trace_t* trace) {
 
 bool Sequencer::advance() {
   state_.current_uop = nullptr;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (state_.release == Release::Fence) {
     state_.release = Release::Op;
     return false;
@@ -268,8 +253,6 @@ bool Sequencer::advance() {
     state_.release = Release::None;
     return true;
   }
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   if (state_.qpair == QPair::Low) {
     state_.qpair = QPair::High;
     return false;
@@ -278,9 +261,6 @@ bool Sequencer::advance() {
     state_.qpair = QPair::None;
     return true;
   }
-#else
-#line 201
-#endif
   if (state_.active) {
     ++state_.uop_index;
     if (state_.uop_index >= state_.uop_count || state_.uop_index >= 255) {

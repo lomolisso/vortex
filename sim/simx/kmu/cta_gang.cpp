@@ -36,32 +36,16 @@ dlmem_ref::Cfg vortex::dlmem_cfg() {
   cfg.nslots      = VX_CFG_MAX_CTAS_PER_SM;
   cfg.max_cluster_ctas = VX_CFG_MAX_CTAS_PER_SM_CLUSTER;
   cfg.num_gpcs    = VX_CFG_NUM_CLUSTERS;
-#ifdef VX_CFG_CLUSTER_PLACEMENT_H100
-  cfg.policy      = dlmem_ref::PLACE_H100;
-#else
-  cfg.policy      = dlmem_ref::PLACE_SPREAD;
-#endif
   cfg.gpc_start   = VX_CFG_CLUSTER_GPC_START;
   return cfg;
 }
 
 uint32_t vortex::slot_stride(const kmu_req_t& req) {
-#ifdef VX_CFG_H100_SM_ENABLE
   return (req.lmem_size + VX_CFG_LMEM_SLOT_ALIGN - 1u) / VX_CFG_LMEM_SLOT_ALIGN * VX_CFG_LMEM_SLOT_ALIGN;
-#else
-#line 48
-#endif
-#if defined(VX_CFG_EXT_DXA_ENABLE) && (VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8) > VX_CFG_MEM_BLOCK_SIZE)
-  // A DXA build starts every slot on a DMA word, as the dispatcher does.
-  constexpr uint32_t kSlotAlign = VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
-  return (req.lmem_size + kSlotAlign - 1u) & ~(kSlotAlign - 1u);
-#else
-  return (req.lmem_size + VX_CFG_MEM_BLOCK_SIZE - 1u) & ~uint32_t(VX_CFG_MEM_BLOCK_SIZE - 1u);
-#endif
 }
 
 namespace {
-constexpr uint64_t kBoundary = VX_CFG_H100_ORG_ENABLED ? VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+constexpr uint64_t kBoundary = VX_CFG_DOMAIN_BOUNDARY_DELAY;
 } // namespace
 
 CtaGang::CtaGang(const SimContext& ctx, const char* name, const dlmem_ref::Cfg& cfg)

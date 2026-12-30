@@ -28,12 +28,7 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     input wire [UOP_CTR_W-1:0] uop_idx,
     output wire [UOP_CTR_W-1:0] uop_count
 );
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    // Counter sized strictly for the MMA expansion (TCU_LD handles metadata preload).
-    localparam MAX_UOPS = SYM_SPARSE ? TCU_UOPS : (TCU_UOPS / 2);
-`else
     localparam MAX_UOPS = TCU_UOPS;
-`endif
 
     localparam LG_N = $clog2(TCU_N_STEPS);
     localparam LG_M = $clog2(TCU_M_STEPS);
@@ -47,37 +42,12 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     // The extra bit reads as zero (the counter never reaches it under the
     // sparse uop count).
     localparam IDX_BITS = LG_N + LG_M + LG_K;
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-  `ifdef VX_CFG_TCU_SPARSE_ENABLE
-    localparam TCU_WG_K_STEPS_SP = (TCU_WG_K_STEPS > 1) ? (TCU_WG_K_STEPS / 2) : 1;
-    localparam MAX_WG_UOPS_SP = TCU_WG_M_STEPS * TCU_WG_N_STEPS * TCU_WG_K_STEPS_SP;
-  `ifdef VX_CFG_TCU_FEDP2K
-    localparam MAX_WG_UOPS_DENSE = TCU_WG_UOPS + 1;
-  `else
-    localparam MAX_WG_UOPS_DENSE = TCU_WG_UOPS;
-  `endif
-    localparam CTR_W_MAX_WMMA = MAX_UOPS > MAX_WG_UOPS_DENSE ? MAX_UOPS : MAX_WG_UOPS_DENSE;
-    localparam CTR_W_BASE = $clog2(CTR_W_MAX_WMMA > MAX_WG_UOPS_SP ? CTR_W_MAX_WMMA : MAX_WG_UOPS_SP);
-  `else
-  `ifdef VX_CFG_TCU_FEDP2K
-    localparam MAX_WG_UOPS_DENSE = TCU_WG_UOPS + 1;
-  `elsif VX_CFG_TCU_H100_ENABLE
     // packed f16 accumulators: two micro-ops per register and k-step
     localparam MAX_WG_UOPS_DENSE = 2 * TCU_WG_UOPS;
-  `else
-    localparam MAX_WG_UOPS_DENSE = TCU_WG_UOPS;
-  `endif
     localparam CTR_W_BASE = $clog2(MAX_UOPS > MAX_WG_UOPS_DENSE ? MAX_UOPS : MAX_WG_UOPS_DENSE);
-  `endif
-`else
-    localparam CTR_W_BASE = $clog2(MAX_UOPS);
-`endif
     localparam CTR_W = (CTR_W_BASE > IDX_BITS) ? CTR_W_BASE : IDX_BITS;
     `STATIC_ASSERT (CTR_W <= UOP_CTR_W, ("invalid parameter"))
 
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    localparam LG_A_SB = $clog2(TCU_A_SUB_BLOCKS);
-`endif
     localparam LG_B_SB = $clog2(TCU_B_SUB_BLOCKS);
 
     `UNUSED_VAR ({clk, reset, start, advance, uop_idx})
@@ -85,26 +55,12 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     // Truncate the wide uop_idx to the bits this expander actually uses.
     wire [`UP(CTR_W)-1:0] ctr = `UP(CTR_W)'(uop_idx);
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
     // is_sparse is derived from op_type (INST_TCU_*_SP variants).
     wire is_wgmma = (ibuf_in.op_type == INST_TCU_WGMMA)
-              `ifdef VX_CFG_TCU_SPARSE_ENABLE
-                 || (ibuf_in.op_type == INST_TCU_WGMMA_SP)
-              `endif
                  ;
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    wire wg_is_sparse = (ibuf_in.op_type == INST_TCU_WGMMA_SP);
-`endif
     wire wg_a_from_smem = ibuf_in.op_args.tcu.a_from_smem;
     wire wg_needs_setup =
-        `ifdef VX_CFG_TCU_FEDP2K
-            !wg_a_from_smem
-        `ifdef VX_CFG_TCU_SPARSE_ENABLE
-            && !wg_is_sparse
-        `endif
-        `else
             1'b0
-        `endif
             ;
 
     // Variable NRC based on cd_nregs: 0→8, 1→16, 2→32
@@ -124,13 +80,7 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     localparam WG_UOPS_NR8  =  WG_MN_NR8  * TCU_WG_K_STEPS;
     localparam WG_UOPS_NR16 = WG_MN_NR16 * TCU_WG_K_STEPS;
     localparam WG_UOPS_NR32 = WG_MN_NR32 * TCU_WG_K_STEPS;
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    localparam WG_UOPS_SP_NR8  =  WG_MN_NR8  * TCU_WG_K_STEPS_SP;
-    localparam WG_UOPS_SP_NR16 = WG_MN_NR16 * TCU_WG_K_STEPS_SP;
-    localparam WG_UOPS_SP_NR32 = WG_MN_NR32 * TCU_WG_K_STEPS_SP;
-`endif
 
-`ifdef VX_CFG_TCU_H100_ENABLE
     `STATIC_ASSERT (`VX_CFG_NUM_THREADS == 32, ("H100 WGMMA requires 32 threads"))
     `STATIC_ASSERT (`VX_CFG_ISSUE_WIDTH == 4 && `VX_CFG_NUM_TCU_BLOCKS == 4,
         ("H100 WGMMA requires ISSUE_WIDTH 4 (one warpgroup)"))
@@ -158,7 +108,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     wire       h100_k = h100_f16d ? h100_hi[1] : h100_hi[0];
     wire [3:0] h100_j = h100_f16d ? h100_r[4:1] : {1'b0, h100_r[4:2]};
     wire [4:0] h100_n = {h100_j, h100_e};
-`endif
 
     // Mux uop count based on cd_nregs: 0→8, 1→16, 2→32
     reg [UOP_CTR_W-1:0] wg_uop_cnt;
@@ -169,21 +118,9 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
             2'd1: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_NR16);
             default: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_NR32);
         endcase
-    `ifdef VX_CFG_TCU_H100_ENABLE
         if (h100_f16d) begin
             wg_compute_uop_cnt = wg_compute_uop_cnt << 1;
         end
-    `endif
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        if (wg_is_sparse) begin
-            case (ibuf_in.op_args.tcu.cd_nregs)
-                2'd0: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_SP_NR8);
-                2'd1: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_SP_NR16);
-                default: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_SP_NR32);
-            endcase
-            wg_uop_cnt = wg_compute_uop_cnt;
-        end else
-    `endif
             wg_uop_cnt = wg_compute_uop_cnt + UOP_CTR_W'(wg_needs_setup);
     end
 
@@ -201,13 +138,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     reg [`UP(LG_K_WG)-1:0] wg_k_index;
     reg [`UP(LG_N_WG_MAX)-1:0] wg_n_index;
     always_comb begin
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        if (wg_is_sparse) begin
-            // Sparse: k always 0, n right after m
-            wg_k_index = '0;
-            wg_n_index = `UP(LG_N_WG_MAX)'(wg_idx_ctr[LG_M_WG +: `UP(LG_N_WG_MAX)]);
-        end else
-    `endif
         begin
             // Dense K-outer: m (inner) → n (middle) → k (outer)
             // n width varies by cd_nregs; k bit shifts accordingly.
@@ -230,9 +160,7 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
 
     // Accumulator register index: n * m_steps + m  (n-major layout)
     wire [4:0] wg_rs3_off = (5'(wg_n_index) << LG_M_WG) | 5'(wg_m_index);
-`ifdef VX_CFG_TCU_H100_ENABLE
     `UNUSED_VAR ({wg_rs3_off, wg_k_index})
-`endif
     // Fixed A register base for RS mode: f24..f27
     localparam [4:0] wg_ra_base = TCU_WG_RA;
 
@@ -240,51 +168,18 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     // Dense A: rs1_off = m * 2 + k  (NRA=4 regs at ra_base: f24..f27)
     // Sparse A: rs1_off = m  (NRA compressed to 2 regs f24,f25; f26,f27 hold metadata)
     wire [`UP(CTR_W)-1:0] wg_rs1_reg_off_dense = (`UP(CTR_W)'(wg_m_index) << 1) | `UP(CTR_W)'(wg_k_index);
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    wire [`UP(CTR_W)-1:0] wg_rs1_reg_off = (wg_is_sparse && !wg_a_from_smem)
-        ? `UP(CTR_W)'(wg_m_index)
-        : wg_rs1_reg_off_dense;
-`else
     wire [`UP(CTR_W)-1:0] wg_rs1_reg_off = wg_rs1_reg_off_dense;
-`endif
     if (`UP(CTR_W) > 5) begin : g_unused_wg_rs1_off
         `UNUSED_VAR (wg_rs1_reg_off[`UP(CTR_W)-1 : 5])
     end
-`endif
-
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    // is_sparse covers WMMA_SP (and WGMMA_SP, since the WGMMA path branches earlier).
-    wire is_sparse = (ibuf_in.op_type == INST_TCU_WMMA_SP)
-              `ifdef VX_CFG_TCU_WGMMA_ENABLE
-                  || (ibuf_in.op_type == INST_TCU_WGMMA_SP)
-              `endif
-                  ;
-`endif
 
     // Dense FEDP2K RS adds one descriptor setup uop. Other WGMMA modes fuse
     // descriptor transport into their first compute uop.
     assign uop_count =
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
         is_wgmma ? wg_uop_cnt :
-`endif
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-        is_sparse ? (SYM_SPARSE ? UOP_CTR_W'(TCU_UOPS) : UOP_CTR_W'(TCU_UOPS / 2)) :
-`endif
         UOP_CTR_W'(TCU_UOPS);
 
     wire [`UP(CTR_W)-1:0] eff_ctr = ctr;
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    // Parametric symmetric tmask for sparse mode
-    // sym_mask_lo[t] = 1 for threads where (t % tcN) < (tcN/2)
-    logic [`VX_CFG_NUM_THREADS-1:0] sym_mask_lo;
-    if (SYM_SPARSE) begin : g_sym_mask
-        for (genvar t = 0; t < `VX_CFG_NUM_THREADS; ++t) begin : g_bit
-            assign sym_mask_lo[t] = ((t % TCU_TC_N) < (TCU_TC_N / 2)) ? 1'b1 : 1'b0;
-        end
-    end else begin : g_sym_mask
-        assign sym_mask_lo = '0;
-    end
-`endif
 
     // -----------------------------------------------------------------------
     // Index extraction from uop_idx
@@ -334,31 +229,9 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
         assign rc_off = `UP(CTR_W)'({n_index[0], ~m_index[0], n_index[`UP(LG_N)-1]});
     end
 
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    if (SYM_SPARSE) begin : g_sym_off
-        wire [`UP(CTR_W)-1:0] n_sp = `UP(CTR_W)'(eff_ctr[0 +: (LG_N + LG_K)]);
-        wire [`UP(CTR_W)-1:0] m_sp = `UP(CTR_W)'(eff_ctr[(LG_N + LG_K) +: LG_M]);
-        assign rs1_offset = is_sparse ? `UP(CTR_W)'(m_sp) : ra_off;
-        assign rs2_offset = is_sparse ? `UP(CTR_W)'(n_sp) : rb_off;
-        assign rs3_offset = is_sparse ? (`UP(CTR_W)'(eff_ctr) >> 1) : rc_off;
-    end else begin : g_def_off
-        // Bank-conflict-free sparse register offsets (non-sym sparse).
-        // A stays identity; B and C are permuted for 0 stalls.
-        // B_off_sp = {n[hi], ~(n[0]^k[0]), ~k[0]}
-        // C_off_sp = {n[hi], m[0], ~(m[0]^n[0])}
-        wire [`UP(CTR_W)-1:0] rb_off_sp = `UP(CTR_W)'({n_index[`UP(LG_N)-1], ~(n_index[0] ^ k_index[0]), ~k_index[0]});
-        wire [`UP(CTR_W)-1:0] rc_off_sp = `UP(CTR_W)'({n_index[`UP(LG_N)-1], m_index[0], ~(m_index[0] ^ n_index[0])});
-        assign rs1_offset = is_sparse
-            ? ((`UP(CTR_W)'(m_index) >> LG_A_SB) << (LG_K / 2)) | `UP(CTR_W)'(k_index)
-            : ra_off;
-        assign rs2_offset = is_sparse ? rb_off_sp : rb_off;
-        assign rs3_offset = is_sparse ? rc_off_sp : rc_off;
-    end
-`else
     assign rs1_offset = ra_off;
     assign rs2_offset = rb_off;
     assign rs3_offset = rc_off;
-`endif
     // Suppress Verilator warnings for upper bits widened by WGMMA/SPARSE.
     if (`UP(CTR_W) > LG_N+LG_M+LG_K) begin : g_unused_upper_eff_ctr
         `UNUSED_VAR (eff_ctr[`UP(CTR_W)-1 : LG_N+LG_M+LG_K])
@@ -376,21 +249,11 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     // -----------------------------------------------------------------------
     // Output uop assembly.
     // -----------------------------------------------------------------------
-`ifdef VX_CFG_TCU_SPARSE_ENABLE
-    logic [3:0] n_sp_s;
-    logic [3:0] m_sp_s;
-`endif
 
     ibuffer_t ibuf_r;
     always_comb begin
         ibuf_r = ibuf_in;
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        n_sp_s = '0;
-        m_sp_s = '0;
-    `endif
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
         if (is_wgmma) begin
-        `ifdef VX_CFG_TCU_H100_ENABLE
             ibuf_r.op_args.tcu.step_m = 4'(h100_h);
             ibuf_r.op_args.tcu.step_n = h100_n;
             ibuf_r.op_args.tcu.step_k = 4'(h100_k);
@@ -401,14 +264,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
             if (h100_f16d) begin
                 ibuf_r.bytesel = {XLENB_W'(1), XLENB_W'({h100_e, 1'b0})};
             end
-        `else
-            ibuf_r.op_args.tcu.step_m = is_wg_setup_uop ? 4'd0 : 4'(wg_m_index);
-            ibuf_r.op_args.tcu.step_n = is_wg_setup_uop ? 4'd0 : 4'(wg_n_index);
-            ibuf_r.op_args.tcu.step_k = is_wg_setup_uop ? 4'd0 : 4'(wg_k_index);
-            ibuf_r.wb  = !is_wg_setup_uop;
-            ibuf_r.rd  = make_reg_num(REG_TYPE_F, TCU_WG_RC + wg_rs3_off);
-            ibuf_r.rs3 = make_reg_num(REG_TYPE_F, TCU_WG_RC + wg_rs3_off);
-        `endif
             ibuf_r.used_rs[2] = !is_wg_setup_uop;
             if (is_wg_setup_uop) begin
                 ibuf_r.used_rs[0] = 1'b0;
@@ -433,8 +288,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
             end else begin
                 ibuf_r.used_rs[1] = 1'b0;
             end
-        `ifdef VX_CFG_TCU_H100_ENABLE
-        `ifdef VX_CFG_H100_FE_ENABLE
             if (is_wg_first_compute_uop && wg_a_from_smem) begin
                 ibuf_r.rs1 = NUM_REGS_BITS'(TCU_WG_DESC_UR);
                 ibuf_r.used_rs[0] = 1'b0;
@@ -445,38 +298,10 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
                 ibuf_r.used_rs[1] = 1'b0;
                 ibuf_r.ur_rs[1] = 1'b1;
             end
-        `endif
-        `endif
         end else
-    `endif
         begin
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        if (SYM_SPARSE) begin
-            ibuf_r.tmask = is_sparse
-                ? (eff_ctr[0] ? ibuf_in.tmask & ~sym_mask_lo : ibuf_in.tmask &  sym_mask_lo)
-                : ibuf_in.tmask;
-            n_sp_s = 4'(eff_ctr[0 +: (LG_N + LG_K)]);
-            m_sp_s = 4'(eff_ctr[(LG_N + LG_K) +: LG_M]);
-        end
-
-        ibuf_r.op_args.tcu.step_m = SYM_SPARSE && is_sparse ? 4'(m_sp_s) : 4'(m_index);
-        ibuf_r.op_args.tcu.step_n = SYM_SPARSE && is_sparse ? 4'(n_sp_s >> LG_K) : 4'(n_index);
-        ibuf_r.op_args.tcu.step_k = SYM_SPARSE && is_sparse ? 4'(0)      : 4'(k_index);
-        ibuf_r.wb = 1'b1;
-        ibuf_r.rd = make_reg_num(REG_TYPE_F, rs3);
-        ibuf_r.rs1 = make_reg_num(REG_TYPE_F, rs1);
-        ibuf_r.rs2 = make_reg_num(REG_TYPE_F, rs2);
-        ibuf_r.rs3 = make_reg_num(REG_TYPE_F, rs3);
-        ibuf_r.used_rs[0] = 1'b1;
-        ibuf_r.used_rs[1] = 1'b1;
-        ibuf_r.used_rs[2] = 1'b1;
-    `else
         ibuf_r.op_args.tcu.step_m = 4'(m_index);
-    `ifdef VX_CFG_TCU_H100_ENABLE
         ibuf_r.op_args.tcu.step_n = 5'(n_index);
-    `else
-        ibuf_r.op_args.tcu.step_n = 4'(n_index);
-    `endif
         ibuf_r.op_args.tcu.step_k = 4'(k_index);
         ibuf_r.wb  = 1'b1;
         ibuf_r.rd  = make_reg_num(REG_TYPE_F, rs3);
@@ -486,9 +311,7 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
         ibuf_r.used_rs[0] = 1'b1;
         ibuf_r.used_rs[1] = 1'b1;
         ibuf_r.used_rs[2] = 1'b1;
-    `endif
         end
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
         if (is_wgmma) begin
             ibuf_r.fu_lock   = (uop_idx == '0);
             ibuf_r.fu_unlock = (uop_idx == (uop_count - UOP_CTR_W'(1)));
@@ -497,7 +320,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
             ibuf_r.op_args.tcu.is_first_uop = is_wg_first_compute_uop;
             ibuf_r.op_args.tcu.is_last_uop  = !is_wg_setup_uop && (uop_idx == (uop_count - UOP_CTR_W'(1)));
         end
-    `endif
         // Other TCU uops retain 11 so they cannot enter a locked WGMMA sequence.
     end
 

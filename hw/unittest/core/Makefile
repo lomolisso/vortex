@@ -30,10 +30,8 @@ RTL_INCLUDE := -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(RTL_DIR) -I$(DPI_DIR) -I$(R
 RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(RTL_DIR)/cache -I$(RTL_DIR)/fpu -I$(RTL_DIR)/core -I$(SRC_DIR)
 
 # DLMEM builds compile the hw/rtl/dlmem units and their package.
-ifneq (,$(filter -DVX_CFG_EXT_DLMEM_ENABLE,$(CONFIGS)))
 RTL_PKGS += $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 RTL_INCLUDE += -I$(RTL_DIR)/dlmem
-endif
 
 # DXA builds import the bulk-copy package.
 ifneq (,$(filter -DVX_CFG_EXT_DXA_ENABLE,$(CONFIGS)))
@@ -46,7 +44,7 @@ ifneq (,$(filter -DVX_CFG_EXT_TCU_ENABLE,$(CONFIGS)))
 XCONFIGS := $(shell python3 $(ROOT_DIR)/ci/gen_config.py --config=$(VORTEX_HOME)/VX_config.toml --cflags='$(CONFIGS) -DVX_CFG_XLEN=$(XLEN)')
 RTL_PKGS += $(RTL_DIR)/tcu/VX_tcu_pkg.sv
 RTL_INCLUDE += -I$(RTL_DIR)/tcu
-ifneq (,$(filter -DVX_CFG_TCU_H100_ENABLE,$(XCONFIGS)))
+ifneq (,$(filter -DVX_CFG_EXT_TCU_ENABLE,$(XCONFIGS)))
 SRCS += $(DPI_DIR)/dpi_tcu.cpp
 endif
 ifneq (,$(filter -DVX_CFG_TCU_TYPE_DPI,$(XCONFIGS)))

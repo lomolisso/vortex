@@ -2,7 +2,6 @@
 # build + host/python runner). Expand into native specs in a later pass.
 category: cupbop
 defaults:
-  xlen: [64]
   tier: nightly
 tests:
   - id: legacy

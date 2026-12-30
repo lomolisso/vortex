@@ -1,13 +1,11 @@
-# ELECT, MATCH and REDUX as single warp instructions of the H100 front end
-# (VX_CFG_H100_FE_ENABLE): the warp-op PE of the ALU, lane results against the
+# ELECT, MATCH and REDUX as single warp instructions of the H100 front end: the warp-op PE of the ALU, lane results against the
 # golden sw/common/warp_ops_ref.h; timing from the unit's structure (an operand
 # stage with one comparator row, a reduction tree of log2(threads) stages, one
 # unit per core shared by the ALU blocks or one per block). H100 numbers are
 # printed as H100REF lines. Rate shape: 32 threads x 32 warps (2 ALU blocks).
 category: warpops
 defaults:
-  xlen: [64]
-  configs: "-DVX_CFG_H100_FE_ENABLE"
+  configs: ""
   tier: smoke
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core/VX_alu_unit.sv, hw/rtl/core/VX_alu_warp.sv,
             hw/rtl/core/VX_alu_uniform.sv, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_opc_unit.sv,
@@ -23,12 +21,6 @@ tests:
   - id: bitexact
     app: warp_ops
     drivers: [simx, rtlsim]
-    shape: {threads: 32, warps: 4}
-    args: "-m b -n 256"
-  - id: bitexact-x32
-    app: warp_ops
-    xlen: [32]
-    drivers: [simx]
     shape: {threads: 32, warps: 4}
     args: "-m b -n 256"
 
@@ -66,19 +58,18 @@ tests:
   - id: cuda-api-warp
     app: cuda_api
     drivers: [simx]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     args: "-m warp"
   - id: cuda-api-ptx
     app: cuda_api
     drivers: [simx]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     args: "-m ptx"
 
   - id: parity-ops
     check: model_parity
     app: warp_ops
-    xlen: [64]
     shape: {threads: 32, warps: 4}
     args: "-m b -n 64"

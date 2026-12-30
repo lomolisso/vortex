@@ -1,0 +1,23 @@
+# PTX atom.inc / atom.dec on shared memory in the same row as mbarriers that take
+# arrivals at the same time. All expected values follow from the PTX definition
+# (tests/regression/sm_incdec/main.cpp), no model is involved. The inc/dec codes
+# lie above the mbarrier ops', so a range check without an upper end takes them
+# for mbarrier ops. The histograms use global atomics, which need an L2.
+category: sm_incdec
+defaults:
+  configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+  tier: smoke
+  touches: [hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/cache/VX_amo_alu.sv,
+            hw/rtl/core/VX_lsu_slice.sv, hw/rtl/dlmem/VX_mbar_waiters.sv, sim/simx/mem, sim/simx/amo,
+            sim/simx/types.h, sw/kernel/include/vx_atomic.h, sw/kernel/include/vx_mbar.h,
+            tests/regression/sm_incdec]
+tests:
+  - id: mix
+    app: sm_incdec
+    drivers: [simx, rtlsim]
+    shape: {l2cache: true}
+  - id: mix-nt16-iw2
+    app: sm_incdec
+    drivers: [simx, rtlsim]
+    shape: {l2cache: true}
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8"

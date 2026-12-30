@@ -60,6 +60,7 @@ constexpr uint32_t NUM_SOCKETS = VX_CFG_NUM_CORES / VX_CFG_SOCKET_SIZE;
 constexpr uint32_t NCC         = NUM_SOCKETS * SOCKET_SIZE;
 constexpr uint32_t NB          = VX_CFG_NUM_LSU_BLOCKS;
 constexpr uint32_t NL          = VX_CFG_NUM_LSU_LANES;
+constexpr uint32_t kFullMask   = ~0u >> (32 - NL);
 constexpr uint32_t NW          = VX_CFG_NUM_WARPS;
 constexpr uint32_t NT          = VX_CFG_NUM_THREADS;
 constexpr uint32_t NP          = NCC * NB;
@@ -406,7 +407,7 @@ private:
   uint32_t rand_mask() {
     uint32_t m = 0;
     while (m == 0) {
-      m = rnd(1u << NL);
+      m = uint32_t(rng_()) & kFullMask;
     }
     return m;
   }
@@ -492,7 +493,7 @@ private:
   void gen_latency() {
     uint64_t t = 16;
     uint32_t k = 0;
-    const uint32_t full = (NL >= 32) ? ~0u : ((1u << NL) - 1);
+    const uint32_t full = kFullMask;
     for (uint32_t c = 0; c < NCC; ++c) {
       for (uint32_t b = 0; b < NB; ++b) {
         for (uint32_t d = 0; d < NCC; ++d) {
@@ -603,9 +604,9 @@ private:
             }
             add_req(c, b, K_AMO, rand_mask(), OP_ADD, 1, 0, 0, 3, 0);
           } else if (m == "storeflood") {
-            add_req(c, b, K_ST, (1u << NL) - 1, 0, 64, -1, -1, -1, 0);
+            add_req(c, b, K_ST, kFullMask, 0, 64, -1, -1, -1, 0);
           } else if (m == "loadflood") {
-            add_req(c, b, K_LD, (1u << NL) - 1, 0, 64, -1, -1, -1, 0);
+            add_req(c, b, K_LD, kFullMask, 0, 64, -1, -1, -1, 0);
           } else if (m == "lrsc") {
             uint32_t k = rnd(100);
             uint8_t kind = (k < 25) ? K_LR : (k < 50) ? K_SC : (k < 75) ? K_ST : K_LD;

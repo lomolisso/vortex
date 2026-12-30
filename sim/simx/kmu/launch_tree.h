@@ -235,7 +235,6 @@ private:
   std::vector<Skid> leaves_;
 };
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 // A cluster's launch fan-out to its cores, below the gang unit: the unit's
 // output skid drains into it, and its lanes are the cores' last skids.
 class LaunchFanout : public SimObject<LaunchFanout> {
@@ -302,6 +301,5 @@ private:
 
   friend class SimObject<LaunchFanout>;
 };
-#endif
 
 } // namespace vortex

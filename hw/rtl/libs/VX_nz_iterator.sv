@@ -84,16 +84,18 @@ module VX_nz_iterator #(
             end
         end
 
+        // eop is cleared with valid: a stale one would end the next stream in the
+        // empty cycle after this one, here and in a user that releases on eop.
         VX_pipe_register #(
-            .DATAW  (1 + DATAW + LPID_WIDTH + 1 + 1),
-            .RESETW (1),
+            .DATAW  (1 + 1 + DATAW + LPID_WIDTH + 1),
+            .RESETW (2),
             .DEPTH  (OUT_REG)
         ) pipe_reg (
             .clk      (clk),
             .reset    (reset || (enable && eop)),
             .enable   (enable),
-            .data_in  ({valid_in,  data_in[start_p], start_p, is_first_p, is_last_p}),
-            .data_out ({valid_out, data_out,         pid,     sop,        eop})
+            .data_in  ({valid_in,  is_last_p, data_in[start_p], start_p, is_first_p}),
+            .data_out ({valid_out, eop,       data_out,         pid,     sop})
         );
 
     end else begin : g_passthru

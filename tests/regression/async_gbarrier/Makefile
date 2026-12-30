@@ -1,6 +1,8 @@
 ROOT_DIR := $(realpath ../../..)
 include $(ROOT_DIR)/config.mk
 
+# Several SMs share one last-level cache, so the default device has an L2.
+CONFIGS := $(or $(CONFIGS),-DVX_CFG_L2_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_NUM_CORES,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_NUM_CORES=2)
 
 PROJECT := async_gbarrier

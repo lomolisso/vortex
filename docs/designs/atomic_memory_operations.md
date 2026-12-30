@@ -8,7 +8,7 @@ cache bank and the local-memory bank), the reservation stations, and the
 SimX model. RTL: [`VX_amo_alu.sv`](../../hw/rtl/cache/VX_amo_alu.sv),
 [`VX_amo_unit.sv`](../../hw/rtl/cache/VX_amo_unit.sv),
 [`VX_cache_amo.sv`](../../hw/rtl/cache/VX_cache_amo.sv),
-[`VX_local_mem.sv`](../../hw/rtl/mem/VX_local_mem.sv). SimX:
+[`VX_sm_sram.sv`](../../hw/rtl/mem/VX_sm_sram.sv). SimX:
 [`sim/simx/amo/`](../../sim/simx/amo/),
 [`sim/simx/mem/cache.cpp`](../../sim/simx/mem/cache.cpp),
 [`sim/simx/mem/local_mem.cpp`](../../sim/simx/mem/local_mem.cpp).
@@ -414,7 +414,7 @@ that store.
 ## 7. Commit at the local-memory bank
 
 Shared (local) memory is a per-core SRAM, not a cache, so there is no line
-to fetch and no level below: [`VX_local_mem.sv`](../../hw/rtl/mem/VX_local_mem.sv)
+to fetch and no level below: [`VX_sm_sram.sv`](../../hw/rtl/mem/VX_sm_sram.sv)
 commits in place. [`VX_lmem_switch.sv`](../../hw/rtl/mem/VX_lmem_switch.sv)
 passes the attribute through unchanged on the local path.
 
@@ -475,8 +475,8 @@ breaks every hart's reservation on each bank word the write touches.
 | local memory | 3-cycle in-place RMW | same occupancy, modeled as a per-bank busy count |
 | reservations | bounded line-indexed stations with hold credit | one reservation **per hart** |
 
-With `VX_CFG_EXT_MBAR_ENABLE`, `amo_op_e` 10–15 and `MemOp` 13–18 are the
-mbarrier ops, which only the local memory banks execute.
+`amo_op_e` 10–15 and `MemOp` 13–18 are the
+mbarrier ops, which only the shared memory executes.
 
 Two of these differences matter when mirroring logic between the models:
 
@@ -637,7 +637,7 @@ DXA copies against local-memory atomics: one warp streams tile copies into
 local memory while the others hammer atomics on words that share every bank,
 and the run fails if no atomic completed while the copies were in flight. It
 runs as `amo:lmem-dma` on both simulators and as the `amo:parity-lmem-dma`
-cycle-parity case. The `VX_local_mem` unit testbench
+cycle-parity case. The shared-memory port testbench
 ([`hw/unittest/local_mem`](../../hw/unittest/local_mem),
 `make -C hw/unittest run-lmem`) injects a DMA access at every cycle offset
 around an atomic and across an `LR`/`SC` window, then runs a randomized

@@ -6,16 +6,12 @@ PROJECT := dxa_compl
 SIMX_DIR := $(ROOT_DIR)/sim/simx
 DESTDIR  := $(SIMX_DIR)/dxa_compl
 
-# The unit with mbarriers (DLMEM, A), at the default banks and at 16, whose
-# 128-byte row a DMA beat writes as two blocks; then a DXA build without them,
-# at both bank counts. Each builds in its own directory, so they do not
-# rebuild each other.
-CASES := mbar mbar16 legacy legacy16
-MBAR_CONFIGS    := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE
-mbar_CONFIGS    := $(MBAR_CONFIGS)
-mbar16_CONFIGS  := $(MBAR_CONFIGS) -DVX_CFG_LMEM_NUM_BANKS=16
-legacy_CONFIGS  := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE
-legacy16_CONFIGS := $(legacy_CONFIGS) -DVX_CFG_LMEM_NUM_BANKS=16
+# The unit with mbarriers at the default shape and with 8 warps. Each builds in
+# its own directory, so they do not rebuild each other.
+CASES := base warps8
+COMPL_CONFIGS := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE
+base_CONFIGS   := $(COMPL_CONFIGS)
+warps8_CONFIGS := $(COMPL_CONFIGS) -DVX_CFG_NUM_WARPS=8
 
 case_args = CONFIGS="$(CONFIGS) $($(1)_CONFIGS)" DESTDIR=$(DESTDIR)/$(1)
 

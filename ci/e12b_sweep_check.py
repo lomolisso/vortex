@@ -8,7 +8,7 @@ largest L1, the tag-side macro shapes and the valid bits per line. With
 --capacity, measured all-hit capacities (carveout-capacity runs) are compared
 with the L1 left over at their configuration.
 
-  e12b_sweep_check.py --configs "-DVX_CFG_H100_SM_ENABLE" --configs "... -DVX_CFG_SM_DATAPATH_BYTES=64" \
+  e12b_sweep_check.py --configs "... -DVX_CFG_SM_DATAPATH_BYTES=64" \
       [--capacity "<configs index>:<c KiB>:<bytes>" ...]
 """
 import argparse

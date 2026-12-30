@@ -16,9 +16,7 @@
 // Dispatches warps for incoming CTAs from the KMU.
 module VX_cta_dispatch import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = ""
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     , parameter CORE_ID = 0
-`endif
 ) (
     input wire                      clk,
     input wire                      reset,
@@ -52,7 +50,6 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     input wire [NW_WIDTH-1:0]       schedule_wid,
     output wire [NCTA_WIDTH-1:0]    schedule_cta_id,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // CTA_DONE events of SPREAD blocks, toward the cluster's gang unit
     output wire                     cta_done_valid,
     output dlmem_cta_done_t         cta_done_data,
@@ -72,9 +69,8 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     // warp_done names a warp this unit launched, and warp_done_slot its CTA slot
     output wire                     warp_done_cta,
     output wire [NW_WIDTH-1:0]      warp_done_slot,
-`endif
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // Slot occupancy and generation, and each warp's slot, for the DXA's
     // retired-slot checks.
     output wire [`VX_CFG_NUM_WARPS-1:0] slot_valid,
@@ -82,7 +78,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     output wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0] warp_slot,
 `endif
 
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // Per warp: its rank in the CTA and its warp id agree mod 4, so its
     // warpgroup is the warps of one slice index across the four TCU blocks.
     output wire [`VX_CFG_NUM_WARPS-1:0] wg_rank_ok,
@@ -169,12 +165,8 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     reg [`VX_CFG_MEM_ADDR_WIDTH-1:0] param_r;
     reg [CTA_TID_WIDTH:0]           block_size_r;
     reg [2:0][CTA_TID_WIDTH-1:0]    warp_step_r;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     reg [CLUSTER_SIZE_W-1:0]        cluster_size_r;
     reg [RANK_W-1:0]                cluster_rank_r;
-`else
-    reg [NW_WIDTH:0]                cluster_size_r;
-`endif
     reg                             warp_fire_r;
     reg [NW_WIDTH-1:0]              warp_id_r;
     reg [`VX_CFG_NUM_THREADS-1:0]   warp_tmask_r;
@@ -207,13 +199,11 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     `UNUSED_VAR (kmu_bus_if.kind)
     `UNUSED_VAR (kmu_bus_if.dest)
     `UNUSED_VAR (kmu_bus_if.eop)
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A SPREAD block lands in the slot its gang unit reserved. The payload
     // decides; `pin` only routed it here.
     wire is_pinned = (kmu_req.args.compute.dlmem.policy == KMU_POLICY_SPREAD);
     `RUNTIME_ASSERT (~kmu_bus_if.valid || (kmu_bus_if.pin == is_pinned),
         ("%t: %s launch beat pin=%b disagrees with its policy", $time, INSTANCE_ID, kmu_bus_if.pin))
-`endif
 
     // A fragment is not a CTA: it carries only args.fragment, and the compute-descriptor
     // fields (grid geometry, cluster, block_size) read as stamp bits for a fragment. So the
@@ -232,11 +222,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     wire                   eff_is_first     = kmu_is_frag ? 1'b1              : kmu_req.args.compute.is_first_of_cluster;
 `else
     wire [CTA_TID_WIDTH:0] eff_block_size   = kmu_req.args.compute.block_size;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire [CLUSTER_SIZE_W-1:0] eff_cluster_size = kmu_req.args.compute.cluster_size;
-`else
-    wire [NW_WIDTH:0]      eff_cluster_size = kmu_req.args.compute.cluster_size;
-`endif
     wire                   eff_is_first     = kmu_req.args.compute.is_first_of_cluster;
 `endif
 
@@ -373,23 +359,16 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     reg [NW_WIDTH:0] usable_slots_r;
     // Cluster member count K, capped at the slot count (a cluster larger than
     // co-residency degenerates to a clamp).
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     localparam KCMP_W = `MAX(CLUSTER_SIZE_W, NW_WIDTH + 1);
     wire [CLUSTER_SIZE_W-1:0] cluster_k_raw = eff_cluster_size;
     wire [NW_WIDTH:0] cluster_k = (KCMP_W'(cluster_k_raw) > KCMP_W'(usable_slots_r)) ? usable_slots_r
                                 : (cluster_k_raw == 0) ? (NW_WIDTH+1)'(1) : (NW_WIDTH+1)'(cluster_k_raw);
-`else
-    wire [NW_WIDTH:0] cluster_k_raw = eff_cluster_size;
-    wire [NW_WIDTH:0] cluster_k = (cluster_k_raw > usable_slots_r) ? usable_slots_r
-                                : (cluster_k_raw == 0) ? (NW_WIDTH+1)'(1) : cluster_k_raw;
-`endif
 
     // Occupancy bound, registered (off the ready path). usable = largest m in
     // [1, NUM_WARPS] with m*stride <= LMEM_SIZE; all slots when stride == 0.
     // The product m*stride is a constant-times-variable (shift/add), so the
     // NUM_WARPS-wide comparator tree has no divider.
     localparam PROD_W = LMEM_LOG + NW_WIDTH + 2;
-`ifdef VX_CFG_H100_SM_ENABLE
     // A compute slot is charged its addressed pitch `stride` against the
     // launch's carve-out S; a fragment carries no shared memory.
     wire is_compute = (kmu_req.kind == KMU_KIND_COMPUTE);
@@ -414,32 +393,6 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
 
     `RUNTIME_ASSERT(~kmu_bus_if.valid || (slot_fp == 0) || (slot_fp <= slot_cap),
         ("%t: %s CTA shared-memory footprint %0d exceeds the %0d-byte carve-out; the CTA overruns its slot", $time, INSTANCE_ID, slot_fp, slot_cap))
-`else
-    always_ff @(posedge clk) begin
-        if (reset) begin
-            usable_slots_r <= (NW_WIDTH+1)'(NUM_CTA_MAX);
-        end else begin
-            if (stride == 0) begin
-                usable_slots_r <= (NW_WIDTH+1)'(NUM_CTA_MAX);
-            end else begin
-                // Granting one slot to a CTA that exceeds capacity keeps the
-                // launch making forward progress, at the cost of letting it
-                // write past its slot.
-                usable_slots_r <= (NW_WIDTH+1)'(1);
-                for (integer m = 1; m <= NUM_CTA_MAX; m = m + 1) begin
-                    if (PROD_W'(m) * PROD_W'(stride) <= PROD_W'(LMEM_SIZE)) begin
-                        usable_slots_r <= (NW_WIDTH+1)'(m);
-                    end
-                end
-            end
-        end
-    end
-
-    // `data` is a launch descriptor only while `valid` is high: the launch buffers
-    // reset the valid bit alone, so an idle beat carries arbitrary bits.
-    `RUNTIME_ASSERT(~kmu_bus_if.valid || (stride == 0) || (PROD_W'(stride) <= PROD_W'(LMEM_SIZE)),
-        ("%t: %s CTA shared-memory footprint %0d exceeds the %0d-byte capacity; the CTA overruns its slot", $time, INSTANCE_ID, stride, LMEM_SIZE))
-`endif
 
     // A CTA whose ctx_id differs from the last accepted one opens a new launch.
     wire new_launch = (kmu_req.ctx_id != cur_ctx_id_r);
@@ -453,13 +406,9 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     wire [CS_BITS-1:0] base_tail = (new_launch || (tail_ext >= usable_ext)) ? CS_BITS'(0) : tail_r;
     wire cluster_prewrap = is_first_of_cluster
         && (({2'b0, base_tail} + {1'b0, cluster_k}) > usable_ext);
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A pinned block skips the cluster window and the pre-wrap.
     wire [CS_BITS-1:0] base_slot = is_pinned ? CS_BITS'(kmu_req.args.compute.dlmem.forced_slot)
                                  : cluster_prewrap ? CS_BITS'(0) : base_tail;
-`else
-    wire [CS_BITS-1:0] base_slot = cluster_prewrap ? CS_BITS'(0) : base_tail;
-`endif
 
     // Round-robin advance: next slot wraps to 0 at usable_slots_r.
     wire [NW_WIDTH+1:0] next_tail_raw = {2'b0, base_slot} + (NW_WIDTH+2)'(1);
@@ -480,7 +429,6 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     wire [NUM_CTA_SLOTS-1:0] cluster_window = window_ones << base_slot;
     wire cluster_window_free = ((slot_valid_r & cluster_window) == '0);
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A slot whose CTA_DONE event has not left yet is still taken: its record
     // must survive until the event does.
     reg  [NUM_CTA_SLOTS-1:0] done_pend_r;
@@ -491,9 +439,6 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     // the gang unit frees a slot only after its done event has reached it
     `RUNTIME_ASSERT (~(kmu_bus_if.valid && (state == IDLE) && is_pinned) || (~slot_valid_r[base_slot] && ~done_pend_r[base_slot]),
         ("%t: %s pinned block forced into busy slot %0d", $time, INSTANCE_ID, base_slot))
-`else
-    wire admit_ok = is_first_of_cluster ? cluster_window_free : ~slot_valid_r[base_slot];
-`endif
     // A fragment launch's stamps land in the warp record TID_STAGES cycles after the
     // warp fires (the thread-index ripple), but frag_stamps_r is a single bank. So a
     // new launch must not overwrite it while an earlier fragment warp is still in that
@@ -539,11 +484,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
             done_slot_r     <= '0;
             done_slot_r_dly <= '0;
             cur_slot_r      <= '0;
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             cluster_size_r <= CLUSTER_SIZE_W'(1);  // default: no grouping
-        `else
-            cluster_size_r <= (NW_WIDTH+1)'(1);  // default: no grouping
-        `endif
             rem_warps_waddr_r <= '0;
             rem_warps_wdata_r <= '0;
             rem_warps_write_r <= 0;
@@ -556,11 +497,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
 
             // ---- Register retirement signals (1-stage pipeline aligned with
             //      rem_warps_ram OUT_REG=1 latency) ---------------------------
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             warp_done_r     <= warp_done_cta;
-        `else
-            warp_done_r     <= warp_done;
-        `endif
             warp_done_r_dly <= warp_done_r;
             if (warp_done) done_slot_r <= done_slot;
             done_slot_r_dly <= done_slot_r;
@@ -607,9 +544,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
                         block_size_r <= eff_block_size;
                         warp_step_r  <= kmu_req.args.compute.warp_step;
                         cluster_size_r <= eff_cluster_size;
-                    `ifdef VX_CFG_EXT_DLMEM_ENABLE
                         cluster_rank_r <= kmu_req.args.compute.cluster_rank;
-                    `endif
                         cta_rank_r   <= '0;
                         thread_idx_r <= '0;
 
@@ -622,14 +557,10 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
                         // in order.
                         cur_lmem_base_r <= base_lmem;
                         slot_valid_r[base_slot] <= 1'b1;
-                    `ifdef VX_CFG_EXT_DLMEM_ENABLE
                         // a pinned block leaves the round-robin tail alone
                         if (~is_pinned) begin
                             tail_r <= (`VX_CFG_NUM_WARPS > 1) ? next_tail : CS_BITS'(0);
                         end
-                    `else
-                        tail_r     <= (`VX_CFG_NUM_WARPS > 1) ? next_tail : CS_BITS'(0);
-                    `endif
                         cur_slot_r <= base_slot;
                         dispatched_warps <= '0;
                         state <= DISPATCH;
@@ -702,9 +633,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     assign cta_csrs.lmem_addr  = `VX_CFG_MEM_ADDR_WIDTH'(`VX_MEM_LMEM_BASE_ADDR)
                                | `VX_CFG_MEM_ADDR_WIDTH'(cur_lmem_base_r);
     assign cta_csrs.cluster_size = 32'(cluster_size_r);
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign cta_csrs.cluster_rank = cluster_rank_r;
-`endif
 
     // Busy from the accept cycle (kmu_bus_if_fire), not just while in DISPATCH:
     // the accept->DISPATCH transition is registered, so gating on state alone
@@ -713,13 +642,8 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     // buffered per-core busy rises, opening a 1-cycle device-busy gap the host's
     // edge-sensitive idle-wait latches as premature completion (cores>1 launch
     // failure). Covering the accept cycle closes the gap.
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign busy = (state == DISPATCH) || kmu_bus_if_fire || (|done_pend_r);
-`else
-    assign busy = (state == DISPATCH) || kmu_bus_if_fire;
-`endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // -------------------------------------------------------------------------
     // DLMEM: CTA_DONE events and peer rows
     // -------------------------------------------------------------------------
@@ -882,9 +806,8 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     `RUNTIME_ASSERT (~(admit_fire && is_pinned) || (32'(kmu_req.args.compute.dlmem.row.k) < (1 << CK_W)),
         ("%t: %s cluster of %0d blocks does not fit the slot record's count", $time, INSTANCE_ID,
          kmu_req.args.compute.dlmem.row.k))
-`endif
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // A generation per slot, bumped at each admission: a transfer that names
     // its issuer's generation can tell a re-admitted slot from its own.
     reg [NUM_CTA_SLOTS-1:0][DXA_CTA_GEN_W-1:0] slot_gen_r;
@@ -1109,9 +1032,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     assign cta_ctx_wdata.param     = cta_csrs.param;
     assign cta_ctx_wdata.lmem_addr = cta_csrs.lmem_addr;
     assign cta_ctx_wdata.cluster_size = cta_csrs.cluster_size;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign cta_ctx_wdata.cluster_rank = cta_csrs.cluster_rank;
-`endif
     assign cta_ctx_wdata.entry     = cta_csrs.entry;
 
     // rdata is valid one cycle after raddr; csr_unit holds its read address
@@ -1130,9 +1051,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     assign cta_rd_csrs.param      = cta_ctx_rdata.param;
     assign cta_rd_csrs.lmem_addr  = cta_ctx_rdata.lmem_addr;
     assign cta_rd_csrs.cluster_size = cta_ctx_rdata.cluster_size;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign cta_rd_csrs.cluster_rank = cta_ctx_rdata.cluster_rank;
-`endif
     assign cta_rd_csrs.entry      = cta_ctx_rdata.entry;
 
     // Per-warp -> CTA-id map, latched on launch and indexed by schedule_wid.
@@ -1152,11 +1071,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
             warp_done_wid_r     <= '0;
             warp_done_wid_r_dly <= '0;
         end else begin
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             if (warp_done_cta) warp_done_wid_r <= warp_done_wid;
-        `else
-            if (warp_done) warp_done_wid_r <= warp_done_wid;
-        `endif
             warp_done_wid_r_dly <= warp_done_wid_r;
         end
     end
@@ -1192,7 +1107,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     end
 `endif
 
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     reg [`VX_CFG_NUM_WARPS-1:0] wg_rank_ok_r;
     always @(posedge clk) begin
         if (reset) begin

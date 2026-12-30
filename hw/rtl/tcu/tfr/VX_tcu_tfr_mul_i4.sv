@@ -34,7 +34,7 @@ module VX_tcu_tfr_mul_i4 import VX_tcu_pkg::*; #(
     output logic [TCK-1:0][24:0]    result
 );
     `UNUSED_SPARAM (INSTANCE_ID)
-    `UNUSED_VAR ({clk, req_id, valid_in})
+    `UNUSED_VAR ({clk, req_id, valid_in, vld_mask})
 
     wire is_signed_int = fmt_i[3] || tcu_fmt_is_signed_int(fmt_i);
 

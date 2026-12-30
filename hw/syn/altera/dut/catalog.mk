@@ -9,7 +9,7 @@
 # Add a DUT: append its name to DUTS and define its variables. No new directory,
 # no dispatcher edit.
 
-DUTS := cache core fpu issue lmem mem_unit scope top unittest vortex
+DUTS := cache core fpu issue mem_unit scope top unittest vortex
 
 # ---------------------------------------------------------------------------
 # shared include fragments
@@ -57,9 +57,6 @@ fpu_INC  = $(BASE_INC) -I$(IP_CACHE_DIR) $(FPU_INC)
 issue_PRJ := VX_issue_top
 issue_INC  = $(BASE_INC) -I$(RTL_DIR)/core -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm $(FPU_INC) \
              -I$(IP_CACHE_DIR) -I$(UNITTEST_DIR)/issue
-
-lmem_PRJ := VX_local_mem_top
-lmem_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(UNITTEST_DIR)/local_mem
 
 mem_unit_PRJ := VX_mem_unit_top
 mem_unit_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(RTL_DIR)/core -I$(RTL_DIR)/fpu \

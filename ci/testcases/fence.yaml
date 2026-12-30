@@ -7,7 +7,6 @@
 category: fence
 defaults:
   configs: "-DVX_CFG_EXT_A_ENABLE"
-  xlen: [32, 64]
   tier: smoke
   touches: [hw/rtl/cache, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv,
             hw/rtl/core/VX_dcr_flush.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/Vortex.sv,
@@ -20,11 +19,12 @@ tests:
   # flag through a fence. The timer must finish within a cycle budget, after
   # which a fencer gives up, so a starved timer, or a done flag a fence leaves
   # stale in a fencer's cache, fails the run instead of hanging it.
-  # One core: the write-back dcache is the shared level.
+  # One core with a write-back L2 as the shared level.
   - id: storm
     app: fence
     drivers: [simx, rtlsim]
     args: "-tstorm"
+    shape: {l2cache: true}
   # The L2 is the shared level; the L1s walk.
   - id: storm-1x4-l2
     app: fence
@@ -46,14 +46,12 @@ tests:
     shape: {clusters: 2, cores: 2, l2cache: true, l3cache: true}
     args: "-tstorm"
     tier: full
-  # Two cores with an L1 each pass messages through the L2: scattered stores
-  # that leave the L1 through one port, a fence and a flag through the other.
-  # A store lost, late or wider than its bytes fails. Then the same over the
-  # network adapters, with the default links and with slow ones (four beats per
-  # flit at a quarter of the clock; one memory port, since the adapters refuse
-  # several on slow links), and mixed traffic over the adapters. The adapters'
-  # fence hold is tested by hw-noc-adapter: the L1 walk and the flag's own trip
-  # hide a store that is only a few flits late here.
+  # Two cores with an L1 each pass messages through the L2: scattered stores, a
+  # fence and a flag. A store lost, late or wider than its bytes fails. Then the
+  # same over the network adapters, with the default links and with slow ones
+  # (four beats per flit at a quarter of the clock), and mixed traffic over the
+  # adapters. The adapters' fence hold is tested by hw-noc-adapter: no SM has
+  # several ports to the L2.
   - id: order-1x2-l2
     app: fence
     drivers: [simx, rtlsim]
@@ -72,7 +70,7 @@ tests:
   - id: order-1x2-l2-noc-slow
     app: fence
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NOC_ADAPTER_ENABLE -DVX_CFG_NOC_LINK_SER=4 -DVX_CFG_NOC_LINK_CLK_DIV=4 -DVX_CFG_NOC_LINK_STAGES=1 -DVX_CFG_DCACHE_NUM_BANKS=1"
+    configs+: "-DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NOC_ADAPTER_ENABLE -DVX_CFG_NOC_LINK_SER=4 -DVX_CFG_NOC_LINK_CLK_DIV=4 -DVX_CFG_NOC_LINK_STAGES=1"
     shape: {cores: 2, l2cache: true}
     args: "-torder"
     touches: *fence_noc_touches
@@ -91,8 +89,6 @@ tests:
   - id: cluster-2x2-l3
     app: fence
     drivers: [simx, rtlsim]
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {clusters: 2, cores: 2, l3cache: true}
     args: "-x cluster"
     touches: &fence_cluster_touches [hw/rtl/cache, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_decode.sv,
@@ -102,8 +98,6 @@ tests:
   - id: cluster-1x4-l2-l3
     app: fence
     drivers: [simx, rtlsim]
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 4, l2cache: true, l3cache: true}
     args: "-x cluster"
     touches: *fence_cluster_touches
@@ -112,8 +106,6 @@ tests:
   - id: parity-fence-cluster
     check: model_parity
     app: fence
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 4, l2cache: true, l3cache: true}
     args: "-x cluster-parity"
     touches: *fence_cluster_touches
@@ -128,6 +120,7 @@ tests:
               hw/rtl/VX_cluster.sv, hw/rtl/VX_socket.sv, sim/simx/lsu_unit.cpp, sim/simx/lsu_unit.h,
               sim/simx/core.cpp, sim/simx/mem, sim/simx/types.h, sim/simx/constants.h,
               sim/simx/processor.cpp, sim/simx/cluster.cpp, sim/simx/socket.cpp, tests/regression/amo]
+    shape: {l2cache: true}
   - id: parity-amomax-2x2-l3
     check: model_parity
     app: amo
@@ -139,13 +132,12 @@ tests:
               sim/simx/core.cpp, sim/simx/mem, sim/simx/types.h, sim/simx/constants.h,
               sim/simx/processor.cpp, sim/simx/cluster.cpp, sim/simx/socket.cpp, tests/regression/amo]
 
-  # E12: the H100 SM path (VX_CFG_H100_SM_ENABLE); expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
+  # The SM's memory path; expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
   - id: org-fence
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: fence
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,

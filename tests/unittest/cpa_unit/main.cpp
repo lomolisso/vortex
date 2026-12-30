@@ -28,13 +28,12 @@
 // ARRIVE(1) with the all-ones tag, also while its warp keeps the port busy
 // with later copies (more than 16 of them).
 //
-// Data: behind a real LsuMemAdapter and LocalMem, every cp-size x src-size x
+// Data: on the SM's array (SmSram's cp.async port), every cp-size x src-size x
 // offset writes bytes [0, ss) of the source and zeros up to the cp-size,
 // nothing else; an arrive updates the mbarrier word as mbar_ref says.
 
 #include "cpa_unit.h"
-#include "local_mem.h"
-#include "lsu_mem_adapter.h"
+#include "sm_sram.h"
 #include "mem_block_pool.h"
 #include "mbar_ref.h"
 #include <cstdio>
@@ -48,10 +47,6 @@
 #include <vector>
 
 using namespace vortex;
-
-#ifndef VX_CFG_EXT_MBAR_ENABLE
-#error "the cp.async unit needs an mbarrier build"
-#endif
 
 namespace {
 
@@ -522,7 +517,7 @@ void test_pids() {
   // entry open, so the wait holds until the second packet's lanes are acked.
   Rig& m = rig("pkt");
   auto half = [](bool first) {
-    CpaIssue e = copy(1, 3, 8, first ? all_lanes() : (all_lanes() << L));
+    CpaIssue e = copy(1, 3, 8, first ? all_lanes() : (uint64_t(all_lanes()) << L));
     e.sop = first;
     e.eop = !first;
     return e;
@@ -547,75 +542,45 @@ void test_pids() {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// Data, behind the adapter and a real local memory
-
-// Ticks after the unit and before the local memory: one read port of its own.
-class Reader : public SimObject<Reader> {
-public:
-  SimChannel<MemReq> ReqOut;
-  SimChannel<MemRsp> RspIn;
-  std::map<uint64_t, std::vector<uint8_t>> got;
-  std::vector<uint64_t> todo;
-  std::vector<uint64_t> sent;  // a read's tag is its index here
-
-  Reader(const SimContext& ctx, const char* name) : SimObject<Reader>(ctx, name), ReqOut(this), RspIn(this) {}
-
-protected:
-  void on_reset() {}
-  void on_tick() {
-    if (!todo.empty() && !ReqOut.full()) {
-      sent.push_back(todo.back());
-      MemReq r(MemOp::LD, todo.back(), nullptr, 0, uint32_t(sent.size() - 1), 0, 1);
-      ReqOut.send(r, 1);
-      todo.pop_back();
-    }
-    while (!RspIn.empty()) {
-      auto& rsp = RspIn.peek();
-      got[sent.at(rsp.tag)].assign(rsp.data->data(), rsp.data->data() + BLK);
-      RspIn.pop();
-    }
-  }
-  friend class SimObject<Reader>;
-};
+// Data, on the SM's array
 
 struct DataRig {
   std::shared_ptr<Driver> drv;
   std::shared_ptr<CpaUnit> cpa;
-  std::shared_ptr<LsuMemAdapter> adp;
-  std::shared_ptr<Reader> rd;
-  std::shared_ptr<LocalMem> lmem;
+  std::shared_ptr<SmSram> sram;
   std::shared_ptr<Sink> sink;
 
   DataRig() {
     drv  = Driver::Create("data-drv");
     cpa  = CpaUnit::Create("data-cpa", 0);
-    adp  = LsuMemAdapter::Create("data-adp", L, 1);
-    rd   = Reader::Create("data-rd");
-    constexpr uint32_t NPORTS = L + 1;
-    lmem = LocalMem::Create("data-lmem", LocalMem::Config{1u << VX_CFG_LMEM_LOG_SIZE, LSU_WORD_SIZE,
-                                  NPORTS, NPORTS, log2ceil(VX_CFG_LMEM_NUM_BANKS), false, 0});
+    sram = SmSram::Create("data-sram", SmSram::Config{1});
     sink = Sink::Create("data-sink");
     drv->IssueOut.bind(&cpa->IssueIn);
     drv->RspOut.bind(&cpa->RspIn);
-    cpa->ReqOut.bind(&adp->ReqIn);
-    adp->RspOut.bind(&cpa->AckIn);
-    for (uint32_t c = 0; c < L; ++c) {
-      adp->ReqOut.at(c).bind(&lmem->Inputs.at(c));
-      lmem->Outputs.at(c).bind(&adp->RspIn.at(c));
-    }
-    rd->ReqOut.bind(&lmem->Inputs.at(L));
-    lmem->Outputs.at(L).bind(&rd->RspIn);
+    cpa->ReqOut.bind(&sram->CpaReqIn.at(0));
+    sram->CpaRspOut.at(0).bind(&cpa->AckIn);
     cpa->UnlockOut.bind(&sink->UnlockIn);
     cpa->StatusOut.bind(&sink->StatusIn);
 
     g_drivers.push_back(drv);
+  }
+
+  // One cycle; the array's event outputs have no consumer here.
+  void tick() {
+    SimPlatform::instance().tick();
+    for (auto& ch : sram->MbarEvtOut) {
+      while (!ch.empty()) ch.pop();
+    }
+    for (auto& ch : sram->CommitOut) {
+      while (!ch.empty()) ch.pop();
+    }
   }
 };
 std::unique_ptr<DataRig> g_data;
 
 void test_data() {
   auto& drv  = g_data->drv;
-  auto& rd   = g_data->rd;
+  auto& sram = g_data->sram;
   auto& sink = g_data->sink;
   for (auto& d : g_drivers) d->active = (d == drv);
   // One copy per (size, ss, dst word offset, src offset); each lane writes its own word.
@@ -630,7 +595,6 @@ void test_data() {
       }
     }
   }
-  // Fill every touched word with 0xAA through the reader's port first.
   uint64_t cyc = 2;
   uint32_t slot = 0;
   for (size_t k = 0; k < cases.size(); ++k, cyc += 12) {
@@ -655,35 +619,26 @@ void test_data() {
   p.reset();
   // Pre-state: 0xAA everywhere the copies write, the mbarrier initialised.
   for (auto& c : cases) {
-    MemReq w(MemOp::ST, c.dst & ~uint64_t(7), make_mem_block(), 0xffull << (c.dst & 63 & ~7u), 0, 0, 0);
-    std::memset(w.data->data(), 0xaa, BLK);
-    rd->ReqOut.send(w, 1);
-    p.tick();
-    p.tick();
+    const uint64_t aa = 0xaaaaaaaaaaaaaaaaull;
+    sram->write(&aa, (c.dst & ~uint64_t(7)) - LMEM, 8);
   }
   {
     uint32_t n = (L > 1) ? 2 : 1;
-    MemReq w(MemOp::ST, mbar, make_mem_block(), 0xffull << (mbar & 63), 0, 0, 0);
     uint64_t v = mbar_ref::init(n);
-    std::memcpy(w.data->data() + (mbar & 63), &v, 8);
-    rd->ReqOut.send(w, 1);
-    p.tick();
+    sram->write(&v, mbar - LMEM, 8);
   }
   // The script's cycles count from this point.
   uint64_t base = p.cycles();
   std::multimap<uint64_t, std::function<void()>> shifted;
   for (auto& e : drv->script) shifted.emplace(e.first + base, e.second);
   drv->script.swap(shifted);
-  for (uint64_t i = 0; i < cyc + 40; ++i) p.tick();
-  for (auto& c : cases) rd->todo.push_back(c.dst & ~uint64_t(BLK - 1));
-  rd->todo.push_back(mbar & ~uint64_t(BLK - 1));
-  for (int i = 0; i < 400; ++i) p.tick();
+  for (uint64_t i = 0; i < cyc + 40; ++i) g_data->tick();
 
   uint32_t bad = 0;
   for (size_t k = 0; k < cases.size(); ++k) {
     auto c = cases[k];
-    auto& blk = rd->got[c.dst & ~uint64_t(BLK - 1)];
-    if (blk.size() != BLK) { ++bad; continue; }
+    std::vector<uint8_t> blk(BLK);
+    sram->read(blk.data(), (c.dst & ~uint64_t(BLK - 1)) - LMEM, BLK);
     uint32_t off = c.dst & (BLK - 1);
     uint32_t w0 = off & ~7u;
     for (uint32_t b = w0; b < w0 + 8; ++b) {
@@ -702,9 +657,8 @@ void test_data() {
   }
   CHECK(bad == 0);
   {
-    auto& blk = rd->got[mbar & ~uint64_t(BLK - 1)];
     uint64_t w = 0;
-    if (blk.size() == BLK) std::memcpy(&w, blk.data() + (mbar & (BLK - 1)), 8);
+    sram->read(&w, mbar - LMEM, 8);
     uint32_t n = (L > 1) ? 2 : 1;
     CHECK(w == (mbar_ref::init(n) | (uint64_t(1) << 63)));
   }

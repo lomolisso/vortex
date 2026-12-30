@@ -11,11 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_FE_ENABLE
-
 `include "VX_define.vh"
-
-`ifdef DXA_TMAP_L2_ENABLE
 
 // Level 2 of the tensor-map cache, one per cluster (the H100's GPC-level
 // constant cache), shared by the cluster's sockets: 128-B lines in L1-line
@@ -410,6 +406,3 @@ module VX_tmap_l2 import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
 endmodule
 
-`endif
-
-`endif

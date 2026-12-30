@@ -60,7 +60,7 @@ module VX_dlmem_lsu_xlate import VX_gpu_pkg::*; #(
     output wire [NB-1:0][NW_WIDTH-1:0]      lacc_inc_wid,
     output wire [NB-1:0][CNT_W-1:0]         lacc_inc_cnt,
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // One more table read port, for the DXA unit's cluster destinations.
     input  wire [NW_WIDTH-1:0]              dxa_rd_slot,
     output dlmem_row_t                      dxa_rd_row,
@@ -75,7 +75,7 @@ module VX_dlmem_lsu_xlate import VX_gpu_pkg::*; #(
     wire [`VX_CFG_NUM_WARPS-1:0][LMEM_LOG-1:0] slot_base;
     wire [LMEM_LOG:0]           stride;
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     dlmem_row_t [NB:0]          rd_row;
 
     VX_dlmem_peer_tbl #(

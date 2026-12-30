@@ -48,7 +48,6 @@ void MemCoalescer::on_reset() {
   out_round_.valid = false;
   out_round_.lanes.reset();
   out_round_.reqs.clear();
-#line 51
 }
 
 void MemCoalescer::on_tick() {
@@ -78,7 +77,6 @@ void MemCoalescer::on_tick() {
       lane_data.at(j) = r.data;
     }
 
-#line 80
     BitVector<> rsp_mask(input_size_);
     for (uint32_t j = 0; j < output_size_; ++j) {
       if (!lane_mask.test(j)) {
@@ -162,7 +160,6 @@ void MemCoalescer::on_tick() {
     return;
   }
 
-#line 163
   uint64_t addr_mask = ~uint64_t(line_size_-1);
 
   const bool in_is_amo = in_req.is_amo();
@@ -318,7 +315,6 @@ void MemCoalescer::flush_out_round() {
   }
 }
 
-#line 318
 const MemCoalescer::PerfStats& MemCoalescer::perf_stats() const {
   return perf_stats_;
 }

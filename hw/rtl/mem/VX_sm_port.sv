@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // One SM's ports to the GPC, cycle for cycle sm_port_ref::SmEgressRef and
@@ -33,9 +31,7 @@
 // Ingress: L2 replies pass their input register, then the ingress gate
 // with the SM-to-SM arrivals (VX_sm_ingress) and return to their source.
 module VX_sm_port import VX_gpu_pkg::*;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     import VX_dlmem_pkg::*;
-`endif
 #(
     parameter `STRING INSTANCE_ID = "",
     parameter NUM_SRCS      = 1,    // L1TEX sources: 0 the L1, 1 the TMA engine
@@ -48,7 +44,6 @@ module VX_sm_port import VX_gpu_pkg::*;
     VX_mem_bus_if.slave     src_bus_if [NUM_SRCS],
     VX_mem_bus_if.master    mem_bus_if,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_dlmem_bus_if.slave   dsm_req_in_if,   // this SM's SM-to-SM requests
     VX_dlmem_bus_if.master  dsm_req_out_if,
     VX_dlmem_bus_if.slave   dsm_rsp_in_if,   // replies this SM serves
@@ -57,14 +52,11 @@ module VX_sm_port import VX_gpu_pkg::*;
     VX_dlmem_bus_if.master  arr_req_out_if,
     VX_dlmem_bus_if.slave   arr_rsp_in_if,   // replies arriving for this SM
     VX_dlmem_bus_if.master  arr_rsp_out_if,
-`endif
 
-`ifdef VX_CFG_H100_FE_ENABLE
     // Each request of source 1 (the TMA engine) the request FIFO takes.
     output wire                                tma_acc_valid,
     output wire                                tma_acc_amo,
     output wire [SRC_TAG_WIDTH-UUID_WIDTH-1:0] tma_acc_tag,
-`endif
 
     output wire             empty
 );
@@ -85,24 +77,14 @@ module VX_sm_port import VX_gpu_pkg::*;
     localparam REQ_DEPTH  = 2;
     // A reply leaves its ingress slot when it enters this queue, so no more
     // than the ingress slots can wait.
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     localparam RSP_DEPTH  = DLMEM_INGRESS_SLOTS;
-`else
-    localparam RSP_DEPTH  = 1;
-`endif
     // An L2 packet's header: rw, line address, attributes, tag, the sectors it
     // names, whether a byte-mask flit follows, and an atomic's operand bytes.
     localparam L2_HDR_W   = 1 + LADDR_W + MEM_ATTR_WIDTH + MEM_TAG_W + SECTORS + 1 + FLIT;
     localparam L2_PAYLOAD = 1 + LADDR_W + LINE_SIZE * 8 + LINE_SIZE + MEM_ATTR_WIDTH + MEM_TAG_W;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     localparam DSM_PAYLOAD = DLMEM_CORE_W + DLMEM_REQ_DATAW;
     localparam RSP_PAYLOAD = DLMEM_CORE_W + DLMEM_RSP_DATAW;
     localparam NUM_RSRCS   = NUM_SRCS + 1;
-`else
-    localparam DSM_PAYLOAD = 1;
-    localparam RSP_PAYLOAD = 1;
-    localparam NUM_RSRCS   = NUM_SRCS;
-`endif
     localparam REQ_PAYLOAD = `MAX(L2_PAYLOAD, DSM_PAYLOAD);
     // An SM-to-SM message fills one flit and its side field.
     localparam HDR_W       = `MAX(L2_HDR_W, `MAX(DSM_PAYLOAD, RSP_PAYLOAD) - FLIT_BITS);
@@ -162,12 +144,10 @@ module VX_sm_port import VX_gpu_pkg::*;
         assign src_bus_if[i].req_ready = rs_ready[i];
     end
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign rs_valid[NUM_SRCS]   = dsm_req_in_if.valid;
     assign rs_l2[NUM_SRCS]      = 1'b0;
     assign rs_payload[NUM_SRCS] = REQ_PAYLOAD'({dsm_req_in_if.dst, dsm_req_in_if.data});
     assign dsm_req_in_if.ready  = rs_ready[NUM_SRCS];
-`endif
 
     ///////////////////////////////////////////////////////////////////////////
     // Admission: one push per cycle, round robin over the sources.
@@ -193,7 +173,6 @@ module VX_sm_port import VX_gpu_pkg::*;
         assign rs_ready[i] = push_valid && (push_idx == `LOG2UP(NUM_RSRCS)'(i));
     end
 
-`ifdef VX_CFG_H100_FE_ENABLE
     if (NUM_SRCS > 1) begin : g_tma_acc
         mem_bus_attr_t acc_attr;
         assign acc_attr      = mem_bus_attr_t'(src_bus_if[1].req_data.attr);
@@ -206,7 +185,6 @@ module VX_sm_port import VX_gpu_pkg::*;
         assign tma_acc_amo   = 1'b0;
         assign tma_acc_tag   = '0;
     end
-`endif
 
     ///////////////////////////////////////////////////////////////////////////
     // Request FIFO and response queue.
@@ -236,7 +214,6 @@ module VX_sm_port import VX_gpu_pkg::*;
     wire                   rsp_push;
     wire [RSP_PAYLOAD-1:0] rsp_head;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire [`CLOG2(RSP_DEPTH+1)-1:0] rsp_size;
     assign rsp_push = dsm_rsp_in_if.valid && (32'(rsp_size) < RSP_DEPTH);
     assign dsm_rsp_in_if.ready = rsp_push;
@@ -257,13 +234,6 @@ module VX_sm_port import VX_gpu_pkg::*;
         `UNUSED_PIN (alm_full),
         .size     (rsp_size)
     );
-`else
-    assign rsp_push  = 1'b0;
-    assign rsp_empty = 1'b1;
-    assign rsp_head  = '0;
-    `UNUSED_VAR (rsp_push)
-    `UNUSED_PARAM (RSP_DEPTH)
-`endif
 
     ///////////////////////////////////////////////////////////////////////////
     // Serialiser: the request head's packet as flits.
@@ -512,7 +482,6 @@ module VX_sm_port import VX_gpu_pkg::*;
             mem_bus_if.req_data.tag} = l2_out_data;
     assign l2_out_ready = mem_bus_if.req_ready;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_elastic_buffer #(
         .DATAW (DSM_PAYLOAD),
         .SIZE  (2)
@@ -540,11 +509,6 @@ module VX_sm_port import VX_gpu_pkg::*;
         .ready_out (dsm_rsp_out_if.ready),
         .valid_out (dsm_rsp_out_if.valid)
     );
-`else
-    assign dsm_sink_ready = 1'b0;
-    assign rsp_sink_ready = 1'b0;
-    `UNUSED_VAR (rx_p_n)
-`endif
 
     ///////////////////////////////////////////////////////////////////////////
     // Ingress: L2 replies after their input register, the SM-to-SM arrivals.
@@ -600,7 +564,6 @@ module VX_sm_port import VX_gpu_pkg::*;
     wire [SECT_W-1:0] dreq_sect, drsp_sect;
     wire dreq_ready, drsp_ready;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign dreq_valid = arr_req_in_if.valid;
     assign drsp_valid = arr_rsp_in_if.valid;
     assign dreq_sect  = SECT_W'(1);
@@ -635,16 +598,6 @@ module VX_sm_port import VX_gpu_pkg::*;
         .valid_out (arr_rsp_out_if.valid)
     );
     assign arr_rsp_in_if.ready = drsp_pass;
-`else
-    assign dreq_valid = 1'b0;
-    assign drsp_valid = 1'b0;
-    assign dreq_sect  = '0;
-    assign drsp_sect  = '0;
-    assign dreq_ready = 1'b0;
-    assign drsp_ready = 1'b0;
-    `UNUSED_VAR (dreq_pass)
-    `UNUSED_VAR (drsp_pass)
-`endif
 
     VX_sm_ingress #(
         .SECT_W  (SECT_W),
@@ -669,13 +622,9 @@ module VX_sm_port import VX_gpu_pkg::*;
         .drsp_ready   (drsp_ready)
     );
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign empty = req_empty && rsp_empty && eg_empty && ig_empty && ~(| src_buf_valid)
                 && ~dsm_req_out_if.valid && ~dsm_rsp_out_if.valid
                 && ~arr_req_out_if.valid && ~arr_rsp_out_if.valid;
-`else
-    assign empty = req_empty && eg_empty && ig_empty && ~(| src_buf_valid);
-`endif
 
 `ifdef DBG_TRACE_MEM
     always @(posedge clk) begin
@@ -687,4 +636,3 @@ module VX_sm_port import VX_gpu_pkg::*;
 
 endmodule
 
-`endif // VX_CFG_H100_SM_ENABLE

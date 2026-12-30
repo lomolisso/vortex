@@ -50,11 +50,7 @@ inline SmPortCfg knob_cfg() {
   c.ingress_bytes = VX_CFG_SM_INGRESS_BYTES;
   c.w_fill        = VX_CFG_SM_INGRESS_FILL_WEIGHT;
   c.w_dsmem       = VX_CFG_SM_INGRESS_DSMEM_WEIGHT;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   c.rsp_slots     = VX_CFG_DLMEM_INGRESS_SLOTS;
-#else
-  c.rsp_slots     = 1;
-#endif
   return c;
 }
 

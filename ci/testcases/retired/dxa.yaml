@@ -1,0 +1,310 @@
+# Cases of dxa whose design is no longer in the tree. Not loaded by ci/testcase.py.
+category: dxa
+defaults:
+  xlen:
+  - 32
+  - 64
+  tier: smoke
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+tests:
+- id: sgemm_tcu_wg_dxa_mcast-1
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu_wg_dxa_mcast
+  configs: -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa_mcast-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu_wg_dxa_mcast
+  configs: -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_TCU_TYPE=DPI
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa_mcast-3
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu_wg_dxa_mcast
+  configs: -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE
+  args: -m 128 -n 64 -k 32
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa_mcast-4
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu_wg_dxa_mcast
+  configs: -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_TCU_TYPE=DPI
+  args: -m 128 -n 64 -k 32
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa_mcast-mc
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: sgemm_tcu_wg_dxa_mcast
+  configs: -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_TCU_TYPE=DPI
+  shape:
+    cores: 2
+    l2cache: true
+  retired: deleted tensor path
+- id: sgemm_tcu-1
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_TCU_ENABLE
+  shape:
+    threads: 8
+  retired: deleted tensor path
+- id: sgemm_tcu-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_TYPE=DPI
+  shape:
+    threads: 8
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa-1
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu_wg_dxa
+  configs: -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DWGMMA_NRC=32
+  shape:
+    threads: 32
+    warps: 8
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu_wg_dxa
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DWGMMA_NRC=16
+    -DVX_CFG_TCU_TYPE=DPI
+  shape:
+    threads: 32
+    warps: 8
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_dxa-fedp2k
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: sgemm_tcu_wg_dxa
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FEDP2K -DVX_CFG_EXT_DXA_ENABLE
+    -DWGMMA_NRC=8
+  shape:
+    threads: 8
+    warps: 8
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_sp_dxa-1
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu_wg_sp_dxa
+  configs: -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_EXT_DXA_ENABLE
+    -DWGMMA_NRC=8
+  shape:
+    threads: 32
+    warps: 8
+  retired: deleted tensor path
+- id: sgemm_tcu_wg_sp_dxa-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu_wg_sp_dxa
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_EXT_DXA_ENABLE
+    -DVX_CFG_TCU_TYPE=DPI -DWGMMA_NRC=32
+  shape:
+    threads: 32
+    warps: 8
+  retired: deleted tensor path
+- id: model_parity-wgmma-dxa
+  check: model_parity
+  known_issue: SimX under-models the DXA-fed warp-group pipeline (instrs match; cycles ~20%, SimX faster)
+  via: blackbox
+  app: sgemm_tcu_wg_dxa
+  args: -m 128 -n 128 -k 64
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DWGMMA_NRC=16
+  shape:
+    threads: 32
+    warps: 8
+  retired: deleted tensor path
+- id: model_parity-wgmma-sp-dxa
+  check: model_parity
+  known_issue: SimX under-models the DXA producer path for 32-thread warp groups (instrs match; cycles ~15%)
+  tolerance: 0.1
+  via: blackbox
+  app: sgemm_tcu_wg_sp_dxa
+  args: -m 128 -n 128 -k 128
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_EXT_DXA_ENABLE
+    -DWGMMA_NRC=32
+  shape:
+    threads: 32
+    warps: 8
+  retired: deleted tensor path
+- id: model_parity-wgmma-dxa-mcast
+  check: model_parity
+  known_issue: SimX under-models the multicast DXA producer path (instrs match; cycles ~12%)
+  tolerance: 0.1
+  via: blackbox
+  app: sgemm_tcu_wg_dxa_mcast
+  args: -m 128 -n 128 -k 64
+  configs: -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE
+  retired: deleted tensor path
+- id: dxa_copy_mcast-1
+  via: blackbox
+  drivers:
+  - simx
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: dxa_copy_mcast-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: dxa_copy_mcast-3
+  via: blackbox
+  drivers:
+  - simx
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_L2_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: dxa_copy_mcast-4
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_L2_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: dxa_copy_mcast-5
+  via: blackbox
+  drivers:
+  - simx
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_WARPS=8
+  shape:
+    threads: 16
+  args: -r16 -c16 -R16 -C8
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: dxa_copy_mcast-mc
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  shape:
+    cores: 2
+    l2cache: true
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: cta_cluster-1
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: cta_cluster
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: cta_cluster-mc
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: cta_cluster
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  shape:
+    cores: 2
+    l2cache: true
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: cta_cluster-2c2s
+  shape:
+    clusters: 2
+    cores: 2
+    l2cache: true
+    l3cache: true
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: cta_cluster
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: sgemm2_dxa_mcast-1
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm2_dxa_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: sgemm2_dxa_mcast-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm2_dxa_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: sgemm2_dxa_mcast-3
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm2_dxa_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  args: -n32 -t4
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: sgemm2_dxa_mcast-mc
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: sgemm2_dxa_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  shape:
+    cores: 2
+    l2cache: true
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: cta_cluster-sm
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: cta_cluster
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_L2_ENABLE
+  shape:
+    threads: 16
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: sgemm2_dxa_mcast-sm
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: sgemm2_dxa_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_L2_ENABLE
+  shape:
+    threads: 16
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: model_parity-copy-mcast
+  check: model_parity
+  tolerance: 0.1
+  via: blackbox
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*
+- id: org-dxa_copy_mcast
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: dxa_copy_mcast
+  configs: -DVX_CFG_EXT_DXA_ENABLE
+  shape:
+    cores: 2
+    threads: 32
+    l2cache: true
+  args: -r16 -c32 -R16 -C32
+  retired: a cluster on one core, which the kept placement refuses; the multicast to a cluster is dlmem:dxa_copy_mcast-cluster*

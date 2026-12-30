@@ -22,14 +22,9 @@
 // fence request on the global port, whose response marks its writes
 // performed; a global reduction with its last atomic's response.
 
-// With the knobs off the file is empty: VX_define.vh derives DXA_MBAR_ENABLE.
 `ifdef VX_CFG_EXT_DXA_ENABLE
-`ifdef VX_CFG_EXT_MBAR_ENABLE
 `include "VX_define.vh"
 `endif
-`endif
-
-`ifdef DXA_MBAR_ENABLE
 
 module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
@@ -75,16 +70,12 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
 
     // Global writes, atomics and the fence.
     VX_mem_bus_if.master               gmem_bus_if,
-`ifdef VX_CFG_H100_FE_ENABLE
     // A store's fence goes once the worker's fence table has room, tagged with
     // its entry; its answer reaches the table, not this engine.
     input  wire                        fence_room,
     input  wire [GMEM_TAG_WIDTH-UUID_WIDTH-1:0] fence_tag,
     output wire                        fence_sent,
-`ifdef VX_CFG_H100_SM_ENABLE
     input  wire                        acc_amo,     // the SM port took one of the atomics
-`endif
-`endif
 
     // Cluster-reduction packets to the row egress.
     output wire                        amo_valid,
@@ -117,7 +108,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     localparam CNT_W      = 20;
     localparam SWZ_TOP    = (WORD_LOG < 7) ? WORD_LOG : 7;
     localparam SWZ_STAGES = (SWZ_TOP > 4) ? (SWZ_TOP - 4) : 0;
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     localparam SWZ_ROWS   = (WORD_LOG > 7) ? (1 << (WORD_LOG - 7)) : 1;
 `endif
 
@@ -153,7 +144,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
                                : ((32'(word_room) < 32'(rem_cur)) ? (CL_OFF_BITS+1)'(word_room) : rem_cur);
     wire rd_last = (n_cur >= rem_cur);
 
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // Swizzle on the block-relative word, as the writer does it: one XOR
     // per 128-byte row of the word.
     wire [ADDR_W-1:0] word_l   = ADDR_W'(a_cur >> WORD_LOG);
@@ -188,7 +179,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
         logic [WORD_LOG-1:0]      rot;      // source byte address - line offset, mod WORD_SIZE
         logic [CL_OFF_BITS:0]     p0;       // first line offset
         logic [CL_OFF_BITS:0]     n;        // bytes
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
         logic [SWZ_ROWS-1:0][2:0] swz;      // chunk swap bits 4..6, per 128-byte row
 `else
         logic [2:0]               swz;      // chunk swap bits 4..6
@@ -286,7 +277,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     for (genvar t = 0; t < SWZ_STAGES; ++t) begin : g_uswz
         for (genvar i = 0; i < WORD_SIZE; ++i) begin : g_bytes
             localparam J = i ^ (1 << (4 + t));
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
             assign uswz_d[t+1][i*8 +: 8] = asm_info.swz[i / 128][t] ? uswz_d[t][J*8 +: 8] : uswz_d[t][i*8 +: 8];
 `else
             assign uswz_d[t+1][i*8 +: 8] = asm_info.swz[t] ? uswz_d[t][J*8 +: 8] : uswz_d[t][i*8 +: 8];
@@ -294,7 +285,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
         end
     end
     if (SWZ_STAGES < 3) begin : g_uswz_x
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
         `UNUSED_VAR (asm_info.swz[0][2:SWZ_STAGES])
 `else
         `UNUSED_VAR (asm_info.swz[2:SWZ_STAGES])
@@ -413,11 +404,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
 
     wire pipes_empty = info_empty && ~slot_valid_r;
     wire all_emitted = walk_done_r && pipes_empty;
-`ifdef VX_CFG_H100_FE_ENABLE
     wire fence_valid = active && is_store && all_emitted && wrote_r && ~fence_sent_r && fence_room;
-`else
-    wire fence_valid = active && is_store && all_emitted && wrote_r && ~fence_sent_r;
-`endif
 
     wire emit_g = slot_valid_r && ~is_red_c;
 
@@ -443,17 +430,11 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     assign mem_bus_w.req_data.byteen = emit_g ? (is_store ? slot_be_r : (w_mask & slot_be_r)) : {CL_SIZE{1'b1}};
     assign mem_bus_w.req_data.attr   = g_attr;
     assign mem_bus_w.req_data.tag.uuid  = uuid;
-`ifdef VX_CFG_H100_FE_ENABLE
     assign mem_bus_w.req_data.tag.value = fence_valid ? fence_tag : TAG_VALUE_W'(0);
-`else
-    assign mem_bus_w.req_data.tag.value = TAG_VALUE_W'(0);
-`endif
     assign gmem_req_ready_w = mem_bus_w.req_ready;
     wire g_fire = mem_bus_w.req_valid && mem_bus_w.req_ready;
     wire fence_fire = g_fire && ~emit_g;
-`ifdef VX_CFG_H100_FE_ENABLE
     assign fence_sent = fence_fire;
-`endif
     wire amo_req_fire = g_fire && emit_g && is_red_g;
 
     assign mem_bus_w.rsp_ready = 1'b1;
@@ -521,20 +502,14 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     // ════════════════════════════════════════════════════════════════════
     reg rd_seen_r, wr_seen_r, evt_rd_r, evt_wr_r, done_r;
     wire rd_cond = active && walk_done_r && info_empty && ~rd_seen_r;
-`ifdef VX_CFG_H100_FE_ENABLE
     // A store's writes are the worker's no longer once its fence is sent.
     `UNUSED_VAR (fence_rsp_r)
     wire fenced  = is_store && wrote_r;
     wire wr_ok   = is_store ? (wrote_r ? fence_sent_r : all_emitted)
-`else
-    wire wr_ok   = is_store ? (wrote_r ? fence_rsp_r : all_emitted)
-`endif
                  : is_red_g ? (all_emitted && (amo_cnt_r == '0))
                  : all_emitted;
     wire wr_cond = active && wr_ok && ~wr_seen_r;
     wire evt_fire = evt_valid && evt_ready;
-`ifdef VX_CFG_H100_FE_ENABLE
-`ifdef VX_CFG_H100_SM_ENABLE
     // A reduction's writes are reported once the SM port took its last
     // atomic; the engine still ends with the answers.
     reg [CNT_W-1:0] acc_left_r;
@@ -551,8 +526,6 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     end
     `RUNTIME_ASSERT (~(acc_amo && (acc_left_r == '0)),
         ("%t: *** %s DXA reduction atomic taken without a request", $time, INSTANCE_ID))
-`endif
-`endif
 
     always @(posedge clk) begin
         if (reset || start) begin
@@ -565,15 +538,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
             if (rd_cond) rd_seen_r <= 1'b1;
             if (wr_cond) wr_seen_r <= 1'b1;
             evt_rd_r <= (evt_rd_r && ~evt_fire) || (rd_cond && bg);
-`ifdef VX_CFG_H100_FE_ENABLE
-`ifdef VX_CFG_H100_SM_ENABLE
             evt_wr_r <= (evt_wr_r && ~evt_fire) || (wr_cond && bg && ~fenced && ~is_red_g) || (red_cond && bg);
-`else
-            evt_wr_r <= (evt_wr_r && ~evt_fire) || (wr_cond && bg && ~fenced);
-`endif
-`else
-            evt_wr_r <= (evt_wr_r && ~evt_fire) || (wr_cond && bg);
-`endif
             if (done) done_r <= 1'b1;
         end
     end
@@ -611,4 +576,3 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
 
 endmodule
 
-`endif

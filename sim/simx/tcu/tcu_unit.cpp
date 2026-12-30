@@ -27,18 +27,10 @@
 #include <cmath>
 #include <limits>
 #include <type_traits>
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
 #include <bitset>
 #include <deque>
-#ifdef VX_CFG_TCU_H100_ENABLE
 #include "tcu_desc_ref.h"
 #include "tcu_fedp_ref.h"
-#else
-#line 32
-#endif
-#else
-#line 29
-#endif
 
 using namespace vortex;
 
@@ -46,11 +38,7 @@ namespace vt = vortex::tensor;
 using cfg    = vt::wmma_config_t<VX_CFG_NUM_THREADS>;
 using wg_cfg = vt::wgmma_config_t<VX_CFG_NUM_THREADS, vt::fp32, vt::fp32>;
 static constexpr uint32_t kFedpWords = wg_cfg::fedpK;
-#ifdef VX_CFG_TCU_FEDP2K
-static constexpr bool kFedp2K = true;
-#else
 static constexpr bool kFedp2K = false;
-#endif
 
 // Dot-product pipeline depth of the configured tensor-PE type.
 static constexpr uint32_t kFedpLatency = VX_CFG_TCU_LATENCY;
@@ -357,10 +345,6 @@ public:
     : simobject_(simobject)
     , core_(core)
     , sparse_meta_(VX_CFG_NUM_WARPS, std::vector<uint32_t>(kMetaBanks * kMaxMetaCols, 0))
-  #ifdef VX_CFG_TCU_MX_ENABLE
-    , mx_meta_a_(VX_CFG_NUM_WARPS, std::vector<uint32_t>(VX_CFG_NUM_THREADS, 0))
-    , mx_meta_b_(VX_CFG_NUM_WARPS, std::vector<uint32_t>(VX_CFG_NUM_THREADS, 0))
-  #endif
     , perf_stats_()
   {
     exec_done_.fill(false);
@@ -376,14 +360,6 @@ public:
     for (auto& sparse_meta : sparse_meta_) {
       std::fill(sparse_meta.begin(), sparse_meta.end(), 0);
     }
-  #ifdef VX_CFG_TCU_MX_ENABLE
-    for (auto& mx_meta : mx_meta_a_) {
-      std::fill(mx_meta.begin(), mx_meta.end(), 0);
-    }
-    for (auto& mx_meta : mx_meta_b_) {
-      std::fill(mx_meta.begin(), mx_meta.end(), 0);
-    }
-  #endif
     exec_done_.fill(false);
     wgmma_planned_warps_.fill(0);
     in_wgmma_.fill(false);
@@ -392,185 +368,18 @@ public:
     cta_owner_a_.fill(-1);
     cta_owner_b_ = -1;
     cur_block_ = 0;
-  #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
     this->wg_reset();
-  #ifdef VX_CFG_TCU_H100_ENABLE
     this->h100_reset();
-  #else
-  #line 390
-  #endif
-  #else
-  #line 382
-  #endif
-  #ifdef TCU_META_ENABLE
-    agu_.fill(agu_state_t{});
-    agu_issue_rr_ = 0;
-  #endif
   }
-
-#ifdef TCU_META_ENABLE
-  // Each TCU block tracks one metadata transaction. Requests share the LSU
-  // client port, while tags allow their memory latency to overlap.
-  static constexpr uint32_t kAguBeats =
-      (VX_CFG_NUM_THREADS + VX_CFG_NUM_LSU_LANES - 1) / VX_CFG_NUM_LSU_LANES;
-
-  struct agu_state_t {
-    bool busy = false;
-    bool complete = false;
-    instr_trace_t* trace = nullptr;
-    uint32_t wid = 0;
-    uint32_t selector = 0;
-    uint32_t next_beat = 0;
-    uint32_t rsp_count = 0;
-    std::array<uint64_t, VX_CFG_NUM_THREADS> addrs{};
-    std::array<uint32_t, VX_CFG_NUM_THREADS> words{};
-  };
-  std::array<agu_state_t, VX_CFG_NUM_TCU_BLOCKS> agu_;
-  uint32_t agu_issue_rr_ = 0;
-
-  void agu_start(uint32_t block, uint32_t wid, uint32_t selector,
-                 uint64_t base_addr, instr_trace_t* trace) {
-    assert((base_addr & 3) == 0 && "metadata base must be word-aligned");
-    auto& agu = agu_.at(block);
-    agu = agu_state_t{};
-    agu.busy     = true;
-    agu.trace    = trace;
-    agu.wid      = wid;
-    agu.selector = selector;
-    for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
-      agu.addrs.at(t) = base_addr + uint64_t(t) * 4;
-      // Metadata is read as a linear warp-wide tile, which an interleaved
-      // per-thread stack cannot provide.
-      if (StackInterleave::contains(agu.addrs.at(t))) {
-        std::cout << "Error: TCU metadata inside the thread stack window: addr=0x"
-                  << std::hex << agu.addrs.at(t) << std::dec << std::endl;
-        std::abort();
-      }
-    }
-  }
-
-  void agu_step() {
-    if (!simobject_->agu_req_out.full()) {
-      for (uint32_t offset = 0; offset < VX_CFG_NUM_TCU_BLOCKS; ++offset) {
-        uint32_t block = (agu_issue_rr_ + offset) % VX_CFG_NUM_TCU_BLOCKS;
-        auto& agu = agu_.at(block);
-        if (!agu.busy || agu.next_beat >= kAguBeats) {
-          continue;
-        }
-        LsuReq req(VX_CFG_NUM_LSU_LANES);
-        req.op   = MemOp::LD;
-        req.tag  = block * kAguBeats + agu.next_beat;
-        req.wid  = agu.wid;
-        req.cid  = agu.trace->cid;
-        req.uuid = agu.trace->uuid;
-        for (uint32_t i = 0; i < VX_CFG_NUM_LSU_LANES; ++i) {
-          uint32_t idx = agu.next_beat * VX_CFG_NUM_LSU_LANES + i;
-          if (idx >= VX_CFG_NUM_THREADS) {
-            break;
-          }
-          req.mask.set(i);
-          req.addrs.at(i) = agu.addrs.at(idx);
-          req.tids.at(i)  = idx % VX_CFG_NUM_THREADS; VX_SM_ONLY(req.byteen.at(i) = ((1ull << LSU_WORD_SIZE) - 1) << ((req.addrs.at(i) & ~uint64_t(LSU_WORD_SIZE - 1)) % VX_CFG_MEM_BLOCK_SIZE);) // SM path: the lane's whole LSU word, as the RTL AGU enables it; the SM's L1 fetches only enabled bytes
-        }
-        simobject_->agu_req_out.send(req);
-        ++agu.next_beat;
-        agu_issue_rr_ = (block + 1) % VX_CFG_NUM_TCU_BLOCKS;
-        break;
-      }
-    }
-
-    if (!simobject_->agu_rsp_in.empty()) {
-      auto& rsp = simobject_->agu_rsp_in.peek();
-      uint32_t block = (uint32_t)rsp.tag / kAguBeats;
-      uint32_t beat = (uint32_t)rsp.tag % kAguBeats;
-      auto& agu = agu_.at(block);
-      for (uint32_t lane = 0; lane < rsp.mask.size(); ++lane) {
-        if (!rsp.mask.test(lane)) {
-          continue;
-        }
-        uint32_t idx = beat * VX_CFG_NUM_LSU_LANES + lane;
-        assert(idx < VX_CFG_NUM_THREADS && rsp.data.at(lane));
-        uint32_t off = agu.addrs.at(idx) & (VX_CFG_MEM_BLOCK_SIZE - 1);
-        uint32_t word = 0;
-        std::memcpy(&word, rsp.data.at(lane)->data() + off, 4);
-        agu.words.at(idx) = word;
-        ++agu.rsp_count;
-      }
-      simobject_->agu_rsp_in.pop();
-      if (agu.busy && !agu.complete && agu.rsp_count == VX_CFG_NUM_THREADS) {
-        this->agu_deposit(agu);
-        agu.complete = true;
-      }
-    }
-  }
-
-  // Deposit the fetched words into the selected metadata SRAM.
-  void agu_deposit(const agu_state_t& agu) {
-    uint32_t wid = agu.wid;
-  #ifdef VX_CFG_TCU_MX_ENABLE
-    if (agu.selector & 0x10) {
-      auto& dst = (agu.selector & 1) ? mx_meta_b_.at(wid) : mx_meta_a_.at(wid);
-      for (uint32_t lane = 0; lane < VX_CFG_NUM_THREADS; ++lane) {
-        dst.at(lane) = agu.words.at(lane);
-      }
-      return;
-    }
-  #endif
-  #ifdef VX_CFG_TCU_SPARSE_ENABLE
-    uint32_t slot_idx = agu.selector & 0xf;
-    // Map lane T to its (bank, col) metadata cell using the host pack layout:
-    //   flat_store = slot*cols_per_load + T/BPS
-    //   col  = flat_store / stores_per_col
-    //   bank = (flat_store % stores_per_col)*BPS + T%BPS
-    // Covers NT < kMetaBanks (stores_per_col > 1) as well as NT >= kMetaBanks.
-    constexpr uint32_t PWD = kMetaBanks;
-    constexpr uint32_t BPS = cfg::banks_per_store;
-    constexpr uint32_t SPC = cfg::stores_per_col;
-    constexpr uint32_t CPL = cfg::meta_cols_per_load;
-    for (uint32_t T = 0; T < VX_CFG_NUM_THREADS; ++T) {
-      uint32_t store_in_load   = T / BPS;
-      uint32_t thread_in_store = T % BPS;
-      uint32_t flat_store      = slot_idx * CPL + store_in_load;
-      uint32_t col             = flat_store / SPC;
-      uint32_t store_in_col    = flat_store % SPC;
-      uint32_t bank            = store_in_col * BPS + thread_in_store;
-      if (bank >= PWD || col >= kMaxMetaCols) {
-        continue;
-      }
-      uint32_t word = agu.words.at(T);
-      sparse_meta_.at(wid).at(bank * kMaxMetaCols + col) = word;
-      // Trace: META_SRAM write (CSV: wid,bank,col,addr,value).
-      if (const char* p = std::getenv("VORTEX_TCU_TRACE")) {
-        if (p[0] == '1') {
-          fprintf(stderr, "META_TRC,%u,%u,%u,0x%lx,0x%08x\n",
-                  wid, bank, col, (unsigned long)agu.addrs.at(T), word);
-        }
-      }
-    }
-  #endif
-  }
-#endif // TCU_META_ENABLE
 
   void tick() {
-  #ifdef TCU_META_ENABLE
-    this->agu_step();
-  #endif
-  #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
-  #ifdef VX_CFG_TCU_H100_ENABLE
     this->h100_tick();
     return;
-  #else
-  #line 547
-  #endif
     this->wg_unlock_step();
     std::array<bool, VX_CFG_NUM_TCU_BLOCKS> grp_taken{};
     for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
       grp_taken.at(b) = this->wg_request(b);
     }
-  #else
-  #line 535
-  #endif
-  #ifdef VX_CFG_TCU_WGMMA_ENABLE
     // Q-warp lock-step probe.
     // Pass 1 — identify active WGMMA blocks and prime each one's plan() on
     // first uop. WMMA and TCU_LD blocks are unaffected (no Q-coupling).
@@ -578,11 +387,7 @@ public:
     for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
       auto& input = simobject_->Inputs.at(b);
       if (input.empty()) continue;
-    #ifdef VX_CFG_EXT_MBAR_ENABLE
       if (grp_taken.at(b)) continue;
-    #else
-    #line 543
-    #endif
       auto trace = input.peek();
       if (!tcu_is_wgmma(std::get<TcuType>(trace->op_type))) continue;
 
@@ -674,23 +479,17 @@ public:
         return; // hold all blocks; per-block dispatch deferred to next tick
       }
     }
-  #endif
 
     for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
       auto& input = simobject_->Inputs.at(b);
       if (input.empty())
         continue;
-    #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
       if (grp_taken.at(b))
         continue;
-    #else
-    #line 640
-    #endif
       auto trace = input.peek();
       auto tcu_type = std::get<TcuType>(trace->op_type);
       auto tpuArgs = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
 
-      #ifdef VX_CFG_TCU_WGMMA_ENABLE
       // CTA-overlap fence deferred this block — skip until pass 1 plans it.
       if (tcu_is_wgmma(tcu_type) && !tpuArgs.is_setup_uop &&
           !(wgmma_planned_warps_.at(b) & (uint64_t(1) << trace->wid)))
@@ -708,7 +507,6 @@ public:
         if (block_other_cta_inflight)
           continue;
       }
-    #endif
 
       // Execute once per trace; results persist across backpressure retries
       // via exec_done_[b].
@@ -729,7 +527,6 @@ public:
                      rs1_data, rs2_data, rs3_data, rd_data,
                      tcu_is_sparse(tcu_type));
           break;
-      #ifdef VX_CFG_TCU_WGMMA_ENABLE
         case TcuType::WGMMA:
         case TcuType::WGMMA_SP: {
           uint32_t a_desc = rs1_data.empty() ? 0 : rs1_data.at(0).u32;
@@ -756,17 +553,6 @@ public:
                       tcu_is_sparse(tcu_type),
                       tpuArgs.cd_nregs, tpuArgs.is_a_smem, tpuArgs.is_setup_uop);
         } break;
-      #endif
-      #ifdef TCU_META_ENABLE
-        case TcuType::TCU_LD: {
-          if (agu_.at(b).busy) {
-            continue;
-          }
-          // rs1 is a full-width address (.u64); use u64 to avoid truncation on XLEN=64.
-          uint64_t base_addr = rs1_data.empty() ? 0 : rs1_data.at(0).u64;
-          this->agu_start(b, wid, tpuArgs.fmt_d, base_addr, trace);
-        } break;
-      #endif
         default:
           std::abort();
         }
@@ -781,37 +567,14 @@ public:
       case TcuType::WGMMA_SP:
         delay = kMmaLatency;
         break;
-    #ifdef TCU_META_ENABLE
-      case TcuType::TCU_LD:
-        // The AGU round-trip models the memory latency; the remaining
-        // cycles cover the metadata deposit and retire.
-        delay = 3;
-        break;
-    #endif
       default:
         std::abort();
       }
-    #ifdef TCU_META_ENABLE
-      // TCU_LD retires only after its words are deposited into the
-      // metadata SRAM.
-      if (tcu_type == TcuType::TCU_LD) {
-        auto& agu = agu_.at(b);
-        assert(agu.busy && agu.trace == trace);
-        if (!agu.complete) {
-          continue; // metadata still in flight — hold the block
-        }
-      }
-    #endif
       if (simobject_->Outputs.at(b).try_send(trace, delay)) {
         exec_done_.at(b) = false;
-      #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
         if (tcu_is_wgmma(tcu_type) && tpuArgs.is_first_uop && !tpuArgs.is_setup_uop) {
           ++wg_.at(trace->wid).issued;
         }
-      #else
-      #line 758
-      #endif
-      #ifdef VX_CFG_TCU_WGMMA_ENABLE
         // Clear this warp's plan bit on its last uop so the next WGMMA
         // re-decodes descriptors. Block stays in_wgmma_ until all warps drain.
         if (tcu_is_wgmma(tcu_type) && trace->instr_ptr->get_fu_unlock()) {
@@ -822,13 +585,6 @@ public:
             cta_owner_a_.at(b) = -1;
           }
         }
-      #endif
-      #ifdef TCU_META_ENABLE
-        // TCU_LD retired: free the AGU for the next metadata load.
-        if (tcu_type == TcuType::TCU_LD) {
-          agu_.at(b) = agu_state_t{};
-        }
-      #endif
         DT(3, simobject_->name() << " execute: op=" << tcu_type << ", " << *trace);
         input.pop();
       }
@@ -1190,54 +946,9 @@ private:
                         uint32_t i, uint32_t j, const reg_data_t* a_row,
                         const reg_data_t* b_col, uint32_t c_val, bool is_sparse,
                         uint32_t fedp_words, uint32_t tile_k_words) const {
-#ifndef VX_CFG_TCU_MX_ENABLE
     __unused(wid, fmt_s, fmt_d, step_m, step_n, step_k, i, j, a_row, b_col,
              is_sparse, fedp_words, tile_k_words);
     return c_val;
-#else
-    uint32_t ratio = elem_ratio(fmt_s);
-    uint32_t scale_blocks_k = mx_tile_scale_blocks(fmt_s, tile_k_words);
-    uint32_t block_size = vt::mx_scale_block_size(fmt_s);
-    auto scale_a = [&](uint32_t elem_k) {
-      uint32_t row = step_m * cfg::tcM + i;
-      return meta_byte(mx_meta_a_.at(wid), row * scale_blocks_k + elem_k / block_size);
-    };
-    auto scale_b = [&](uint32_t elem_k) {
-      uint32_t col = step_n * cfg::tcN + j;
-      return meta_byte(mx_meta_b_.at(wid), col * scale_blocks_k + elem_k / block_size);
-    };
-
-    if (fmt_d == vt::fp32::id) {
-      uint32_t acc = c_val;
-      for (uint32_t z = 0; z < fedp_words; ++z) {
-        for (uint32_t e = 0; e < ratio; ++e) {
-          uint32_t sparse_ratio = is_sparse ? 2 : 1;
-          uint32_t elem_k = ((step_k * fedp_words + z) * ratio + e) * sparse_ratio;
-          uint32_t xa, xb;
-          if (fmt_s == vt::mxfp8::id) {
-            xa = rv_mxfp8tof_s((a_row[z].u32 >> (8 * e)) & 0xff, scale_a(elem_k), 0, nullptr);
-            xb = rv_mxfp8tof_s((b_col[z].u32 >> (8 * e)) & 0xff, scale_b(elem_k), 0, nullptr);
-          } else if (fmt_s == vt::mxbf8::id) {
-            xa = rv_mxbf8tof_s((a_row[z].u32 >> (8 * e)) & 0xff, scale_a(elem_k), 0, nullptr);
-            xb = rv_mxbf8tof_s((b_col[z].u32 >> (8 * e)) & 0xff, scale_b(elem_k), 0, nullptr);
-          } else if (fmt_s == vt::mxfp4::id) {
-            xa = rv_mxfp4tof_s((a_row[z].u32 >> (4 * e)) & 0xf, scale_a(elem_k), 0, nullptr);
-            xb = rv_mxfp4tof_s((b_col[z].u32 >> (4 * e)) & 0xf, scale_b(elem_k), 0, nullptr);
-          } else if (fmt_s == vt::nvfp4::id) {
-            xa = rv_nvfp4tof_s((a_row[z].u32 >> (4 * e)) & 0xf, scale_a(elem_k), 0, nullptr);
-            xb = rv_nvfp4tof_s((b_col[z].u32 >> (4 * e)) & 0xf, scale_b(elem_k), 0, nullptr);
-          } else {
-            std::abort();
-          }
-          acc = rv_fadd_s(rv_fmul_s(xa, xb, 0, nullptr), acc, 0, nullptr);
-        }
-      }
-      return acc;
-    }
-
-    std::cout << "Error: unsupported MX mma format: " << fmt_s << " -> " << fmt_d << "!" << std::endl;
-    std::abort();
-#endif
   }
 
   // Gather one 32-bit operand word from a TCU line cache.
@@ -1401,10 +1112,6 @@ private:
   TcuUnit*   simobject_;
   Core*         core_;
   std::vector<std::vector<uint32_t>> sparse_meta_;
-#ifdef VX_CFG_TCU_MX_ENABLE
-  std::vector<std::vector<uint32_t>> mx_meta_a_;
-  std::vector<std::vector<uint32_t>> mx_meta_b_;
-#endif
   std::unordered_map<uint32_t, lmem_desc_t[2]> lmem_desc_;
   std::array<std::array<uint32_t, 2>, VX_CFG_NUM_WARPS> wgmma_desc_;
   mutable PerfStats perf_stats_;
@@ -1425,7 +1132,6 @@ private:
   std::array<int32_t, VX_CFG_NUM_TCU_BLOCKS> cta_owner_a_{};
   int32_t cta_owner_b_ = -1;
 
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
 public:
   // wgmma commit/wait groups, as VX_tcu_groups: per warp, `issued` WGMMAs
   // (first compute uop accepted), `done` ones (last compute result retired),
@@ -1540,12 +1246,8 @@ public:
     order.pop_front();
     if (wid < 0)
       return;
-  #ifdef VX_CFG_TCU_H100_ENABLE
     this->h100_wg_retired(uint32_t(wid));
     return;
-  #else
-  #line 1525
-  #endif
     auto& g = wg_.at(wid);
     __assert(g.done != g.issued, "wgmma retire without an issue: wid=" << wid);
     ++g.done;
@@ -1563,14 +1265,7 @@ private:
   std::array<std::bitset<VX_CFG_NUM_WARPS>, VX_CFG_NUM_TCU_BLOCKS> wg_ready_;
   // Per block, per result in Outputs: the warp of a WGMMA's last result, else -1.
   std::array<std::deque<int32_t>, VX_CFG_NUM_TCU_BLOCKS> wg_out_last_;
-#ifdef VX_CFG_TCU_H100_ENABLE
 #include "tcu_h100_impl.h"
-#else
-#line 1542
-#endif
-#else
-#line 1371
-#endif
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1606,9 +1301,7 @@ uint32_t TcuUopGen::uop_count(const Instr& instr) {
     return 1;
 
   auto tcu_type = std::get<TcuType>(instr.get_op_type());
-#ifdef VX_CFG_TCU_WGMMA_ENABLE
   auto args = std::get<IntrTcuArgs>(instr.get_args());
-#endif
 
   if (tcu_is_wmma(tcu_type)) {
     using wmma = vt::wmma_config_t<VX_CFG_NUM_THREADS>;
@@ -1621,15 +1314,8 @@ uint32_t TcuUopGen::uop_count(const Instr& instr) {
     return mma_steps;
   }
 
-#ifdef VX_CFG_TCU_H100_ENABLE
   if (tcu_is_wgmma(tcu_type))
     return tcu_h100::uop_count(args);
-#elif defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
-#line 1593
-#else
-#line 1421
-#endif
-#ifdef VX_CFG_TCU_WGMMA_ENABLE
   if (tcu_is_wgmma(tcu_type)) {
     bool is_sparse = tcu_is_sparse(tcu_type);
     bool needs_setup = kFedp2K && !args.is_a_smem && !is_sparse;
@@ -1638,7 +1324,6 @@ uint32_t TcuUopGen::uop_count(const Instr& instr) {
     uint32_t mma_uops = k_count * nrc;
     return mma_uops + needs_setup;
   }
-#endif
 
   return 1;
 }
@@ -1660,16 +1345,10 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
   auto uop_instr = std::allocate_shared<Instr>(pool_, uop_uuid, FUType::TCU);
   uop_instr->set_parent_uuid(parent_uuid);
 
-#ifdef VX_CFG_TCU_H100_ENABLE
   if (tcu_is_wgmma(tcu_type)) {
     tcu_h100::uop_fill(*uop_instr, args, uop_index, total);
     return uop_instr;
   }
-#elif defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
-#line 1624
-#else
-#line 1452
-#endif
   if (tcu_is_wmma(tcu_type)) {
     using wmma = vt::wmma_config_t<VX_CFG_NUM_THREADS>;
     constexpr uint32_t rc_base = 0, ra_base = 10;
@@ -1768,7 +1447,6 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
       }
     }
   }
-#ifdef VX_CFG_TCU_WGMMA_ENABLE
   else if (tcu_is_wgmma(tcu_type)) {
     constexpr uint32_t m_steps = wg_cfg::m_steps;
     constexpr uint32_t k_steps = wg_cfg::k_steps;
@@ -1832,7 +1510,6 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
     uop_instr->set_fu_lock(uop_index == 0);
     uop_instr->set_fu_unlock(uop_index == (total - 1));
   }
-#endif
 
   return uop_instr;
 }
@@ -1841,26 +1518,13 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
 
 TcuUnit::TcuUnit(const SimContext &ctx, const char* name, Core* core)
 	: FuncUnit(ctx, name, core, 1u << log2ceil(VX_CFG_TCU_LATENCY + 1)) // landing-queue depth bounds results awaiting the consumer
-#ifdef TCU_META_ENABLE
-	, agu_req_out(this)
-	, agu_rsp_in(this)
-#endif
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
-#ifdef VX_CFG_TCU_H100_ENABLE
 	, SlotIn(this, 4 * VX_CFG_NUM_WARPS + 8)
-#else
-#line 1802
-#endif
 	, UnlockOut(VX_CFG_NUM_TCU_BLOCKS, SimChannel<uint32_t>(this))
-#else
-#line 1627
-#endif
 	, impl_(new Impl(this, core))
 {
   char sname[128];
   snprintf(sname, sizeof(sname), "%s-tbuf", name);
   tbuf_ = TcuTbuf::Create(sname);
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
   // A result retires as the commit takes it, which the unit sees as its
   // output's pop; the queue order is the arrival order.
   for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
@@ -1871,9 +1535,6 @@ TcuUnit::TcuUnit(const SimContext &ctx, const char* name, Core* core)
       impl_->wg_result_retired(b);
     });
   }
-#else
-#line 1632
-#endif
 }
 
 TcuUnit::~TcuUnit() {

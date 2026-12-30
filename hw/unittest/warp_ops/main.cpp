@@ -29,10 +29,6 @@
 #include <type_traits>
 #include <vector>
 
-#ifndef VX_CFG_H100_FE_ENABLE
-#error "the warp-op unit needs the H100 front end"
-#endif
-
 namespace wop = vortex::warp_ops_ref;
 namespace ws = warp_ops_stream;
 

@@ -67,11 +67,7 @@
 #include "cta_gang.h"
 #include "cta_admit.h"
 #include "barrier_unit.h"
-#ifdef VX_CFG_H100_SM_ENABLE
 #include <smem_carveout.h>
-#else
-#line 69
-#endif
 
 using namespace vortex;
 namespace ref = vortex::dlmem_ref;
@@ -79,17 +75,11 @@ namespace ref = vortex::dlmem_ref;
 // shortest interval between two committed placements of clusters of 1 in one launch
 static uint64_t g_min_place_gap = ~0ull;
 // the GPC boundary between the admission and the gang table, as the processor binds them
-constexpr uint32_t kBD = VX_CFG_H100_ORG_ENABLED ? VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+constexpr uint32_t kBD = VX_CFG_DOMAIN_BOUNDARY_DELAY;
 
 namespace {
 
-#ifdef VX_CFG_H100_SM_ENABLE
 constexpr uint32_t BLOCK_ALIGN = VX_CFG_LMEM_SLOT_ALIGN;
-#else
-#line 81
-constexpr uint32_t BLOCK_ALIGN = VX_CFG_MEM_BLOCK_SIZE;
-#line 81
-#endif
 
 uint32_t align_up(uint32_t x) {
   return (x + BLOCK_ALIGN - 1) & ~(BLOCK_ALIGN - 1);
@@ -111,15 +101,9 @@ ref::Cfg make_cfg(uint32_t ncc, uint32_t socket_size, uint32_t nw, uint32_t max_
   cfg.nw          = nw;
   cfg.max_cluster = max_cluster;
   cfg.num_gpcs    = 1;
-#ifdef VX_CFG_CLUSTER_PLACEMENT_H100
-  // an H100 build runs the shape it was built for: its CTA caps and gang count stand
+  // a build runs its own shape: its CTA caps and gang count stand
   ref::check(ncc == VX_CFG_NUM_CORES && nw == VX_CFG_NUM_WARPS && max_cluster == VX_CFG_DLMEM_MAX_CLUSTER,
-             "an H100 build runs only its own shape");
-#else
-  cfg.nslots           = 0;
-  cfg.max_cluster_ctas = 0;
-  cfg.num_gangs        = std::max<uint32_t>(2, ncc * nw / 2);
-#endif
+             "a build runs only its own shape");
   return cfg;
 }
 
@@ -323,21 +307,15 @@ public:
           }
           if (id_free && (!failed_ || dirty_)) {
             start = true;
-#ifdef VX_CFG_H100_SM_ENABLE
             uint32_t U = smem_usable_slots(VX_CFG_SMEM_PER_SM_MAX, align_up(h.lmem_size), ref::slots(cfg_), smem_carve_cfg());
-#else
-#line 316
-            uint32_t U = ref::usable_slots(cfg_, align_up(h.lmem_size));
-#line 316
-#endif
             ref::Mirror s = m_;
-            ok_ = ref::place_gpc(cfg_, s, K, W, U, members_);
+            ok_ = ref::place(cfg_, s, K, W, U, members_);
             fail_step_ = K;
             if (!ok_) {
               for (uint32_t kk = 1; kk <= K; ++kk) {
                 ref::Mirror t = m_;
                 std::vector<ref::Peer> tmp;
-                if (!ref::place_gpc(cfg_, t, kk, W, U, tmp)) {
+                if (!ref::place(cfg_, t, kk, W, U, tmp)) {
                   fail_step_ = kk - 1;
                   break;
                 }
@@ -363,7 +341,6 @@ public:
           m_.free[p.core] &= ~(uint64_t(1) << p.slot);
           m_.used[p.core] += w_;
         }
-        m_.rr = (members_.back().core + 1) % cfg_.ncc;
         if (k_ > 1) {
           int id = ref::alloc(a_, k_);
           if (id < 0) {
@@ -616,7 +593,7 @@ public:
     bool ok;
     {
       // the admission ticks ahead of the gang table, as in the processor
-      auto admit = AdmitUnit::Create("cta-admit", cfg_, cfg_.ncc == 1);
+      auto admit = AdmitUnit::Create("cta-admit", cfg_);
       auto gang = CtaGang::Create("cta-gang", cfg_);
       admit->alloc_out.at(0).bind(&gang->alloc_in);
       gang->relp_out.bind(&admit->relp_in.at(0));
@@ -677,11 +654,7 @@ private:
     r.cluster_dim[1] = 1;
     r.cluster_dim[2] = 1;
     r.lmem_size = L.stride;
-#ifdef VX_CFG_H100_SM_ENABLE
     r.smem_bytes = VX_CFG_SMEM_PER_SM_MAX;
-#else
-#line 661
-#endif
     r.block_size = L.w * cfg_.nt;
     r.is_first_of_cluster = (rank == 0);
     r.ctx_id = uint8_t(launch + 1);
@@ -1168,29 +1141,29 @@ bool t_ref_vectors() {
   ref::Mirror m;
   ref::reset(c4, m);
   std::vector<ref::Peer> out;
-  expect(ref::place(c4, m, 4, 1, 4, out) && placed(out, {{0, 0}, {1, 0}, {2, 0}, {3, 0}}) && m.rr == 0,
+  expect(ref::place(c4, m, 4, 1, 4, out) && placed(out, {{0, 0}, {1, 0}, {2, 0}, {3, 0}}),
          "K=4 on an empty mirror");
-  expect(ref::place(c4, m, 2, 1, 4, out) && placed(out, {{0, 1}, {1, 1}}) && m.rr == 2, "K=2 from rr 0");
-  expect(ref::place(c4, m, 3, 1, 4, out) && placed(out, {{2, 1}, {3, 1}, {0, 2}}) && m.rr == 1,
-         "K=3 from rr 2 wraps to core 0");
+  expect(ref::place(c4, m, 2, 1, 4, out) && placed(out, {{0, 1}, {1, 1}}), "K=2 among equals takes the lowest cores");
+  expect(ref::place(c4, m, 3, 1, 4, out) && placed(out, {{2, 1}, {3, 1}, {0, 2}}),
+         "K=3 takes the two emptier cores, then core 0");
   // core 0 has a free slot but only one free warp
-  expect(ref::place(c4, m, 2, 2, 4, out) && placed(out, {{1, 2}, {2, 2}}) && m.rr == 3,
+  expect(ref::place(c4, m, 2, 2, 4, out) && placed(out, {{1, 2}, {2, 2}}),
          "K=2 W=2 skips the core short of warps");
   // only cores 0 and 3 are capable: three members never share a core, so K=3 waits
   ref::Mirror wait3 = m;
   expect(!ref::place(c4, m, 3, 1, 4, out) && out.empty(), "K=3 with two capable cores waits");
-  expect(m.free == wait3.free && m.used == wait3.used && m.rr == wait3.rr, "a waiting gang leaves the mirror");
-  expect(ref::place(c4, m, 2, 1, 4, out) && placed(out, {{3, 2}, {0, 3}}) && m.rr == 1,
-         "K=2 from rr 3 wraps to core 0");
-  expect(ref::place(c4, m, 1, 1, 4, out) && placed(out, {{3, 3}}) && m.rr == 0, "K=1 takes the last free slot");
+  expect(m.free == wait3.free && m.used == wait3.used, "a waiting gang leaves the mirror");
+  expect(ref::place(c4, m, 2, 1, 4, out) && placed(out, {{3, 2}, {0, 3}}),
+         "K=2 takes the emptier core 3 first");
+  expect(ref::place(c4, m, 1, 1, 4, out) && placed(out, {{3, 3}}), "K=1 takes the last free slot");
   ref::Mirror before = m;
   expect(!ref::place(c4, m, 1, 1, 4, out) && out.empty(), "a full cluster places nothing");
-  expect(m.free == before.free && m.used == before.used && m.rr == before.rr, "a failed placement leaves the mirror");
+  expect(m.free == before.free && m.used == before.used, "a failed placement leaves the mirror");
   ref::release(m, 1, 2, 2);
   expect(m.free[1] == 0xC && m.used[1] == 2, "release");
   expect(!ref::place(c4, m, 2, 1, 1, out), "U=1 with every slot 0 taken");
   expect(!ref::place(c4, m, 2, 1, 4, out) && out.empty(), "K=2 with one capable core waits");
-  expect(ref::place(c4, m, 1, 1, 4, out) && placed(out, {{1, 2}}) && m.rr == 2, "K=1 on the one capable core");
+  expect(ref::place(c4, m, 1, 1, 4, out) && placed(out, {{1, 2}}), "K=1 on the one capable core");
 
   ref::Cfg p2 = c4;
   p2.num_gangs = 2;
@@ -1769,9 +1742,8 @@ int main(int argc, char** argv) {
 
   cfg.num_gpcs = 1;
   std::printf("cta_gang: cores=%u (%u sockets of %u) warps=%u slots=%u max cluster=%u cluster CTAs per core=%u"
-              " gang ids=%u lmem=%u policy=%s seed=%u\n", cfg.ncc, cfg.num_sockets, cfg.socket_size, cfg.nw,
-              ref::slots(cfg), cfg.max_cluster, ref::cluster_cap(cfg), cfg.num_gangs, lmem_size_of(cfg),
-              (cfg.policy == ref::PLACE_H100) ? "H100" : "SPREAD", seed);
+              " gang ids=%u lmem=%u seed=%u\n", cfg.ncc, cfg.num_sockets, cfg.socket_size, cfg.nw,
+              ref::slots(cfg), cfg.max_cluster, ref::cluster_cap(cfg), cfg.num_gangs, lmem_size_of(cfg), seed);
 
   bool ok = true;
   ok = t_ref_vectors() && ok;

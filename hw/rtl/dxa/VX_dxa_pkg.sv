@@ -20,32 +20,21 @@ package VX_dxa_pkg;
 
     import VX_gpu_pkg::*;
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // DXA local-memory path: one shared-memory port access, a native row.
     localparam DXA_LMEM_WORD_SIZE = LMEM_DMA_DATA_SIZE;
     // In the global request's tag value, the gmem arbiter's input: the
     // issuing SM, since worker i serves core i.
     localparam DXA_GMEM_CORE_LSB  = 0;
-`else
-    // DXA local-memory path: dimensioned to cover all banks in one request.
-    localparam DXA_LMEM_WORD_SIZE = `VX_CFG_LMEM_NUM_BANKS * (`VX_CFG_XLEN / 8);
-`endif
     localparam DXA_LMEM_ADDR_W = LMEM_DMA_ADDR_WIDTH;
 
-    // LMEM byte-address width: an LMEM-relative byte offset, same as
-    // VX_local_mem's ADDR_WIDTH = `CLOG2(SIZE) = `VX_CFG_LMEM_LOG_SIZE.
+    // A byte offset in an SM's shared memory.
     localparam DXA_SMEM_ADDR_W = `VX_CFG_LMEM_LOG_SIZE;
 
     localparam DXA_DESC_SLOT_BITS = `CLOG2(`VX_DCR_DXA_DESC_COUNT);
     localparam DXA_DESC_SLOT_W    = `UP(DXA_DESC_SLOT_BITS);
-`ifdef DXA_MBAR_ENABLE
     // Tensor maps in global memory, cached beside the DCR slots: map entry e
     // is descriptor RAM index COUNT + e, tagged by the map's 64-byte line.
-`ifdef VX_CFG_H100_FE_ENABLE
     localparam DXA_TMAP_ENTRIES   = `VX_CFG_TMAP_L1_ENTRIES;
-`else
-    localparam DXA_TMAP_ENTRIES   = 8;
-`endif
     localparam DXA_TMAP_IDX_W     = `CLOG2(DXA_TMAP_ENTRIES);
     localparam DXA_TMAP_BYTES     = 128;
     localparam DXA_TMAP_ALIGN     = 6;
@@ -62,7 +51,6 @@ package VX_dxa_pkg;
     localparam DXA_TM_INVAL    = 2'd2;
     // A tensor reduction's type field: the map's element type.
     localparam DXA_RT_FROM_MAP = 4'd15;
-`endif
 
     // Descriptor-meta field widths and bit offsets (offsets = running sum of the
     // widths). RTL-owned; the host/SimX encoder-decoder derive the same locally.
@@ -81,7 +69,6 @@ package VX_dxa_pkg;
     // Total descriptor-meta bit budget (running sum through the last field); the
     // encoder packs it into the 32-bit meta ABI word, checked in VX_dxa_setup.
     localparam DXA_DESC_META_TOTAL_BITS     = DXA_DESC_META_L2PROMO_LSB + DXA_DESC_META_L2PROMO_BITS;
-`ifdef DXA_MBAR_ENABLE
     // Tile (0) or im2col (1) box, past the fields above.
     localparam DXA_DESC_META_IM2COL_LSB     = DXA_DESC_META_TOTAL_BITS;
     // A dim-0 element count: a tile0 or channelsPerPixel field.
@@ -89,9 +76,7 @@ package VX_dxa_pkg;
     // A signed outer coordinate: a 32-bit coordinate plus an im2col offset or
     // a box step, and an im2col corner up to size + upper + offset.
     localparam DXA_X_W  = 34;
-`endif
 
-`ifdef DXA_MBAR_ENABLE
     // A cluster rank's block, as a multicast receiver.
     typedef struct packed {
         logic                      remote;   // on another core than the issuer
@@ -152,7 +137,6 @@ package VX_dxa_pkg;
         logic                            rt;        // a tensor reduction typed by the map
         logic [3:0]                      rop;       // and its op
     } dxa_tm_req_t;
-`ifdef DXA_TMAP_L2_ENABLE
 
     // Tensor-map level 2 (VX_tmap_l2): one per cluster, 128-B lines in L1-line sectors.
     localparam TMAP_L2_LOOKUP = 2'd0, TMAP_L2_FILL = 2'd1, TMAP_L2_INVAL = 2'd2, TMAP_L2_FLUSH = 2'd3;
@@ -173,7 +157,6 @@ package VX_dxa_pkg;
         logic [`VX_CFG_MEM_ADDR_WIDTH-1:0]   addr;   // PRELOAD: the window
         logic [`VX_CFG_L1_LINE_SIZE*8-1:0]   data;
     } tmap_l2_rsp_t;
-`endif
 
     // A reduction's op (0 add, 1 min, 2 max, 3 inc, 4 dec, 5 and, 6 or, 7 xor)
     // and type (0 b32/u32, 1 s32, 2 b64/u64, 3 s64, 4 f32, 5 f64, 6 f16, 7 bf16)
@@ -252,10 +235,8 @@ package VX_dxa_pkg;
         endcase
     endfunction
 
-`endif
     // DXA request data — core → DXA control path.
     typedef struct packed {
-    `ifdef DXA_MBAR_ENABLE
         dxa_tm_req_t                     tm;
         dxa_st_t                         st;
         // A bulk_group operation (a store or a global reduction) and its group.
@@ -267,7 +248,6 @@ package VX_dxa_pkg;
         logic [2:0][15:0]                offs;         // im2col offsets of dims 1..3
         logic [`VX_CFG_MEM_ADDR_WIDTH-1:0] gsrc;       // bload/prefetch source, a physical address
         logic [DXA_SMEM_ADDR_W-1:0]      blk_base;     // the destination block's base: smem_addr - blk_base is block-relative
-    `endif
         logic [NC_WIDTH-1:0]      core_id;
         logic [UUID_WIDTH-1:0]    uuid;
         logic [NW_WIDTH-1:0]      wid;
@@ -275,7 +255,6 @@ package VX_dxa_pkg;
         logic [31:0]                     meta;        // from lane 1 rs1 (desc[3:0], barrier or mbarrier offset[29:4], mode[30], 1[31]); 32-bit ABI word
         logic [4:0][31:0]                coords;      // [0]=lane2.rs1,[1]=lane3.rs1,[2]=lane0.rs2,[3]=lane1.rs2,[4]=lane2.rs2; element indices, 32-bit ABI
         logic [`VX_CFG_NUM_WARPS-1:0]    cta_mask;     // from rs2 lane 3
-    `ifdef DXA_MBAR_ENABLE
         logic [NW_WIDTH-1:0]             slot;         // the destination block's CTA slot on this core
         logic [DXA_CTA_GEN_W-1:0]        gen;          // and its generation
         logic                            remote;       // the destination block is on another core
@@ -292,10 +271,8 @@ package VX_dxa_pkg;
         logic                            bulk;
         logic [`VX_CFG_LMEM_LOG_SIZE-1:0] src_addr;
         logic [`VX_CFG_LMEM_LOG_SIZE:0]  size;
-    `endif
     } dxa_req_data_t;
 
-`ifdef DXA_MBAR_ENABLE
     // Completion of the transfer in flight: meta[30] selects an mbarrier at
     // mbar_off; a remote transfer's slot is the destination slot on dst_core.
     typedef struct packed {
@@ -311,7 +288,6 @@ package VX_dxa_pkg;
         logic [DLMEM_MAX_CLUSTER-1:0] mask;
         dxa_mc_peer_t [DLMEM_MAX_CLUSTER-1:0] peers;
     } dxa_compl_t;
-`endif
 
     // Descriptor table read output — all fields for one slot.
     typedef struct packed {
@@ -332,12 +308,10 @@ package VX_dxa_pkg;
         logic [31:0] stride3;
         logic [31:0] smem_stride;
         logic [31:0] estride2;    // WGMMA tile geometry (tcN) for Flat/BlockMajor
-    `ifdef DXA_MBAR_ENABLE
         logic [31:0] estride0;    // element strides of the row-major layout
         logic [31:0] estride1;
         logic [31:0] estride3;
         logic [31:0] estride4;
-    `endif
     } dxa_desc_t;
 
     // Destination SMEM layout (2-bit LAYOUT meta field). Mirrors dxa.h::Layout
@@ -352,7 +326,6 @@ package VX_dxa_pkg;
     // Maximum outer dimensions for tile iteration (dims 1..4 for up to 5D).
     localparam DXA_MAX_OUTER_DIMS = 4;
 
-`ifdef DXA_MBAR_ENABLE
     // The row-major box walk (PTX tile and im2col modes). A row is the n0
     // dim-0 elements of one outer index (a pixel's channels in im2col): its
     // elements [lo0, hi0) are in bounds unless an outer coordinate is out,
@@ -387,7 +360,6 @@ package VX_dxa_pkg;
         logic [DXA_SMEM_ADDR_W-1:0]          blk_base;
     } dxa_tma_wr_t;
 
-`endif
     // Setup parameters: precomputed constants for addr_gen, rd_ctrl, cl2smem, wr_ctrl.
     // All multiplies happen during setup; fast path uses additions only.
     typedef struct packed {
@@ -397,12 +369,8 @@ package VX_dxa_pkg;
         // Rolling-cursor deltas applied at each outer-dim step:
         //   delta[0]: dim-0 step                = stride[0]
         //   delta[d>0]: dim (d-1)→d wrap event  = stride[d] - (tile[d-1]-1)*stride[d-1]
-    `ifdef DXA_MBAR_ENABLE
         // Signed, at the address width, like the coordinate x stride offsets.
         logic [DXA_MAX_OUTER_DIMS-1:0][`VX_CFG_MEM_ADDR_WIDTH-1:0] delta;
-    `else
-        logic [DXA_MAX_OUTER_DIMS-1:0][31:0] delta;
-    `endif
         logic [DXA_MAX_OUTER_DIMS-1:0][31:0] dim_tiles;  // per-dim tile limits (tile1..tile4)
         logic [DXA_MAX_OUTER_DIMS-1:0][31:0] oob_limit;
         logic [31:0]                cfill;
@@ -422,10 +390,8 @@ package VX_dxa_pkg;
         logic [3:0]                 lg_tcN;      // log2(tcN)  (= log2(tcK))
         logic [3:0]                 lg_nsteps;   // log2(xtileN / tcN)
         logic [3:0]                 lg_bkK;      // log2(dense B block K extent, in elements)
-    `ifdef DXA_MBAR_ENABLE
         // delta[d] is dim d+1's step in im2col.
         dxa_tma_params_t            tma;
-    `endif
     } dxa_setup_params_t;
 
     // SMEM byte destination for B element (k = K-row, n = N-col) under the
@@ -478,7 +444,6 @@ package VX_dxa_pkg;
     );
         `UNUSED_VAR (op_type)
         `UNUSED_VAR (op_args)
-    `ifdef DXA_MBAR_ENABLE
         if (op_args.dxa.bulk) begin
             `TRACE(level, ("DXA.BULK"))
         end else if (op_args.dxa.tload) begin
@@ -492,9 +457,6 @@ package VX_dxa_pkg;
         end else begin
             `TRACE(level, ("DXA.ISSUE"))
         end
-    `else
-        `TRACE(level, ("DXA.ISSUE"))
-    `endif
     endtask
 
 endpackage

@@ -1,0 +1,247 @@
+# Cases of vm whose design is no longer in the tree. Not loaded by ci/testcase.py.
+category: vm
+defaults:
+  xlen:
+  - 32
+  - 64
+  tier: smoke
+  configs: -DVX_CFG_VM_ENABLE
+tests:
+- id: isa-1
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/sgemm
+  target: run-{driver}
+  retired: its design is gone
+- id: isa-2
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/diverge
+  target: run-{driver}
+  retired: its design is gone
+- id: isa-3
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/dogfood
+  target: run-{driver}
+  retired: its design is gone
+- id: isa-4
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/raycast
+  target: run-{driver}
+  retired: its design is gone
+- id: isa-5
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/graphics/gfx_draw3d
+  target: run-{driver}
+  retired: its design is gone
+- id: isa-6
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/sgemm
+  target: run-{driver}
+  configs+: -DVX_CFG_VM_ADDR_MODE=BARE
+  retired: its design is gone
+- id: isa-7
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/diverge
+  target: run-{driver}
+  configs+: -DVX_CFG_VM_ADDR_MODE=BARE
+  retired: its design is gone
+- id: isa-8
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/dogfood
+  target: run-{driver}
+  configs+: -DVX_CFG_VM_ADDR_MODE=BARE
+  retired: its design is gone
+- id: isa-9
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/raycast
+  target: run-{driver}
+  configs+: -DVX_CFG_VM_ADDR_MODE=BARE
+  retired: its design is gone
+- id: isa-10
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/graphics/gfx_draw3d
+  target: run-{driver}
+  configs+: -DVX_CFG_VM_ADDR_MODE=BARE
+  retired: its design is gone
+- id: tlb-stress-l1
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  vars:
+    OPTS: -t0 -n16 -p1
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: tlb-stress-l2
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  vars:
+    OPTS: -t0 -n16 -p32
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: tlb-stress-walk
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  vars:
+    OPTS: -t0 -n16 -p128
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: vm-fence
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  vars:
+    OPTS: -t1 -n16 -p1
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: vm-drain
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  vars:
+    OPTS: -t2 -n16 -p4
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: vm-stress
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_stress
+  target: run-{driver}
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: vm-amo
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  configs+: -DVX_CFG_EXT_A_ENABLE
+  vars:
+    OPTS: -t3 -n16 -p2
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: vm-superpage
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  vars:
+    OPTS: -t4 -n4 -p1
+  retired: its design is gone
+- id: tlb-concurrent
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  configs+: -DVX_CFG_NUM_CORES=2 -DVX_CFG_L2_ENABLE
+  vars:
+    OPTS: -t0 -n32 -p8
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: mc-l2-amo
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  configs+: -DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE
+  vars:
+    OPTS: -t3 -n16 -p2
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: mc-l3
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_test
+  target: run-{driver}
+  configs+: -DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE -DVX_CFG_L3_ENABLE
+  vars:
+    OPTS: -t0 -n32 -p8
+  env:
+    VORTEX_RANDOMIZE_VA: 1
+  retired: its design is gone
+- id: vm-fault
+  via: make-run
+  drivers:
+  - simx
+  - rtlsim
+  dir: tests/regression/vm_fault
+  target: run-{driver}
+  vars:
+    OPTS: -t0
+  retired: its design is gone
+- id: parity-vm-sgemm
+  check: model_parity
+  via: blackbox
+  app: sgemm
+  retired: its design is gone
+- id: parity-vm-vecadd
+  check: model_parity
+  via: blackbox
+  app: vecadd
+  args: -n16384
+  retired: its design is gone

@@ -22,18 +22,18 @@ module VX_cache_top import VX_gpu_pkg::*; #(
     // Number of memory ports
     parameter MEM_PORTS             = 1,
 
-    // Size of cache in bytes (sectored LLC dcache config)
-    parameter CACHE_SIZE            = `VX_CFG_DCACHE_SIZE,
-    // Size of line inside a bank in bytes (128B when sectoring is active)
-    parameter LINE_SIZE             = `VX_CFG_DCACHE_LINE_SIZE,
-    // Sector = mem-transaction granule (64B => 2 sectors/128B line)
-    parameter SECTOR_SIZE           = `VX_CFG_DCACHE_SECTOR_SIZE,
+    // Size of cache in bytes
+    parameter CACHE_SIZE            = 16384,
+    // Size of line inside a bank in bytes
+    parameter LINE_SIZE             = 64,
+    // Sector = mem-transaction granule
+    parameter SECTOR_SIZE           = 64,
     // Number of banks
     parameter NUM_BANKS             = 4,
     // Number of associative ways
-    parameter NUM_WAYS              = `VX_CFG_DCACHE_NUM_WAYS,
-    // Size of a word in bytes (dcache request / coalescer-output granule)
-    parameter WORD_SIZE             = `VX_CFG_DCACHE_WORD_SIZE,
+    parameter NUM_WAYS              = 4,
+    // Size of a word in bytes
+    parameter WORD_SIZE             = 16,
 
     // Core Response Queue Size
     parameter CRSQ_SIZE             = 0,
@@ -46,14 +46,14 @@ module VX_cache_top import VX_gpu_pkg::*; #(
     // Enable cache writeable
     parameter WRITE_ENABLE          = 1,
 
-    // Enable cache writeback (LLC dcache is writeback)
-    parameter WRITEBACK             = `VX_CFG_DCACHE_WRITEBACK,
+    // Enable cache writeback
+    parameter WRITEBACK             = 1,
 
     // Enable dirty bytes on writeback
-    parameter DIRTY_BYTES           = `VX_CFG_DCACHE_DIRTYBYTES,
+    parameter DIRTY_BYTES           = 0,
 
-    // Bank pipeline depth (capacity-scaled)
-    parameter LATENCY               = `VX_CFG_DCACHE_LATENCY,
+    // Bank pipeline depth
+    parameter LATENCY               = 2,
 
     // core request tag size
     parameter TAG_WIDTH             = 16 + UUID_WIDTH,
@@ -68,10 +68,8 @@ module VX_cache_top import VX_gpu_pkg::*; #(
     // the path that interacts with the deferred data pipeline.
     parameter IS_LLC                = 1,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A CTA-scope fence drains this cache at any level and goes no further.
     parameter CTA_FENCE             = 0,
-`endif
 
     // Memory request output buffer
     parameter MEM_OUT_BUF           = 3,
@@ -109,9 +107,7 @@ module VX_cache_top import VX_gpu_pkg::*; #(
     output wire [`CS_MEM_SECTOR_ADDR_WIDTH-1:0] mem_req_addr [MEM_PORTS],
     output wire [`CS_SECTOR_WIDTH-1:0] mem_req_data [MEM_PORTS],
     output wire [MEM_TAG_WIDTH-1:0] mem_req_tag [MEM_PORTS],
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     output wire [MEM_ATTR_WIDTH-1:0] mem_req_attr [MEM_PORTS],
-`endif
     input  wire                     mem_req_ready [MEM_PORTS],
 
     // Memory response
@@ -158,9 +154,7 @@ module VX_cache_top import VX_gpu_pkg::*; #(
         assign mem_req_addr[i] = mem_bus_if[i].req_data.addr;
         assign mem_req_data[i] = mem_bus_if[i].req_data.data;
         assign mem_req_tag[i] = mem_bus_if[i].req_data.tag;
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         assign mem_req_attr[i] = mem_bus_if[i].req_data.attr;
-    `endif
         assign mem_bus_if[i].req_ready = mem_req_ready[i];
     end
 
@@ -193,9 +187,7 @@ module VX_cache_top import VX_gpu_pkg::*; #(
         .DIRTY_BYTES    (DIRTY_BYTES),
         .AMO_ENABLE     (AMO_ENABLE),
         .IS_LLC         (IS_LLC),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .CTA_FENCE      (CTA_FENCE),
-    `endif
         .CORE_OUT_BUF   (CORE_OUT_BUF),
         .MEM_OUT_BUF    (MEM_OUT_BUF)
     ) cache (

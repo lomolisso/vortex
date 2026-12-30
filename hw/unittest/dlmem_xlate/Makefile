@@ -8,11 +8,6 @@ DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 
-# The translation belongs to the DLMEM extension: always build it with the knob on.
-ifeq ($(filter -DVX_CFG_EXT_DLMEM_ENABLE,$(CONFIGS)),)
-override CONFIGS += -DVX_CFG_EXT_DLMEM_ENABLE
-endif
-
 # The stage's global core id and its out-of-bounds and remote-access asserts.
 # None is a make dependency, so rebuild after changing them.
 CORE_ID       ?= 0

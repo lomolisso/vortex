@@ -43,18 +43,12 @@ __attribute__((noinline)) uint32_t wait_k(uint32_t k) {
 }
 
 INL void knobs(uint32_t* o) {
-#if VX_CFG_H100_FE_ENABLED
   o[0] = VX_CFG_TMA_QUEUE;
   o[1] = VX_CFG_TMA_STORE_QUEUE_OPS;
   o[2] = VX_CFG_BULK_GROUPS;
   o[3] = VX_CFG_SM_EGRESS_BYTES;
-#else
-  for (uint32_t i = 0; i < 4; ++i)
-    o[i] = 0;
-#endif
 }
 
-#if VX_CFG_H100_FE_ENABLED
 // The H100's issue loop: the copy's operands stay in URs and only the source
 // advances, so the loop costs four instructions per copy. The issuing warps
 // meet at a barrier after their setup: the core issues one instruction per
@@ -89,7 +83,6 @@ INL void bulk_loads(uint8_t* dst, const uint8_t* gsrc, uint32_t bytes, uint64_t*
   *t0 = a;
   *t1 = b;
 }
-#endif
 
 // Run twice: a first pass of one copy per warp brings the timed pass's code into
 // the I-cache, so no cold line between the last issue and the wait's end adds a
@@ -102,14 +95,7 @@ __attribute__((noinline)) void run_intake(const eng_arg_t* arg, uint8_t* lm, uin
     vx_mbar_arrive_tx(mb, copies * bytes);
   const uint8_t* gsrc = reinterpret_cast<const uint8_t*>(arg->gsrc_addr) + (uint64_t)w * copies * arg->src_stride;
   uint64_t t0, t1;
-#if VX_CFG_H100_FE_ENABLED
   bulk_loads(lm + LM_DATA, gsrc, bytes, mb, copies, arg->src_stride, get_local_group_id() + 1, arg->warps, &t0, &t1);
-#else
-  t0 = vx_rdcycle();
-  for (uint32_t p = 0; p < copies; ++p)
-    vx_dxa_bulk_load(lm + LM_DATA, gsrc + (uint64_t)p * arg->src_stride, bytes, mb);
-  t1 = vx_rdcycle();
-#endif
   const uint32_t err = wait_phase(mb, parity);
   const uint64_t t2 = vx_rdcycle();
   put64(o + O_WARP + w * O_WARP_W, t0);

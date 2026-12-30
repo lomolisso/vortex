@@ -84,9 +84,7 @@ module VX_cta_gang_top import VX_gpu_pkg::*; (
         in_req.kind                             = KMU_KIND_COMPUTE;
         in_req.ctx_id                           = in_ctx_id;
         in_req.aligned_lmem_size                = in_lmem_stride;
-    `ifdef VX_CFG_H100_SM_ENABLE
         in_req.smem_bytes                       = (`VX_CFG_LMEM_LOG_SIZE+1)'(`VX_CFG_SMEM_PER_SM_MAX);
-    `endif
         in_req.args.compute.block_size          = in_block_size;
         in_req.args.compute.cluster_size        = in_cluster_size;
         in_req.args.compute.cluster_rank        = in_cluster_rank;
@@ -138,7 +136,7 @@ module VX_cta_gang_top import VX_gpu_pkg::*; (
     assign evt_data.arrived = evt_arrived;
 
     // a GPC is its own SimX execution domain in H100 builds: every edge to it is registered
-    localparam BD = `VX_CFG_H100_ORG_ENABLED ? `VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+    localparam BD = `VX_CFG_DOMAIN_BOUNDARY_DELAY;
 
     wire                        gpc_done_valid = evt_valid && (evt_kind == GBAR_KIND_CTA_DONE);
     wire                        admit_done_valid;

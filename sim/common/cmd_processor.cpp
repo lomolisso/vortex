@@ -43,9 +43,7 @@ uint64_t gpu_dev_caps() {
          | ((uint64_t(VX_CFG_LMEM_ENABLED ? VX_CFG_LMEM_LOG_SIZE : 0) & 0xFF) << 26)
          | ((uint64_t(cp_clog2(VX_CFG_DRAM_CHANNELS)) & 0x7) << 34)
          | ((uint64_t(lg_bank_size - 20) & 0x1F) << 37);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     caps |= (uint64_t(VX_CFG_DLMEM_MAX_CLUSTER) & 0x7F) << 42;
-#endif
     return caps;
 }
 static_assert(VX_CFG_MAX_CTAS_PER_SM < 128, "MAX_CTAS_PER_SM does not fit its 7-bit caps field");
@@ -61,7 +59,7 @@ uint64_t gpu_org_caps() {
          | ((uint64_t(cp_clog2(VX_CFG_CPCS_PER_GPC))   & 0xF)  << 4)
          | ((uint64_t(VX_CFG_MAX_CTAS_PER_SM)          & 0x7F) << 8)
          | ((uint64_t(VX_CFG_MAX_CTAS_PER_SM_CLUSTER)  & 0x7F) << 15)
-         | ((uint64_t(VX_CFG_CLUSTER_DISTINCT_SMS_ENABLED) & 0x1) << 22);
+         | (uint64_t(1) << 22) /* the CTAs of a cluster sit on distinct SMs */;
 }
 uint64_t gpu_isa_caps() {
     return  (uint64_t(VX_CFG_MISA_EXT) << 32)

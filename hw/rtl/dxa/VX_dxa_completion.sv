@@ -25,7 +25,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     input  wire [NUM_BANKS-1:0]                bank_wr_fire,
     input  wire [ATTR_WIDTH-1:0]               bank_wr_attr,  // the beat's DXA attribute: its last flag on top, the queue entry below
 
-`ifdef DXA_MBAR_ENABLE
     // The queue cannot take another last beat: the DMA port holds it.
     output wire                                full,
 
@@ -36,7 +35,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     // complete_tx requests into the local memory; their responses are dropped.
     VX_mem_bus_if.master                       compl_bus_if,
-`endif
 
     VX_txbar_bus_if.master                     txbar_bus_if
 );
@@ -46,16 +44,12 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire any_dxa_wr = |bank_wr_fire;
 
     wire done_fire = any_dxa_wr && is_last;
-`ifdef DXA_MBAR_ENABLE
     `STATIC_ASSERT (ATTR_WIDTH == $bits(dxa_lmem_attr_t), ("invalid parameter"))
     // The queue entry is the attribute below its last bit.
     localparam ENTRY_W = ATTR_WIDTH - 1;
     dxa_lmem_attr_t wr_attr;
     assign wr_attr = dxa_lmem_attr_t'(bank_wr_attr);
     wire [ENTRY_W-1:0] done_fire_bar = bank_wr_attr[ENTRY_W-1:0];
-`else
-    wire [BAR_ADDR_W-1:0] done_fire_bar = bank_wr_attr[BAR_ADDR_W-1:0];
-`endif
 
     // ════════════════════════════════════════════════════════════════════
     // Release-event FIFO.
@@ -69,22 +63,14 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // never fires releases faster than 1/cycle, so a per-cycle drain rate
     // ≥ 1/2 keeps the FIFO bounded. An assertion catches overflow.
     // ════════════════════════════════════════════════════════════════════
-`ifdef DXA_MBAR_ENABLE
     wire [ENTRY_W-1:0] fifo_dout;
-`else
-    wire [BAR_ADDR_W-1:0] fifo_dout;
-`endif
     wire fifo_empty;
     wire fifo_full;
     wire fifo_push = done_fire;
-`ifdef DXA_MBAR_ENABLE
     dxa_lmem_attr_t head;
     assign head = dxa_lmem_attr_t'({1'b1, fifo_dout});
     wire compl_fire = compl_bus_if.req_valid && compl_bus_if.req_ready;
     wire fifo_pop  = (txbar_bus_if.valid && txbar_bus_if.ready) || compl_fire;
-`else
-    wire fifo_pop  = txbar_bus_if.valid && txbar_bus_if.ready;
-`endif
 
     // DEPTH must be a power of 2 and >= 2 (the queue's ALM_FULL defaults to
     // DEPTH-1, which fails its `ALM_FULL > 0` static assert at DEPTH=1).
@@ -92,11 +78,7 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // backpressure granularity.
     localparam FIFO_DEPTH = (`VX_CFG_NUM_WARPS < 2) ? 2 : `VX_CFG_NUM_WARPS;
     VX_fifo_queue #(
-    `ifdef DXA_MBAR_ENABLE
         .DATAW  (ENTRY_W),
-    `else
-        .DATAW  (BAR_ADDR_W),
-    `endif
         .DEPTH  (FIFO_DEPTH),
         .LUTRAM (1)
     ) compl_fifo (
@@ -113,7 +95,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         `UNUSED_PIN (size)
     );
 
-`ifdef DXA_MBAR_ENABLE
     assign full = fifo_full;
 
     // Legacy entries release their barrier; mbarrier entries become a
@@ -160,11 +141,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     `RUNTIME_ASSERT(~compl_fire || ((mbar_ba >= blk_lo) && (mbar_ba < blk_hi)),
         ("%t: *** %s mbarrier offset outside the block: byte offset 0x%0h, slot=%0d block=[0x%0h, 0x%0h)",
          $time, INSTANCE_ID, mbar_ba, head.slot, blk_lo, blk_hi))
-`else
-    assign txbar_bus_if.valid        = ~fifo_empty;
-    assign txbar_bus_if.data.addr    = fifo_dout;
-    assign txbar_bus_if.data.is_done = 1'b1;
-`endif
 
     `RUNTIME_ASSERT(~(fifo_push && fifo_full),
         ("%t: %s overflow — multicast release FIFO full, event for bar=0x%0h would be dropped",
@@ -177,7 +153,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 $time, INSTANCE_ID, bank_wr_fire, bank_wr_attr, is_last, done_fire,
                 fifo_empty, txbar_bus_if.valid, txbar_bus_if.ready))
         end
-    `ifdef DXA_MBAR_ENABLE
         if (txbar_bus_if.valid && txbar_bus_if.ready && !reset) begin
             `TRACE(2, ("%t: %s: ACCEPTED bar_addr=0x%0h\n",
                 $time, INSTANCE_ID, txbar_bus_if.data.addr))
@@ -186,13 +161,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             `TRACE(2, ("%t: %s: ACCEPTED complete_tx off=0x%0h, bytes=%0d\n",
                 $time, INSTANCE_ID, head.payload[DXA_MBAR_OFF_W-1:0], head.tx_bytes))
         end
-    `else
-        if (fifo_pop && !reset) begin
-            `TRACE(2, ("%t: %s: ACCEPTED bar_addr=0x%0h\n",
-                $time, INSTANCE_ID, txbar_bus_if.data.addr))
-        end
-    `endif
-    `ifdef DXA_MBAR_ENABLE
         if (~reset && txbar_bus_if.valid && txbar_bus_if.ready) begin
             $write("DXA_TL,%0d,DONE_DETECT,%s,bar=%0d\n",
                 $time, INSTANCE_ID, txbar_bus_if.data.addr);
@@ -204,12 +172,6 @@ module VX_dxa_completion import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         if (~reset && fifo_full) begin
             $write("DXA_TL,%0d,QUEUE_FULL,%s\n", $time, INSTANCE_ID);
         end
-    `else
-        if (~reset && fifo_pop) begin
-            $write("DXA_TL,%0d,DONE_DETECT,%s,bar=%0d\n",
-                $time, INSTANCE_ID, txbar_bus_if.data.addr);
-        end
-    `endif
     end
 `endif
 endmodule

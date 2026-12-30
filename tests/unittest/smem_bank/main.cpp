@@ -30,10 +30,6 @@
 using namespace vortex;
 using namespace sm_sram_cases;
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "the smem_bank twin tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t NB = VX_CFG_NUM_LSU_BLOCKS;
 constexpr uint32_t NL = VX_CFG_NUM_LSU_LANES;
 constexpr uint32_t WORD_SIZE = LSU_WORD_SIZE;
@@ -305,7 +301,6 @@ public:
         rout.pop();
       }
     }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     for (uint32_t k = 0; k < VX_CFG_LMEM_NUM_BANKS; ++k) {
       auto& m = sram_->MbarEvtOut.at(k);
       while (!m.empty()) {
@@ -313,8 +308,6 @@ public:
         m.pop();
       }
     }
-#endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     for (uint32_t k = 0; k < 3; ++k) {
       auto& c = sram_->CommitOut.at(k);
       while (!c.empty()) {
@@ -322,13 +315,11 @@ public:
         c.pop();
       }
     }
-#endif
     ++now_;
     return ev;
   }
 
 private:
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   static MemOp mbar_memop(uint32_t op) {
     switch (op) {
     case mbar_ref::OP_ARRIVE:      return MemOp::MBAR_ARRIVE;
@@ -339,15 +330,12 @@ private:
     default:                       return MemOp::MBAR_TRY_WAIT;
     }
   }
-#endif
 
   static LsuReq lsu_req(const Req& r, uint32_t tag) {
     LsuReq q(NL);
     q.op = (r.kind == K_ST) ? MemOp::ST : (r.kind == K_ADD) ? MemOp::AMO_ADD : (r.kind == K_CAS) ? MemOp::AMO_CAS : MemOp::LD;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     if (is_mbar(r))
       q.op = mbar_memop(r.mop);
-#endif
     q.tag = tag;
     for (uint32_t i = 0; i < NL; ++i) {
       if (!(r.mask >> i & 1))
@@ -362,9 +350,7 @@ private:
         q.amo_cmp[i] = (lane_cmp<WORD_SIZE>(r, i) >> ((r.addr[i] % WORD_SIZE) * 8)) &
                        ((r.bytes >= 8) ? ~0ull : ((1ull << (r.bytes * 8)) - 1));
     }
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     q.flags.lacc = r.lacc;
-#endif
     return q;
   }
 
@@ -537,11 +523,7 @@ int main(int argc, char** argv) {
   std::printf("sm_sram (SimX): %u blocks x %u lanes, banks %u x %u B, seed %u\n", NB, NL, VX_CFG_LMEM_NUM_BANKS,
               VX_CFG_LMEM_BANK_BYTES, seed);
   SimxDriver d;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   const bool lacc_ok = true;
-#else
-  const bool lacc_ok = false;
-#endif
   Runner<SimxDriver, WORD_SIZE> run(d, NL, NB, csv, lacc_ok);
   int rc = run.run(seed, nrand, unified, directed);
   if (csv)

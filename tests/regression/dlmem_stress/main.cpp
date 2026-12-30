@@ -23,7 +23,7 @@
 //   -r seed  the seed (default 1)
 //   -d       a DXA copy into each block's own local memory every phase
 //            (a device built with VX_CFG_EXT_DXA_ENABLE); built with
-//            VX_CFG_EXT_MBAR_ENABLE too, also a copy into the next rank's
+//            VX_CFG_EXT_DXA_ENABLE too, also a copy into the next rank's
 //            local memory through the window, completing on an mbarrier
 //            there, in the first phase and after each cluster.sync() phase
 //            end; the receiver waits for it and checks it before its phase end
@@ -118,11 +118,7 @@ void parse_args(int argc, char** argv) {
 }
 
 uint32_t dxa_flags() {
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   return use_dxa ? FLAG_DXA | FLAG_RDXA : 0;
-#else
-  return use_dxa ? FLAG_DXA : 0;
-#endif
 }
 
 uint64_t footprint(uint32_t lmem) {

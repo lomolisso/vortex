@@ -34,7 +34,7 @@
 // packets: global memory and the destination block must match dxa_ref.h byte
 // for byte, the line writes, atomics, packets, local-memory reads and fences
 // must be the counts of the token walk, and every bulk_group operation must
-// report one read_done and one write_done, the last after its final response.
+// report one read_done and one write_done, the last after its final request.
 
 #include <iostream>
 #include <cassert>
@@ -51,11 +51,9 @@
 #include <string>
 #include <VX_config.h>
 #include <VX_types.h>
-#if defined(VX_CFG_EXT_MBAR_ENABLE)
 #include <dxa_ref.h>
 namespace dxa_ref = vortex::dxa_ref;
 namespace amo_ref = vortex::amo_ref;
-#endif
 #include "VVX_dxa_core_top.h"
 #include "verilated.h"
 #ifdef VCD_OUTPUT
@@ -105,226 +103,6 @@ static void reset_dut(int cycles = 4) {
     dut->reset = 0;
 }
 
-#if !defined(VX_CFG_EXT_MBAR_ENABLE)
-
-static constexpr int log2_up(int n) {
-    int b = 0;
-    while ((1 << b) < n) ++b;
-    return b;
-}
-
-// Field positions of dxa_req_data_t (packed, first field on top) in a build
-// without DXA mbarriers: cta_mask, coords[0..4], meta, smem_addr, ...
-static constexpr int REQ_MASK_LSB = 0;
-static constexpr int REQ_META_LSB = VX_CFG_NUM_WARPS + 5 * 32;
-static constexpr int REQ_SMEM_LSB = REQ_META_LSB + 32;
-
-static constexpr int CL_BYTES   = VX_CFG_L1_LINE_SIZE;
-static constexpr int WORD_BYTES = VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
-// A local-memory write's attribute: {last, barrier address}.
-static constexpr int BAR_W  = log2_up(VX_CFG_NUM_WARPS) + log2_up(VX_CFG_NUM_BARRIERS);
-static constexpr int ATTR_W = (BAR_W > 0 ? BAR_W : 1) + 1;
-
-template <typename W>
-static void set_bits(W& w, int lsb, int width, uint64_t value) {
-    for (int i = 0; i < width; ++i) {
-        int b = lsb + i;
-        uint32_t bit = (value >> i) & 1;
-        w[b / 32] = (w[b / 32] & ~(1u << (b % 32))) | (bit << (b % 32));
-    }
-}
-
-static void dcr_write(uint32_t addr, uint32_t data) {
-    dut->dcr_req_valid = 1;
-    dut->dcr_req_rw    = 1;
-    dut->dcr_req_addr  = addr;
-    dut->dcr_req_data  = data;
-    clock_cycle();
-    dut->dcr_req_valid = 0;
-    dut->dcr_req_rw    = 0;
-}
-
-struct LmemWr {
-    uint32_t addr;
-    uint32_t attr;
-    std::vector<uint32_t> data;
-};
-
-static uint32_t gmem_word(uint64_t line, int w) {
-    return uint32_t((line << 8) | uint32_t(w)) ^ 0x5a000000u;
-}
-
-static uint32_t attr_last(uint32_t attr) { return (attr >> (ATTR_W - 1)) & 1; }
-static uint32_t attr_bar(uint32_t attr)  { return attr & ((1u << (ATTR_W - 1)) - 1); }
-
-// One legacy multicast of a 1D tile into smem_addr; returns every
-// local-memory write in issue order.
-static std::vector<LmemWr> run_copy(uint32_t cta_mask, uint32_t smem_addr, uint32_t meta, uint32_t expected) {
-    std::vector<LmemWr> wrs;
-    std::deque<uint64_t> gline;
-    std::deque<uint32_t> gtag;
-    std::deque<int>      gdelay;
-
-    for (size_t i = 0; i < sizeof(dut->dxa_req_data) / sizeof(dut->dxa_req_data[0]); ++i)
-        dut->dxa_req_data[i] = 0;
-    set_bits(dut->dxa_req_data, REQ_MASK_LSB, VX_CFG_NUM_WARPS, cta_mask);
-    set_bits(dut->dxa_req_data, REQ_META_LSB, 32, meta);
-    set_bits(dut->dxa_req_data, REQ_SMEM_LSB, VX_CFG_LMEM_LOG_SIZE, smem_addr);
-    dut->dxa_req_valid  = 1;
-    dut->lmem_req_ready = ~0u;
-    dut->gmem_req_ready = ~0u;
-
-    for (int cyc = 0; cyc < 5000 && wrs.size() < expected; ++cyc) {
-        // Responses, in order, a fixed latency after their request.
-        bool rsp = !gline.empty() && gdelay.front() <= 0;
-        dut->gmem_rsp_valid = rsp;
-        if (rsp) {
-            for (int w = 0; w < CL_BYTES / 4; ++w)
-                dut->gmem_rsp_data[w] = gmem_word(gline.front(), w);
-            dut->gmem_rsp_tag = gtag.front();
-        }
-        dut->eval();
-        bool req_taken = dut->dxa_req_valid && dut->dxa_req_ready;
-        if (dut->gmem_req_valid & 1) {
-            gline.push_back(dut->gmem_req_addr);
-            gtag.push_back(dut->gmem_req_tag);
-            gdelay.push_back(6);
-        }
-        if (rsp && (dut->gmem_rsp_ready & 1)) {
-            gline.pop_front();
-            gtag.pop_front();
-            gdelay.pop_front();
-        }
-        if (dut->lmem_req_valid & 1) {
-            LmemWr wr;
-            wr.addr = dut->lmem_req_addr;
-            wr.attr = dut->lmem_req_attr;
-            for (int w = 0; w < WORD_BYTES / 4; ++w)
-                wr.data.push_back(dut->lmem_req_data[w]);
-            wrs.push_back(wr);
-        }
-        clock_cycle();
-        if (req_taken) dut->dxa_req_valid = 0;
-        for (auto& d : gdelay) --d;
-    }
-    dut->gmem_rsp_valid = 0;
-    for (int i = 0; i < 50; ++i) {
-        dut->eval();
-        if (dut->lmem_req_valid & 1) {
-            printf("unexpected local-memory write after the copy\n");
-            wrs.push_back({});
-        }
-        clock_cycle();
-    }
-    return wrs;
-}
-
-// Receiver of bit r (the set bits in increasing order, one per word) takes
-// every tile word at base + r * stride_words, and its one last write releases
-// bar0 + r * bar_step.
-static bool check_copy(const char* name, uint32_t mask, const std::vector<LmemWr>& wrs,
-                       uint32_t base_word, uint32_t stride_words, uint32_t tile_words,
-                       uint32_t bar0, uint32_t bar_step, uint64_t gline0) {
-    std::vector<int> rcv;
-    for (int r = 0; r < VX_CFG_NUM_WARPS; ++r) {
-        if (mask & (1u << r))
-            rcv.push_back(r);
-    }
-    if (wrs.size() != rcv.size() * tile_words) {
-        printf("%s: %zu local-memory writes, expected %zu\n", name, wrs.size(), rcv.size() * tile_words);
-        return false;
-    }
-    std::map<int, int> released;
-    for (size_t i = 0; i < wrs.size(); ++i) {
-        int r = rcv[i % rcv.size()];
-        const auto& wr = wrs[i];
-        uint32_t blk = base_word + r * stride_words;
-        uint32_t k = wr.addr - blk;
-        if (k >= tile_words) {
-            printf("%s: write %zu (bit %d) at word 0x%x, outside its block at word 0x%x\n",
-                   name, i, r, wr.addr, blk);
-            return false;
-        }
-        uint32_t byte_off = k * WORD_BYTES;
-        uint64_t line = gline0 + byte_off / CL_BYTES;
-        for (int w = 0; w < WORD_BYTES / 4; ++w) {
-            uint32_t exp = gmem_word(line, (byte_off % CL_BYTES) / 4 + w);
-            if (wr.data[w] != exp) {
-                printf("%s: write %zu (bit %d) word %u lane %d: 0x%08x, expected 0x%08x\n",
-                       name, i, r, k, w, wr.data[w], exp);
-                return false;
-            }
-        }
-        if (attr_last(wr.attr)) {
-            if (released.count(r)) {
-                printf("%s: bit %d released twice\n", name, r);
-                return false;
-            }
-            released[r] = 1;
-            uint32_t bar = attr_bar(wr.attr);
-            if (bar != bar0 + r * bar_step) {
-                printf("%s: bit %d releases barrier 0x%x, expected 0x%x\n", name, r, bar, bar0 + r * bar_step);
-                return false;
-            }
-        }
-    }
-    if (released.size() != rcv.size()) {
-        printf("%s: %zu receivers released, expected %zu\n", name, released.size(), rcv.size());
-        return false;
-    }
-    printf("%s: %zu writes to %zu receivers OK\n", name, wrs.size(), rcv.size());
-    return true;
-}
-
-static bool run_multicast() {
-    // Descriptor 0: a 1D tile of 32 four-byte elements, 1 KB destination stride.
-    const uint32_t tile_elems  = 32;
-    const uint32_t smem_stride = 0x400;
-    const uint64_t gbase       = 0x10000;
-    const uint32_t d           = VX_DCR_DXA_DESC_BASE;
-    dcr_write(d + VX_DCR_DXA_DESC_BASE_LO_OFF, uint32_t(gbase));
-    dcr_write(d + VX_DCR_DXA_DESC_BASE_HI_OFF, 0);
-    dcr_write(d + VX_DCR_DXA_DESC_SIZE0_OFF, 4096);
-    dcr_write(d + VX_DCR_DXA_DESC_META_OFF, 1u | (2u << 3)); // rank 1, 4-byte elements, row-major
-    dcr_write(d + VX_DCR_DXA_DESC_TILESIZE01_OFF, tile_elems);
-    dcr_write(d + VX_DCR_DXA_DESC_CFILL_OFF, 0);
-    dcr_write(d + VX_DCR_DXA_DESC_SMEM_STRIDE_OFF, smem_stride);
-    for (int i = 0; i < 4; ++i)
-        clock_cycle();
-
-    const uint32_t smem_addr  = 0x100;
-    const uint32_t meta       = 0x80000000u | (1u << (4 + 8)); // descriptor 0, barrier 1 of warp 0
-    const uint32_t tile_words = tile_elems * 4 / WORD_BYTES;
-    const uint32_t base_word  = smem_addr / WORD_BYTES;
-    const uint32_t sw         = smem_stride / WORD_BYTES;
-    const uint64_t gline0     = gbase / CL_BYTES;
-
-    // A dense pair gives the barrier of bit 0 and the step per bit.
-    auto dense = run_copy(0x3, smem_addr, meta, 2 * tile_words);
-    uint32_t bar0 = 0, bar1 = 0;
-    for (size_t i = 0; i < dense.size(); ++i) {
-        if (attr_last(dense[i].attr)) {
-            if (i % 2 == 0) bar0 = attr_bar(dense[i].attr);
-            else            bar1 = attr_bar(dense[i].attr);
-        }
-    }
-    uint32_t step = bar1 - bar0;
-    bool ok = check_copy("mcast-0x3", 0x3, dense, base_word, sw, tile_words, bar0, step, gline0);
-    for (uint32_t m : {0x5u, 0xfu, 0xau, 0x9u, 0x6u}) {
-        if (m >> VX_CFG_NUM_WARPS)
-            continue;
-        char name[32];
-        snprintf(name, sizeof(name), "mcast-0x%x", m);
-        auto wrs = run_copy(m, smem_addr, meta, __builtin_popcount(m) * tile_words);
-        ok = check_copy(name, m, wrs, base_word, sw, tile_words, bar0, step, gline0) && ok;
-    }
-    return ok;
-}
-
-#endif
-
-#if defined(VX_CFG_EXT_MBAR_ENABLE)
-
 static constexpr int clog2(int n) {
     int b = 0;
     while ((1 << b) < n) ++b;
@@ -335,7 +113,7 @@ static constexpr int max2(int a, int b) { return a > b ? a : b; }
 
 static constexpr int LMEM_LOG   = VX_CFG_LMEM_LOG_SIZE;
 static constexpr int LMEM_BYTES = 1 << LMEM_LOG;
-static constexpr int WORD_BYTES = VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
+static constexpr int WORD_BYTES = VX_CFG_LMEM_NUM_BANKS * VX_CFG_LMEM_BANK_BYTES;
 static constexpr int NW_W       = up1(clog2(VX_CFG_NUM_WARPS));
 static constexpr int NCC        = max2(1, VX_CFG_NUM_CORES / VX_CFG_SOCKET_SIZE) * VX_CFG_SOCKET_SIZE;
 static constexpr int CORE_W     = up1(clog2(NCC));
@@ -596,7 +374,10 @@ static constexpr int R_PF     = R_OFFS + 48;
 static constexpr int R_BLOAD  = R_PF + 1;
 static constexpr int R_TLOAD  = R_BLOAD + 1;
 static constexpr int R_END    = R_TLOAD + 1;
-static constexpr int CL       = VX_CFG_L1_LINE_SIZE;
+static constexpr int CL       = VX_CFG_L1_LINE_SIZE;   // the engine's block
+// The global-memory port is one L1 line wide; a request touches one block of it.
+static constexpr int GLINE    = VX_CFG_DCACHE_LINE_SIZE;
+static constexpr int GPARTS   = GLINE / CL;
 
 template <typename T>
 static int port_width(int width) {
@@ -688,28 +469,16 @@ static std::function<void()> g_after_program;
 static std::function<bool(uint64_t)> g_map_gate;   // true: no map line is answered this cycle
 static uint64_t g_dcr_held = 0, g_dcr_taken = 0;   // map responses presented with a slot DCR write
 
-// With the H100 front end a worker pipelines its G->S copies: lines are written
+// A worker pipelines its G->S copies: lines are written
 // as they arrive and copies complete in any order, stores of one bulk group
 // overlap, and a launch (the kernel-argument pointer's KMU writes) also empties
 // the level-2 map cache, which then reads the parameter window at PARAM_WIN.
-#ifdef VX_CFG_H100_FE_ENABLE
-static constexpr bool FE = true;
 static constexpr uint64_t PARAM_WIN = 0x50000000ull;
 static const std::vector<std::pair<uint32_t, uint32_t>> LAUNCH = {
     {VX_DCR_KMU_STARTUP_ARG0, uint32_t(PARAM_WIN)}, {VX_DCR_KMU_STARTUP_ARG1, uint32_t(PARAM_WIN >> 32)}};
-#else
-static constexpr bool FE = false;
-static constexpr uint64_t PARAM_WIN = 0;
-static const std::vector<std::pair<uint32_t, uint32_t>> LAUNCH = {{VX_DCR_KMU_STATE_BEGIN, 0}};
-#endif
 static bool win_line(uint64_t line) {
-#ifdef VX_CFG_H100_FE_ENABLE
     uint64_t a = line * VX_CFG_L1_LINE_SIZE;
     return a + VX_CFG_L1_LINE_SIZE > PARAM_WIN && a < PARAM_WIN + VX_CFG_TMAP_PARAM_BYTES;
-#else
-    (void)line;
-    return false;
-#endif
 }
 
 static dxa_ref::Desc ref_desc(const Xfer& x) {
@@ -845,15 +614,37 @@ static void load_xfer(uint32_t slot, const Xfer& x) {
     dut->dxa_req_valid = 1;
 }
 
+// The block (in CL bytes) a read asks for: its byte enables pick it out of the
+// port's line. False if they are not one whole block.
+static bool req_block(uint64_t& block) {
+    int first = -1, n = 0;
+    for (int b = 0; b < GLINE; ++b) {
+        if (port_bit(dut->gmem_req_byteen, b)) {
+            if (first < 0) first = b;
+            ++n;
+        }
+    }
+    block = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(GLINE)) * GPARTS + (first < 0 ? 0 : first / CL);
+    bool whole = (n == CL) && (first % CL == 0);
+    for (int b = 0; whole && b < CL; ++b)
+        whole = port_bit(dut->gmem_req_byteen, first + b);
+    return whole;
+}
+
 struct GRsp {
     uint64_t line;
     uint64_t tag;
     uint64_t due;
 };
 
+static bool g_quiet = false;   // only failures are printed
+
 // Runs the transfers back to back (or one at a time with `serial`) and
-// checks the local-memory image, the completions and the reads.
-static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, int max_lat, bool serial = false) {
+// checks the local-memory image, the completions and the reads. With `shared_bar`
+// streamed copies keep a barrier they share: copies whose completions look the same
+// are then checked as one group.
+static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, int max_lat, bool serial = false,
+                       bool shared_bar = false) {
     std::vector<uint8_t> mem(LMEM_BYTES), ref(LMEM_BYTES);
     for (int i = 0; i < LMEM_BYTES; ++i)
         mem[i] = ref[i] = pattern(i);
@@ -863,10 +654,15 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
     // The transfer that writes each byte, -1 none, -2 several; clash: two of them write different values.
     std::vector<int> owner(LMEM_BYTES, -1);
     std::vector<bool> clash(LMEM_BYTES, false);
+    std::set<uint32_t> mbars;
     for (size_t xi = 0; xi < xs.size(); ++xi) {
         auto& x = xs[xi];
         if (x.tmop || x.kmu)
             continue;
+        // Streamed copies overtake each other: only a barrier of its own ties a completion to its copy.
+        if (!serial && !shared_bar && !x.prefetch)
+            while (!mbars.insert(x.mbar).second)
+                ++x.mbar;
         if (!x.bload && !x.bytes && !x.rank0) {
             const char* bad = dxa_ref::check_tensor(ref_desc(x), x.smem - x.blk_base, x.prefetch);
             if (bad) {
@@ -915,15 +711,30 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
     for (auto& x : xs)
         nrcv.push_back((x.prefetch || x.tmop || x.kmu) ? 0 : (x.mc_mask ? __builtin_popcount(x.mc_mask) : 1));
 
-    // With the front end streamed copies run in any order: no byte may get two different values.
-    if (FE && !serial) {
+    // Streamed copies run in any order: no byte may get two different values.
+    if (!serial) {
         for (int i = 0; i < LMEM_BYTES; ++i)
             if (clash[i]) {
                 printf("%s: streamed transfers write different values to 0x%x\n", name, i);
                 return false;
             }
     }
-    std::vector<uint32_t> xdone(xs.size(), 0);   // completions seen per transfer
+    // Transfers whose completions carry equal attributes form one group, named by its first.
+    std::vector<size_t> grp(xs.size());
+    std::vector<uint32_t> gdue(xs.size(), 0), gdone(xs.size(), 0);   // completions due and seen per group
+    for (size_t i = 0; i < xs.size(); ++i)
+        grp[i] = i;
+    for (size_t i = 0; i < dones.size(); ++i) {
+        const auto& d = dones[i];
+        for (size_t j = 0; shared_bar && j < i; ++j) {
+            const auto& e = dones[j];
+            if (e.mbar == d.mbar && e.tx == d.tx && e.slot == d.slot && e.gen == d.gen) {
+                grp[d.xi] = grp[e.xi];
+                break;
+            }
+        }
+        ++gdue[grp[d.xi]];
+    }
     std::vector<bool> matched(dones.size(), false);
 
     for (size_t i = 0; i < xs.size(); ++i)
@@ -954,6 +765,10 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
                 dut->dxa_req_valid = 0;
                 return;
             } else {
+                // These cycles are outside the loop's memory model, so nothing may leave the core in them.
+                dut->lmem_req_ready = 0;
+                dut->gmem_req_ready = 0;
+                dut->gmem_rsp_valid = 0;
                 for (auto& w : LAUNCH)
                     dcr_write(w.first, w.second);
             }
@@ -996,11 +811,14 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
             uint8_t mb[256];
             bool is_map = tm_line(r.line, mb);
             map_rsp = is_map;
+            // The line's other blocks carry junk.
+            for (int w = 0; w < GLINE / 4; ++w)
+                dut->gmem_rsp_data[w] = 0xdeadbeef;
             for (int w = 0; w < CL / 4; ++w) {
                 uint32_t v = 0;
                 for (int b = 0; b < 4; ++b)
                     v |= uint32_t(is_map ? mb[w * 4 + b] : gmem_byte(r.line * CL + w * 4 + b)) << (8 * b);
-                dut->gmem_rsp_data[w] = v;
+                dut->gmem_rsp_data[int(r.line % GPARTS) * (CL / 4) + w] = v;
             }
             port_set(dut->gmem_rsp_tag, 0, 64, r.tag);
         }
@@ -1026,7 +844,11 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
             if (dut->gmem_rsp_ready & 1) ++g_dcr_taken; else ++g_dcr_held;
         }
         if ((dut->gmem_req_valid & 1) && (dut->gmem_req_ready & 1)) {
-            uint64_t line = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(CL));
+            uint64_t line = 0;
+            if (!req_block(line)) {
+                printf("%s: a read's byte enables are not one block\n", name);
+                ok = false;
+            }
             uint64_t tag  = port_bits(dut->gmem_req_tag, 0, 64);
             if (tm_line(line, nullptr)) {
                 ++map_reads;
@@ -1062,7 +884,7 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
                     uint32_t w = dut->lmem_req_data[b / 4];
                     mem[addr * WORD_BYTES + b] = uint8_t(w >> (8 * (b % 4)));
                     int o = owner[addr * WORD_BYTES + b];
-                    if (o >= 0 && nrcv[o] && xdone[o] == nrcv[o]) {
+                    if (o >= 0 && nrcv[o] && gdone[grp[o]] == gdue[grp[o]]) {
                         printf("%s: transfer %d writes 0x%x after its completion\n", name, o, addr * WORD_BYTES + b);
                         ok = false;
                     }
@@ -1080,10 +902,9 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
                         && field(attr, A_TX, LMEM_LOG + 1) == d.tx && field(attr, A_SLOT, NW_W) == d.slot
                         && field(attr, A_GEN, 4) == d.gen && !field(attr, A_REMOTE, 1);
                 };
-                // In order, or with the front end's pipelined copies the first unmatched equal one.
-                size_t di = lasts;
-                if (FE)
-                    for (di = 0; di < dones.size() && (matched[di] || !same(dones[di])); ++di) {}
+                // Pipelined copies complete in any order: the first unmatched equal one.
+                size_t di = 0;
+                while (di < dones.size() && (matched[di] || !same(dones[di]))) ++di;
                 if (lasts >= dones.size()) {
                     printf("%s: extra completion beat\n", name);
                     ok = false;
@@ -1096,7 +917,7 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
                 } else {
                     const auto& d = dones[di];
                     matched[di] = true;
-                    ++xdone[d.xi];
+                    ++gdone[grp[d.xi]];
                     if (!same(d)) {
                         printf("%s: completion %zu attr: mode=%lu mbar=0x%lx tx=%lu slot=%lu gen=%lu,"
                                " expected mbar=0x%x tx=%u slot=%u gen=%u\n",
@@ -1129,8 +950,13 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
             else
                 issue_next();
         }
+        // The pipelined front end accepts a request (busy low) while the one before still writes.
+        size_t due = 0;
+        for (size_t i = 0; i < next; ++i)
+            due += nrcv[i];
         bool quiet = (next >= xs.size()) && !launch_due && rsps.empty() && !dut->busy && (lasts == dones.size());
-        if (serial && !dut->dxa_req_valid && !launch_due && next < xs.size() && rsps.empty() && !dut->busy)
+        if (serial && !dut->dxa_req_valid && !launch_due && next < xs.size() && rsps.empty() && !dut->busy
+            && lasts == due)
             issue_next();
         else if (!serial && !dut->dxa_req_valid && !launch_due && next < xs.size())
             issue_next();
@@ -1152,7 +978,7 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
         ok = false;
     }
     // The last launch's window is read whole; each launch reads it at most once.
-    if (FE && launches) {
+    if (launches) {
         uint64_t wl = VX_CFG_TMAP_PARAM_BYTES / CL;
         if (win_seen.size() != wl || win_reads > launches * wl) {
             printf("%s: %zu window lines read since the last launch, %lu in all, expected %lu and at most %lu\n", name,
@@ -1177,7 +1003,7 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
     }
     if (bad)
         printf("%s: %d bytes differ\n", name, bad);
-    if (ok)
+    if (ok && !g_quiet)
         printf("%s: %zu transfers, %lu reads, %lu writes in %lu cycles OK\n", name, xs.size(),
                (unsigned long)reads, (unsigned long)writes, (unsigned long)cyc);
     return ok;
@@ -1460,7 +1286,7 @@ static constexpr int ZCW = VX_CFG_XLEN;
 static constexpr int ZCW = 0;
 #endif
 static constexpr int HART_W   = up1(clog2(VX_CFG_NUM_CLUSTERS * NCC) + clog2(VX_CFG_NUM_WARPS) + clog2(VX_CFG_NUM_THREADS));
-static constexpr int AMO_BITS = 1 + AOW + 1 + ZCW + HART_W;
+static constexpr int AMO_BITS = 1 + AOW + 1 + ZCW + HART_W + 1;   // amo_req_t, its pair flag on top
 static constexpr int ATTR_FENCE = 4 + AMO_BITS;
 // The store fields sit above the tensor-load ones: bg_seq, bg, then dxa_st_t up.
 static constexpr int BGSEQ_W    = clog2(VX_CFG_BULK_GROUPS);
@@ -1688,7 +1514,7 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
     std::deque<RdRsp> lrsps;
     size_t next = 0;
     uint64_t lreads = 0, gwrites = 0, gamos = 0, gfences = 0, pkts = 0, cyc = 0, idle = 0;
-    uint64_t last_perf = 0;       // last fence/AMO response given
+    uint64_t last_acc = 0;        // last fence/AMO taken
     std::vector<std::pair<uint32_t, uint32_t>> evts;   // (bits, cycle)
     size_t bg_ops = 0;
     for (auto& s : ss) bg_ops += dxa_ref::is_bulk_group(s.kind);
@@ -1746,25 +1572,31 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
         if (lrsp)
             lrsps.pop_front();
         if ((dut->gmem_req_valid & 1) && (dut->gmem_req_ready & 1)) {
-            uint64_t line = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(CL));
+            uint64_t line = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(GLINE));
             uint64_t tag  = port_bits(dut->gmem_req_tag, 0, 64);
             bool flush = port_bits(dut->gmem_req_attr, 0, 1);
             bool fence = port_bits(dut->gmem_req_attr, ATTR_FENCE, 1);
             bool amo   = port_bits(dut->gmem_req_attr, 4, 1);
             std::vector<int> be;
-            for (int b = 0; b < CL; ++b)
+            for (int b = 0; b < GLINE; ++b)
                 if (port_bit(dut->gmem_req_byteen, b)) be.push_back(b);
+            if (!be.empty() && be.front() / CL != be.back() / CL) {
+                printf("%s: a request touches two blocks\n", name);
+                ok = false;
+            }
             auto dbyte = [&](int b) { return uint8_t(dut->gmem_req_data[b / 4] >> (8 * (b % 4))); };
             if (dut->gmem_req_rw & 1) {
                 ++gwrites;
                 if (flush || amo) { printf("%s: a write with fence/atomic attributes\n", name); ok = false; }
-                for (int b : be) gget(gmem, line * CL + b) = dbyte(b);
+                for (int b : be) gget(gmem, line * GLINE + b) = dbyte(b);
             } else if (flush || fence) {
                 ++gfences;
                 if (!(flush && fence)) { printf("%s: fence without is_flush and is_fence\n", name); ok = false; }
+                last_acc = cyc;
                 grsps.push_back({tag, cyc + 2 + rnd() % (max_lat - 1)});
             } else if (amo) {
                 ++gamos;
+                last_acc = cyc;
                 uint32_t op  = uint32_t(port_bits(dut->gmem_req_attr, 5, AOW));
                 bool uns     = port_bits(dut->gmem_req_attr, 5 + AOW, 1);
                 uint32_t w   = uint32_t(be.size());
@@ -1773,7 +1605,7 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
                     printf("%s: atomic with byte enables of %u bytes at %d\n", name, w, be.empty() ? -1 : be[0]);
                     ok = false;
                 } else {
-                    uint64_t a = line * CL + be[0], old = 0, rhs = 0;
+                    uint64_t a = line * GLINE + be[0], old = 0, rhs = 0;
                     for (uint32_t b = 0; b < w; ++b) {
                         old |= uint64_t(gget(gmem, a + b)) << (8 * b);
                         rhs |= uint64_t(dbyte(be[0] + b)) << (8 * b);
@@ -1790,7 +1622,6 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
         }
         if (pick >= 0 && (dut->gmem_rsp_ready & 1)) {
             grsps.erase(grsps.begin() + pick);
-            last_perf = cyc;
         }
         if (dut->row_out_valid && dut->row_out_ready) {
             ++pkts;
@@ -1836,9 +1667,9 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
     if (pkts != exp_pkt) { printf("%s: %lu packets, expected %lu\n", name, (unsigned long)pkts, (unsigned long)exp_pkt); ok = false; }
     if (lreads != exp_rd) { printf("%s: %lu local-memory reads, expected %lu\n", name, (unsigned long)lreads, (unsigned long)exp_rd); ok = false; }
     // Completion events: one read_done and one write_done per bulk_group op, in
-    // order; with the front end the ops of one group overlap, so per group no
-    // write_done ahead of its read_done.
-    if (FE) {
+    // order; the ops of one group overlap, so per group no write_done ahead of
+    // its read_done.
+    {
         std::map<uint32_t, int> ops, rd, wr;
         for (auto& s : ss)
             if (dxa_ref::is_bulk_group(s.kind))
@@ -1864,37 +1695,14 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
                        o.first & ((1u << BGSEQ_W) - 1), rd[o.first], wr[o.first], o.second);
                 ok = false;
             }
-    } else {
-        size_t k = 0;
-        for (auto& s : ss) {
-            if (!dxa_ref::is_bulk_group(s.kind)) continue;
-            bool rd = false, wr = false;
-            while (k < evts.size() && !(rd && wr)) {
-                uint32_t v = evts[k].first;
-                uint32_t wid = v >> (2 + BGSEQ_W), seq = (v >> 2) & ((1u << BGSEQ_W) - 1);
-                if (wid != s.wid || seq != s.seq) {
-                    printf("%s: event wid %u seq %u, expected wid %u seq %u\n", name, wid, seq, s.wid, s.seq);
-                    ok = false;
-                }
-                if (((v >> 1) & 1) && rd) { printf("%s: second read_done\n", name); ok = false; }
-                if ((v & 1) && wr) { printf("%s: second write_done\n", name); ok = false; }
-                if ((v & 1) && !rd && !((v >> 1) & 1)) { printf("%s: write_done before read_done\n", name); ok = false; }
-                rd |= (v >> 1) & 1; wr |= v & 1;
-                ++k;
-            }
-            if (!rd || !wr) { printf("%s: op of seq %u: read_done %d write_done %d\n", name, s.seq, rd, wr); ok = false; }
-        }
-        for (; k < evts.size(); ++k) {
-            printf("%s: extra event 0x%x\n", name, evts[k].first);
-            ok = false;
-        }
     }
     {
-        // The last write_done comes after the last fence or atomic response.
+        // The writes are done once the port took them: the last write_done
+        // follows the last fence or atomic it took, whose answer it need not wait for.
         for (auto it = evts.rbegin(); it != evts.rend(); ++it) {
             if (it->first & 1) {
-                if ((gfences || gamos) && it->second <= last_perf) {
-                    printf("%s: write_done at %u, not after the last response at %lu\n", name, it->second, (unsigned long)last_perf);
+                if ((gfences || gamos) && it->second <= last_acc) {
+                    printf("%s: write_done at %u, not after the last fence or atomic taken at %lu\n", name, it->second, (unsigned long)last_acc);
                     ok = false;
                 }
                 break;
@@ -2113,13 +1921,8 @@ static constexpr int R_TM_ADDR = R_TM_RT + 1;
 static constexpr int R_TM_OP   = R_TM_ADDR + TM_TAG_W;
 static constexpr int R_TM_EN   = R_TM_OP + 2;
 static constexpr int R_TM_END  = R_TM_EN + 1;
-#ifdef VX_CFG_H100_FE_ENABLE
 static constexpr int TM_ENTRIES = VX_CFG_TMAP_L1_ENTRIES;
 static constexpr bool TM_LRU = VX_CFG_TMAP_L1_REPL == 1;
-#else
-static constexpr int TM_ENTRIES = 8;
-static constexpr bool TM_LRU = false;
-#endif
 static constexpr uint64_t TMAP_BASE = 0x40000000ull;
 
 // The 128-byte map in memory: the slot words, then words 22-23, then junk.
@@ -2207,7 +2010,7 @@ struct TmModel {
         rr = 0;
     }
     void read(uint64_t a) {
-        if (FE && l2.count(a))
+        if (l2.count(a))
             return;
         lines += ((a % CL) + 127) / CL + 1;
     }
@@ -2489,7 +2292,48 @@ static void run_negative(const char* which) {
     run_tensor(which, {f}, 100, 4, true);
 }
 
-#endif
+// Random streams of pipelined copies (swizzled, gathered, im2col, bulk), many with whole
+// rows out of bounds: a copy re-uses the context of the one before it while its first line
+// needs no memory. In every eighth stream all copies complete on one barrier.
+static bool run_ctx_stress() {
+    const uint32_t q = LMEM_BYTES / 4;
+    const uint64_t G = 0x100000;
+    int n = std::min(12, int((LMEM_BYTES - q) / 0x800)), bad = 0;
+    g_quiet = true;
+    for (int s = 0; s < 1500; ++s) {
+        rng_state = 7919u * (s + 1) + 13;
+        const bool shared = (s % 8 == 7);
+        std::vector<Xfer> v;
+        for (int i = 0; i < n; ++i) {
+            uint32_t k = rnd() % 5, dst = q + i * 0x800;
+            Xfer x;
+            x.esz = rnd() % 3; x.base = G + (rnd() % 64) * 0x1000; x.blk_base = q; x.mbar = 0x10 + (shared ? 0 : i);
+            x.cfill = (rnd() << 16) ^ rnd() ^ 0x01020304u;
+            if (k == 4) {
+                x.bload = true; x.esz = 3; x.bytes = 16 * (1 + rnd() % 20); x.smem = dst + 16 * (rnd() % 8);
+            } else if (k == 3) {
+                x.rank = 4; x.im2col = 1; x.size[0] = 8; x.size[1] = 5; x.size[2] = 4; x.size[3] = 2;
+                x.stride[0] = 32; x.stride[1] = 160; x.stride[2] = 640; x.cpp = 1 + rnd() % 8; x.ppc = 1 + rnd() % 30;
+                x.lower[0] = -1; x.lower[1] = -1; x.upper[1] = 1; x.c[1] = -int(rnd() % 3); x.c[2] = -int(rnd() % 3); x.c[3] = rnd() % 3;
+                x.smem = dst + ((rnd() % 128) << x.esz);
+            } else {
+                x.rank = 3; x.size[0] = 13; x.size[1] = 6; x.size[2] = 4; x.stride[0] = 64; x.stride[1] = 64 * 6;
+                x.tile[0] = 1 + rnd() % 8; x.tile[1] = 1 + rnd() % 4; x.tile[2] = 1 + rnd() % 3;
+                x.c[0] = int(rnd() % 16) - 4; x.c[1] = int(rnd() % 12) - 4; x.c[2] = int(rnd() % 6) - 1; x.il = 1;
+                if (k == 0) { x.swz = 1 + rnd() % 2; x.es[0] = 1; x.smem = dst + 128 * (rnd() % 4); }
+                else        { x.es[0] = 2 + rnd() % 3; x.smem = dst + ((rnd() % 128) << x.esz); }
+            }
+            x.name = "ctx" + std::to_string(k); v.push_back(x);
+        }
+        static const int pct[4] = {100, 90, 60, 30}, lat[5] = {2, 3, 12, 40, 120};
+        char nm[32]; snprintf(nm, sizeof(nm), "ctx-%d", s);
+        const int p = pct[rnd() % 4], l = lat[rnd() % 5];
+        if (!run_tensor(nm, v, p, l, false, shared)) ++bad;
+    }
+    g_quiet = false;
+    printf("CTX %d of 1500 streams failed, %d copies each\n", bad, n);
+    return bad == 0;
+}
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
@@ -2520,11 +2364,9 @@ int main(int argc, char** argv) {
     dut->gmem_req_ready = ~0ULL; // all ready
     dut->gmem_rsp_valid = 0;
     dut->lmem_req_ready = ~0ULL; // all ready
-#if defined(VX_CFG_EXT_MBAR_ENABLE)
     dut->lmem_rsp_valid = 0;
     dut->slot_stride    = 0x400;
     dut->row_out_ready  = 1;
-#endif
 
     reset_dut();
 
@@ -2533,9 +2375,6 @@ int main(int argc, char** argv) {
         clock_cycle();
 
     bool ok = true;
-#if !defined(VX_CFG_EXT_MBAR_ENABLE)
-    ok = run_multicast();
-#else
     dut->slot_stride = MC_STRIDE;
     if (const char* neg = std::getenv("DXA_NEGATIVE")) {
         run_negative(neg);
@@ -2545,10 +2384,10 @@ int main(int argc, char** argv) {
         ok = run_bulk_all();
         dut->slot_stride = MC_STRIDE;
         ok = run_tensor_all() && ok;
+        ok = run_ctx_stress() && ok;
         ok = run_store_all() && ok;
         ok = run_tmap_all() && ok;
     }
-#endif
 
     std::cout << (ok ? "PASSED" : "FAILED") << std::endl;
 

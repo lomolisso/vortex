@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_FE_ENABLE
-
 `include "VX_define.vh"
 
 // Uniform datapath: UR sources arrive broadcast in every lane, so each lane computes the
@@ -90,4 +88,3 @@ module VX_alu_uniform import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif

@@ -1,9 +1,6 @@
 # Test cases for `kernel`, drafted from regression.sh.in (review/collapse).
 category: kernel
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: isa-1

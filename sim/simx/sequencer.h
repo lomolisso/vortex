@@ -56,16 +56,10 @@ public:
   // the trap handler issues.
   void flush() { state_.reset(); }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // A release (.rl AMO or SC, BAR, mbarrier arrive) issues as [CFENCE, op].
   static bool is_release(const instr_trace_t* trace);
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // A 16-byte st.async or cp.async issues as two 8-byte ones: [low half, high half].
   static bool is_async_q(const instr_trace_t* trace);
-#else
-#line 62
-#endif
 
 protected:
   void on_reset();
@@ -75,17 +69,11 @@ private:
   // uop generator callback: (macro_instr, uop_index) -> Instr::Ptr
   using GenFn = std::function<Instr::Ptr(const Instr&, uint32_t)>;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // The release expander: the CFENCE, then the instruction itself.
   enum class Release { None, Fence, Op };
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // The 16-byte st.async / cp.async expander: the new low-half trace, then the
   // instruction's own trace rewritten as the high half.
   enum class QPair { None, Low, High };
-#else
-#line 75
-#endif
 
   struct State {
     bool     active;
@@ -94,14 +82,8 @@ private:
     GenFn    gen_fn;
     instr_trace_t* current_uop;
     uint64_t setup_cycle;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     Release  release = Release::None;
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     QPair    qpair = QPair::None;
-#else
-#line 86
-#endif
 
     State() : active(false), uop_index(0), uop_count(0), current_uop(nullptr), setup_cycle(~uint64_t(0)) {}
 
@@ -112,28 +94,16 @@ private:
       gen_fn = nullptr;
       current_uop = nullptr;
       setup_cycle = ~uint64_t(0);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
       release = Release::None;
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
       qpair = QPair::None;
-#else
-#line 99
-#endif
     }
   };
 
   Core* core_;
   State state_;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   PoolAllocator<Instr, 64>& instr_pool_;
   instr_trace_t* make_cfence(instr_trace_t* trace);
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   instr_trace_t* split_q(instr_trace_t* trace);
-#else
-#line 108
-#endif
   LsuUopGen lsu_uop_gen_;
 #ifdef VX_CFG_EXT_TCU_ENABLE
   TcuUopGen tcu_uop_gen_;

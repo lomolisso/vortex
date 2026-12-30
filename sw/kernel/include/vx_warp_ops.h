@@ -21,10 +21,6 @@
 #include <vx_fe_isa.h>
 #include <vx_intrinsics.h>
 
-#if !VX_CFG_H100_FE_ENABLED
-#error "vx_warp_ops.h needs the H100 front end (VX_CFG_H100_FE_ENABLE)"
-#endif
-
 #define __VX_WOP_STR2(x) #x
 #define __VX_WOP_STR(x) __VX_WOP_STR2(x)
 #define __VX_WOP_UR "x" __VX_WOP_STR(VX_FE_UR_WOP)

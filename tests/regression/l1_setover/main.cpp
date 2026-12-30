@@ -14,10 +14,6 @@
 
 #include "common.h"
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "l1_setover tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 namespace sr = vortex::l1_slot_ref;
 
 #define RT_CHECK(_expr)                                         \

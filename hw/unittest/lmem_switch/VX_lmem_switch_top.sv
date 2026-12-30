@@ -20,14 +20,9 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
     parameter GLOBAL_OUT_BUF    = 1,
     parameter LOCAL_OUT_BUF     = 1,
     parameter RSP_OUT_BUF       = 1,
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     parameter REMOTE_OUT_BUF    = 1,
     parameter `STRING ARBITER   = "R",
     localparam NUM_SIDES        = 3,
-`else
-    parameter `STRING ARBITER   = "P",
-    localparam NUM_SIDES        = 2,
-`endif
 
     localparam NUM_LANES        = `VX_CFG_NUM_LSU_LANES,
     localparam WORD_SIZE        = LSU_WORD_SIZE,
@@ -47,9 +42,7 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
     input  wire [NUM_LANES-1:0][WORD_WIDTH-1:0]     in_req_data,
     input  wire [NUM_LANES-1:0][WORD_SIZE-1:0]      in_req_byteen,
     input  wire [NUM_LANES-1:0]                     in_req_local,
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     input  wire [NUM_LANES-1:0]                     in_req_remote,
-`endif
     input  wire [NUM_LANES-1:0]                     in_req_amo,
     input  wire [NUM_LANES-1:0][AMO_OP_WIDTH-1:0]   in_req_amo_op,
     input  wire [TAG_VALUE_WIDTH-1:0]               in_req_tag,
@@ -70,9 +63,7 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
     output wire [NUM_SIDES-1:0][NUM_LANES-1:0][WORD_WIDTH-1:0] out_req_data,
     output wire [NUM_SIDES-1:0][NUM_LANES-1:0][WORD_SIZE-1:0] out_req_byteen,
     output wire [NUM_SIDES-1:0][NUM_LANES-1:0]            out_req_local,
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     output wire [NUM_SIDES-1:0][NUM_LANES-1:0]            out_req_remote,
-`endif
     output wire [NUM_SIDES-1:0][NUM_LANES-1:0]            out_req_amo,
     output wire [NUM_SIDES-1:0][NUM_LANES-1:0][AMO_OP_WIDTH-1:0] out_req_amo_op,
     output wire [NUM_SIDES-1:0][TAG_VALUE_WIDTH-1:0]      out_req_tag,
@@ -88,7 +79,7 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
     // main.cpp derives these widths from VX_config.h.
     `STATIC_ASSERT (ADDR_WIDTH == `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(`VX_CFG_XLEN / 8),
         ("lmem_switch_top: address width differs from the testbench's"))
-    `STATIC_ASSERT (TAG_VALUE_WIDTH == `CLOG2(`VX_CFG_LSU_PENDING_SIZE),
+    `STATIC_ASSERT (TAG_VALUE_WIDTH == `CLOG2(2 * `VX_CFG_LSU_PENDING_SIZE),
         ("lmem_switch_top: tag width differs from the testbench's"))
     `STATIC_ASSERT ($bits(amo_op_e) == AMO_OP_WIDTH,
         ("lmem_switch_top: amo_op_e is %0d bits, the testbench packs %0d", $bits(amo_op_e), AMO_OP_WIDTH))
@@ -110,9 +101,7 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
         always @(*) begin
             attr = '0;
             attr.is_addr_local = in_req_local[i];
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             attr.is_addr_remote = in_req_remote[i];
-        `endif
             attr.amo.amo_valid = in_req_amo[i];
             attr.amo.amo_op    = amo_op_e'(in_req_amo_op[i]);
             attr.amo.hart_id   = HART_ID_WIDTH'(i);
@@ -151,9 +140,7 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
             mem_bus_attr_t attr;
             assign attr = mem_bus_attr_t'(out_if[s].req_data.user[i]);
             assign out_req_local[s][i]  = attr.is_addr_local;
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             assign out_req_remote[s][i] = attr.is_addr_remote;
-        `endif
             assign out_req_amo[s][i]    = attr.amo.amo_valid;
             assign out_req_amo_op[s][i] = attr.amo.amo_op;
             `UNUSED_VAR (attr)
@@ -170,18 +157,14 @@ module VX_lmem_switch_top import VX_gpu_pkg::*; #(
         .GLOBAL_OUT_BUF (GLOBAL_OUT_BUF),
         .LOCAL_OUT_BUF  (LOCAL_OUT_BUF),
         .RSP_OUT_BUF    (RSP_OUT_BUF),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .REMOTE_OUT_BUF (REMOTE_OUT_BUF),
-    `endif
         .ARBITER        (ARBITER)
     ) lmem_switch (
         .clk           (clk),
         .reset         (reset),
         .lsu_in_if     (lsu_in_if),
         .global_out_if (out_if[0]),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .remote_out_if (out_if[2]),
-    `endif
         .local_out_if  (out_if[1])
     );
 

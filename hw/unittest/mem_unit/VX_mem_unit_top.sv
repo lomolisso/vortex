@@ -15,11 +15,15 @@
 
 module VX_mem_unit_top import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
-    parameter LSU_WORD_WIDTH = LSU_WORD_SIZE * 8
+    parameter LSU_WORD_WIDTH = LSU_WORD_SIZE * 8,
+    parameter L1_MEM_ADDR_W  = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(DCACHE_MEM_DATA_SIZE)
 ) (
     // Clock
     input wire                                          clk,
     input wire                                          reset,
+
+    // The launch's shared-memory split
+    input smem_cfg_t                                    smem_cfg,
 
     // LSU memory request
     input  wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]                   lsu_req_valid,
@@ -39,21 +43,21 @@ module VX_mem_unit_top import VX_gpu_pkg::*; #(
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][LSU_TAG_WIDTH-1:0] lsu_rsp_tag,
     input  wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]                   lsu_rsp_ready,
 
-    // Memory request
-    output wire [DCACHE_NUM_REQS-1:0]                   mem_req_valid,
-    output wire [DCACHE_NUM_REQS-1:0]                   mem_req_rw,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_WORD_SIZE-1:0] mem_req_byteen,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_ADDR_WIDTH-1:0] mem_req_addr,
-    output wire [DCACHE_NUM_REQS-1:0][MEM_ATTR_WIDTH-1:0] mem_req_attr,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_WORD_SIZE*8-1:0] mem_req_data,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_TAG_WIDTH-1:0] mem_req_tag,
-    input  wire [DCACHE_NUM_REQS-1:0]                   mem_req_ready,
+    // L1 memory request
+    output wire                                         mem_req_valid,
+    output wire                                         mem_req_rw,
+    output wire [DCACHE_MEM_DATA_SIZE-1:0]              mem_req_byteen,
+    output wire [L1_MEM_ADDR_W-1:0]                     mem_req_addr,
+    output wire [MEM_ATTR_WIDTH-1:0]                    mem_req_attr,
+    output wire [DCACHE_MEM_DATA_SIZE*8-1:0]            mem_req_data,
+    output wire [SM_L1_MEM_TAG_WIDTH-1:0]               mem_req_tag,
+    input  wire                                         mem_req_ready,
 
-    // Memory response
-    input wire [DCACHE_NUM_REQS-1:0]                    mem_rsp_valid,
-    input wire [DCACHE_NUM_REQS-1:0][DCACHE_WORD_SIZE*8-1:0] mem_rsp_data,
-    input wire [DCACHE_NUM_REQS-1:0][DCACHE_TAG_WIDTH-1:0] mem_rsp_tag,
-    output wire [DCACHE_NUM_REQS-1:0]                   mem_rsp_ready
+    // L1 memory response
+    input wire                                          mem_rsp_valid,
+    input wire [DCACHE_MEM_DATA_SIZE*8-1:0]             mem_rsp_data,
+    input wire [SM_L1_MEM_TAG_WIDTH-1:0]                mem_rsp_tag,
+    output wire                                         mem_rsp_ready
 );
     VX_lsu_mem_if #(
         .NUM_LANES (`VX_CFG_NUM_LSU_LANES),
@@ -84,32 +88,29 @@ module VX_mem_unit_top import VX_gpu_pkg::*; #(
     end
 
     VX_mem_bus_if #(
-        .DATA_SIZE (DCACHE_WORD_SIZE),
-        .TAG_WIDTH (DCACHE_TAG_WIDTH)
-    ) mem_bus_if[DCACHE_NUM_REQS]();
+        .DATA_SIZE (DCACHE_MEM_DATA_SIZE),
+        .TAG_WIDTH (SM_L1_MEM_TAG_WIDTH)
+    ) mem_bus_if[1]();
 
-    // memory request
-    for (genvar i = 0; i < DCACHE_NUM_REQS; ++i) begin : g_mem_req
-        assign mem_req_valid[i] = mem_bus_if[i].req_valid;
-        assign mem_req_rw[i] = mem_bus_if[i].req_data.rw;
-        assign mem_req_byteen[i] = mem_bus_if[i].req_data.byteen;
-        assign mem_req_addr[i] = mem_bus_if[i].req_data.addr;
-        assign mem_req_attr[i] = mem_bus_if[i].req_data.attr;
-        assign mem_req_data[i] = mem_bus_if[i].req_data.data;
-        assign mem_req_tag[i] = mem_bus_if[i].req_data.tag;
-        assign mem_bus_if[i].req_ready = mem_req_ready[i];
-    end
+    assign mem_req_valid  = mem_bus_if[0].req_valid;
+    assign mem_req_rw     = mem_bus_if[0].req_data.rw;
+    assign mem_req_byteen = mem_bus_if[0].req_data.byteen;
+    assign mem_req_addr   = mem_bus_if[0].req_data.addr;
+    assign mem_req_attr   = mem_bus_if[0].req_data.attr;
+    assign mem_req_data   = mem_bus_if[0].req_data.data;
+    assign mem_req_tag    = mem_bus_if[0].req_data.tag;
+    assign mem_bus_if[0].req_ready = mem_req_ready;
 
-    // memory response
-    for (genvar i = 0; i < DCACHE_NUM_REQS; ++i) begin : g_mem_bus_rsp
-        assign mem_bus_if[i].rsp_valid = mem_rsp_valid[i];
-        assign mem_bus_if[i].rsp_data.tag = mem_rsp_tag[i];
-        assign mem_bus_if[i].rsp_data.data = mem_rsp_data[i];
-        assign mem_rsp_ready[i] = mem_bus_if[i].rsp_ready;
-    end
+    assign mem_bus_if[0].rsp_valid = mem_rsp_valid;
+    assign mem_bus_if[0].rsp_data.tag  = mem_rsp_tag;
+    assign mem_bus_if[0].rsp_data.data = mem_rsp_data;
+    assign mem_rsp_ready = mem_bus_if[0].rsp_ready;
 
 `ifdef PERF_ENABLE
-    VX_cache_pkg::cache_perf_t lmem_perf = '0;
+    lmem_perf_t      lmem_perf;
+    coalescer_perf_t coalescer_perf;
+    cache_perf_t     dcache_perf;
+    `UNUSED_VAR ({lmem_perf, coalescer_perf, dcache_perf})
 `endif
 
     VX_dcr_flush_if dcr_flush_if();
@@ -119,7 +120,6 @@ module VX_mem_unit_top import VX_gpu_pkg::*; #(
     wire mem_unit_empty;
     `UNUSED_VAR (mem_unit_empty)
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Idle DLMEM endpoints: the egress takes every remote request, the ingress sends none.
     VX_lsu_mem_if #(
         .NUM_LANES (`VX_CFG_NUM_LSU_LANES),
@@ -137,9 +137,9 @@ module VX_mem_unit_top import VX_gpu_pkg::*; #(
     end
 
     VX_mem_bus_if #(
-        .DATA_SIZE  (LSU_WORD_SIZE),
+        .DATA_SIZE  (LMEM_INGRESS_DATA_SIZE),
         .TAG_WIDTH  (LSU_TAG_WIDTH),
-        .ADDR_WIDTH (`VX_CFG_LMEM_LOG_SIZE - `CLOG2(LSU_WORD_SIZE))
+        .ADDR_WIDTH (VX_dlmem_pkg::DLMEM_LMEM_AW - `CLOG2(LMEM_INGRESS_DATA_SIZE / LSU_WORD_SIZE))
     ) dlmem_lmem_if();
 
     assign dlmem_lmem_if.req_valid = 1'b0;
@@ -149,11 +149,10 @@ module VX_mem_unit_top import VX_gpu_pkg::*; #(
     `UNUSED_VAR (dlmem_lmem_if.rsp_valid)
     `UNUSED_VAR (dlmem_lmem_if.rsp_data)
 
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0]               lmem_commit_valid;
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0] lmem_commit_wid;
-    `UNUSED_VAR ({lmem_commit_valid, lmem_commit_wid})
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
+    wire [2:0]                                      lmem_commit_valid;
+    wire [2:0][NW_WIDTH-1:0]                        lmem_commit_wid;
+    wire [2:0][`CLOG2(`VX_CFG_NUM_LSU_LANES+1)-1:0] lmem_commit_cnt;
+    `UNUSED_VAR ({lmem_commit_valid, lmem_commit_wid, lmem_commit_cnt})
     // No try_wait retires; the waiter table's releases are left open.
     wire                         mbar_unlock_valid;
     wire [`VX_CFG_NUM_WARPS-1:0] mbar_unlock_mask;
@@ -173,32 +172,33 @@ module VX_mem_unit_top import VX_gpu_pkg::*; #(
         `UNUSED_VAR (cpa_lmem_if[i].rsp_valid)
         `UNUSED_VAR (cpa_lmem_if[i].rsp_data)
     end
-`endif
 
     VX_mem_unit #(
         .INSTANCE_ID (INSTANCE_ID)
     ) mem_unit (
         .clk           (clk),
         .reset         (reset),
+        .smem_cfg      (smem_cfg),
     `ifdef PERF_ENABLE
         .lmem_perf     (lmem_perf),
+        .coalescer_perf(coalescer_perf),
     `endif
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .dlmem_remote_if (dlmem_remote_if),
         .dlmem_lmem_if (dlmem_lmem_if),
         .lmem_commit_valid (lmem_commit_valid),
         .lmem_commit_wid   (lmem_commit_wid),
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
+        .lmem_commit_cnt   (lmem_commit_cnt),
         .mbar_retire_valid (`VX_CFG_NUM_LSU_BLOCKS'(0)),
         .mbar_retire_wid   ('0),
         .mbar_unlock_valid (mbar_unlock_valid),
         .mbar_unlock_mask  (mbar_unlock_mask),
         .cpa_lmem_if       (cpa_lmem_if),
-    `endif
         .empty         (mem_unit_empty),
         .lsu_mem_if    (lsu_mem_if),
         .dcr_flush_if  (dcr_flush_if),
+    `ifdef PERF_ENABLE
+        .dcache_perf   (dcache_perf),
+    `endif
         .dcache_bus_if (mem_bus_if)
     );
 

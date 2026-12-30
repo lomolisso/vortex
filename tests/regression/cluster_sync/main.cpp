@@ -1,13 +1,13 @@
 // cluster_sync: the hardware cluster barrier (cluster.sync(), and the split
 // barrier_arrive() / barrier_wait()) on a DLMEM device, RV64.
 //
-//   default  three launches in one process: single-core clusters of
-//            K = min(4, NUM_WARPS / 2) blocks of 2 warps, SPREAD with K = 1,
+//   default  three launches in one process: SPREAD clusters of
+//            at most 4 blocks of 2 warps, SPREAD with K = 1,
 //            and SPREAD of the device's largest K
 //   -k K     one launch in clusters of K x 1 x 1 instead
 //   -w W     warps per block (default 1; 2 with -x exit or arrive-exit)
 //   -n G     clusters per launch; the grid is G * K blocks (default 6)
-//   -s / -c / -d  SPREAD (default) / SINGLE_CORE / DEFAULT (the device's
+//   -s / -c / -d  SPREAD (default) / SINGLE_CORE (refused) / DEFAULT (the device's
 //            choice: SPREAD for K > 1 on DLMEM) policy for the -k launch
 //   -i P     barrier phases per block (default 4, 64 with -p)
 //   -l B     local-memory bytes per block (default 0)
@@ -518,11 +518,11 @@ int main(int argc, char** argv) {
     }
     launches.push_back({{k, req_g, req_w, policy, "launch", nonportable(k)}, expect_reject});
   } else {
-    // A same-core cluster first, then K = 1 and the largest K, so the barrier
+    // Two-warp blocks first, then K = 1 and the largest K, so the barrier
     // state is reset by the slot admissions of each new launch.
     const uint32_t w = std::min<uint32_t>(2, (uint32_t)caps.num_warps);
-    const uint32_t k = std::max<uint32_t>(1, std::min<uint32_t>(4, (uint32_t)caps.num_warps / w));
-    launches.push_back({{k, req_g, w, VX_CLUSTER_POLICY_SINGLE_CORE, "single-core", 0}, false});
+    const uint32_t k = std::min<uint32_t>(4, (uint32_t)caps.max_cluster);
+    launches.push_back({{k, req_g, w, VX_CLUSTER_POLICY_SPREAD, "spread-w2", nonportable(k)}, false});
     launches.push_back({{1, req_g, req_w, VX_CLUSTER_POLICY_SPREAD, "spread-1", 0}, false});
     launches.push_back({{(uint32_t)caps.max_cluster, req_g, req_w, VX_CLUSTER_POLICY_SPREAD,
                          "spread-max", nonportable((uint32_t)caps.max_cluster)}, false});

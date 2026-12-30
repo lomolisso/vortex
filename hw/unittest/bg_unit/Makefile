@@ -8,10 +8,7 @@ DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 
-# Bulk async-groups exist only in DXA builds with mbarriers: always build with the knobs on.
-ifeq ($(filter -DVX_CFG_EXT_MBAR_ENABLE,$(CONFIGS)),)
-override CONFIGS += -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE
-endif
+# Bulk async-groups exist only in DXA builds: always build with DXA on.
 ifeq ($(filter -DVX_CFG_EXT_DXA_ENABLE,$(CONFIGS)),)
 override CONFIGS += -DVX_CFG_EXT_DXA_ENABLE
 endif

@@ -33,8 +33,6 @@
 #endif
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
 #include "amo_ref.h"
-#else
-#line 33
 #endif
 
 using namespace vortex;
@@ -145,7 +143,7 @@ static op_string_t op_string(const Instr &instr) {
     },
     [&](WgatherType)-> op_string_t {
       return {"WGATHER", ""};
-    }, VX_FE_ONLY(VX_FE_OP_STRING_CASES)
+    }, VX_FE_OP_STRING_CASES
     [&](BrType br_type)-> op_string_t {
       auto brArgs = std::get<IntrBrArgs>(instrArgs);
       switch (br_type) {
@@ -310,10 +308,7 @@ static op_string_t op_string(const Instr &instr) {
         }
       }
       case LsuType::FENCE: return {"FENCE", ""};
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
       case LsuType::CFENCE: return {"CFENCE", ""};
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
       case LsuType::ST_ASYNC: {
         static const char* const st_names[] = {"ST.ASYNC.W", "ST.ASYNC.D", "ST.ASYNC.Q"};
         auto a = std::get<IntrLsuArgs>(instrArgs);
@@ -337,15 +332,6 @@ static op_string_t op_string(const Instr &instr) {
                                                                 : "CP.ASYNC.MBARRIER.ARRIVE", ""};
 #ifdef VX_CFG_EXT_DXA_ENABLE
       case LsuType::PFENCE: return {"FENCE.PROXY.ASYNC", ""};
-#else
-#line 321
-#endif
-#endif
-#if defined(VX_CFG_EXT_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 308
-#else
-#line 310
 #endif
       default:
         std::abort();
@@ -369,12 +355,6 @@ static op_string_t op_string(const Instr &instr) {
         default: break;
         }
       }
-#elif defined(DXA_MBAR_ENABLE)
-#line 363
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 355
-#else
-#line 316
 #endif
       switch (amoArgs.width) {
       case 2: {
@@ -409,14 +389,12 @@ static op_string_t op_string(const Instr &instr) {
         case AmoType::AMOMINU: return {"AMOMINU.D", ""};
         case AmoType::AMOMAXU: return {"AMOMAXU.D", ""};
         case AmoType::AMOCAS:  return {"AMOCAS.D", ""};
-#ifdef VX_CFG_EXT_MBAR_ENABLE
         case AmoType::MBAR_ARRIVE:      return {"MBAR.ARRIVE", ""};
         case AmoType::MBAR_ARRIVE_TX:   return {"MBAR.ARRIVE_TX", ""};
         case AmoType::MBAR_EXPECT_TX:   return {"MBAR.EXPECT_TX", ""};
         case AmoType::MBAR_COMPLETE_TX: return {"MBAR.COMPLETE_TX", ""};
         case AmoType::MBAR_TEST_WAIT:   return {"MBAR.TEST_WAIT", ""};
         case AmoType::MBAR_TRY_WAIT:    return {"MBAR.TRY_WAIT", ""};
-#endif
         default:
           std::abort();
         }
@@ -468,7 +446,6 @@ static op_string_t op_string(const Instr &instr) {
     }
 #ifdef VX_CFG_EXT_DXA_ENABLE
     ,[&](DxaType /*dxa_type*/)-> op_string_t {
-#ifdef DXA_MBAR_ENABLE
       switch (std::get<DxaType>(instr.get_op_type())) {
       case DxaType::BULK:      return {"DXA.BULK", ""};
       case DxaType::TLOAD:     return {"DXA.TLOAD", ""};
@@ -488,27 +465,16 @@ static op_string_t op_string(const Instr &instr) {
       }
       default: break;
       }
-#else
-#line 408
-#endif
       return {"DXA.ISSUE", ""};
     }
-#endif
-#if defined(DXA_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 450
-#else
-#line 411
 #endif
   #ifdef VX_CFG_EXT_TCU_ENABLE
     ,[&](TcuType tcu_type)-> op_string_t {
       auto tpuArgs = std::get<IntrTcuArgs>(instrArgs);
-    #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
       if (tcu_type == TcuType::COMMIT)
         return {"WGMMA.COMMIT_GROUP", ""};
       if (tcu_type == TcuType::WAIT)
         return {"WGMMA.WAIT_GROUP", std::to_string(tpuArgs.step_m)};
-    #endif
       return TcuUnit::op_string(tcu_type, tpuArgs);
     }
   #endif // VX_CFG_EXT_TCU_ENABLE
@@ -537,9 +503,6 @@ static op_string_t op_string(const Instr &instr) {
  );
  return {"", ""};
 }
-#ifndef VX_CFG_EXT_DLMEM_ENABLE
-#line 431
-#endif
 
 namespace vortex {
 std::ostream &operator<<(std::ostream &os, const Instr &instr) {
@@ -582,7 +545,8 @@ Decoder::~Decoder() {}
 
 Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
   // Detect RVC from the raw bits and expand to a 32-bit instruction.
-  VX_FE_DECODE_HOOK const bool is_rvc = (code & 0x3u) != 0x3u;
+  if (auto fe_instr = this->decode_fe(code, uuid)) return fe_instr;
+  const bool is_rvc = (code & 0x3u) != 0x3u;
   if (is_rvc) {
     auto r = rvc_decompress(code & 0xFFFFu);
     assert(!r.illegal && "illegal RVC encoding");
@@ -601,7 +565,16 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
   auto rs2 = (code >> shift_rs2) & mask_reg;
   auto rs3 = (code >> shift_rs3) & mask_reg;
 
-  auto instr = std::allocate_shared<Instr>(instr_pool_, uuid, FUType::ALU); VX_SM_ONLY(if (op == Opcode::EXT3 && funct7 == 3 && funct3 == 7) { IntrLsuArgs args{0, 0, 0}; args.l1_inval = true; instr->set_fu_type(FUType::LSU); instr->set_op_type(LsuType::FENCE); instr->set_args(args); return instr; })  // vx_l1_inval: EXT3 funct7 3 funct3 7, decoded with or without DLMEM
+  auto instr = std::allocate_shared<Instr>(instr_pool_, uuid, FUType::ALU);
+  // vx_l1_inval
+  if (op == Opcode::EXT3 && funct7 == 3 && funct3 == 7) {
+    IntrLsuArgs args{0, 0, 0};
+    args.l1_inval = true;
+    instr->set_fu_type(FUType::LSU);
+    instr->set_op_type(LsuType::FENCE);
+    instr->set_args(args);
+    return instr;
+  }
 
   switch (op) {
   case Opcode::LUI:
@@ -765,10 +738,8 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       std::abort();
     }
     instr->set_args(IntrAmoArgs{funct3, aq, rl});
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     // acquire: the warp issues nothing more until the AMO's result leaves the LSU
     instr->set_wstall(aq != 0);
-#endif
     instr->set_dest_reg(rd, RegType::Integer);
     instr->set_src_reg(0, rs1, RegType::Integer);
     instr->set_src_reg(1, rs2, RegType::Integer);
@@ -965,12 +936,8 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
         instr->set_src_reg(1, rs2, RegType::Integer);
         wctlArgs.is_sync_bar = 0;
         wctlArgs.is_bar_arrive = (rd != 0);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
         // the arrival's drain must see only older instructions of the warp
         instr->set_wstall(true);
-#else
-        instr->set_wstall(rd == 0); // stall on wait, not on arrive
-#endif
         break;
       case 7: // WSYNC
         instr->set_op_type(WctlType::WSYNC);
@@ -1015,7 +982,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       IntrDxaArgs dxaArgs{};
       instr->set_args(dxaArgs);
       instr->set_op_type(DxaType::ISSUE);
-#ifdef DXA_MBAR_ENABLE
       // funct3 = 1 is the bulk copy, 2 the tensor load, 3 the global bulk
       // load, 4 its prefetch, 5 the store family, 6 the bulk-group ops; 0
       // stays the tensor issue.
@@ -1054,22 +1020,9 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       }
       if (funct3 == 6 || funct3 == 7)
         break;
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 924
-#else
-#line 906
-#endif
       instr->set_src_reg(0, rs1, RegType::Integer);
       instr->set_src_reg(1, rs2, RegType::Integer);
     } break;
-#endif
-#if defined(DXA_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 967
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 928
-#else
-#line 910
 #endif
   #ifdef VX_CFG_EXT_TCU_ENABLE
     case 2: {
@@ -1083,7 +1036,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
         instr->set_macro_op();
         // no wstall: fetch goes on while the sequencer expands it, as in the RTL
       } break;
-    #ifdef VX_CFG_TCU_WGMMA_ENABLE
       case 1: { // WGMMA_SYNC — single macro Instr, sequencer expands to micro-ops
         uint32_t fmt_d = rd, fmt_s = rs1;
         bool is_sparse = (rs2 & 1) != 0;
@@ -1094,18 +1046,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
         instr->set_macro_op();
         // no wstall: fetch goes on while the sequencer expands it, as in the RTL
       } break;
-    #endif // VX_CFG_TCU_WGMMA_ENABLE
-    #ifdef TCU_META_ENABLE
-      case 2: { // TCU_LD — rd[4] selects sparse/MX metadata namespace.
-        uint32_t fmt_s = rs2;
-        uint32_t slot  = rd;
-        instr->set_op_type(TcuType::TCU_LD);
-        instr->set_args(IntrTcuArgs{0, 0, fmt_s, slot, 0, 0, 0, 0, 0, 0});
-        // rs1 holds the warp-broadcast base address (real I-reg read).
-        instr->set_src_reg(0, rs1, RegType::Integer);
-      } break;
-    #endif // TCU_META_ENABLE
-    #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
       case 3: // wgmma.commit_group
         instr->set_op_type(TcuType::COMMIT);
         instr->set_args(IntrTcuArgs{0, 0, 0, 0, rs2 & 7, 0, 0, 0, 0, 0});
@@ -1115,7 +1055,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
         instr->set_args(IntrTcuArgs{0, 0, 0, 0, rs2 & 7, 0, 0, 0, 0, 0});
         instr->set_wstall(true);
         break;
-    #endif
       default:
         std::abort();
       }
@@ -1306,7 +1245,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
     // known-violation handoff class, checked against its decoded destination.
     gfx_doctrine::check(*instr);
   } break;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   case Opcode::EXT3: {
     // funct7 = 2, funct3 = 7 is the cluster-scope fence, a FENCE as on sm_90.
     if (funct7 == 2 && funct3 == 7) {
@@ -1315,17 +1253,12 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       instr->set_args(IntrLsuArgs{0, 0, 0});
       break;
     }
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     // funct7 = 3 is cp.async: funct3 0 commit_group, 1 wait_group N (N the rs2
     // field), 2/3/4 a 4/8/16-byte copy (rs1 the global source, rs2 the
     // src-size register, rd the local destination, read and never written),
-    // 5 cp.async.mbarrier.arrive and 6 its .noinc form, on the mbarrier in rs1.
+    // 5 cp.async.mbarrier.arrive and 6 its .noinc form, on the mbarrier in rs1;
+    // 7 is vx_l1_inval, decoded above.
     if (funct7 == 3) {
-      if (funct3 == 7) {
-        std::cerr << SimPlatform::instance().cycles() << ": " << this->name() << " invalid cp.async encoding"
-                  << ": code=0x" << std::hex << code << std::dec << " (#" << uuid << ")" << std::endl;
-        std::abort();
-      }
       instr->set_fu_type(FUType::LSU);
       IntrLsuArgs args{0, 0, 0};
       args.red_op = funct3;
@@ -1407,27 +1340,16 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       instr->set_wstall(true);
       break;
     }
-  #else
-  #line 1248
   #endif
     // funct7 = 1 is the relaxed form of arrive and arrive_tx.
     if (funct7 > 1 || (funct7 == 1 && funct3 > 1))
       std::abort();
-  #else
-  #line 1168
-    if (funct7 != 0)
-      std::abort();
-  #line 1169
-  #endif
     if (funct3 == 7) { // vx_fence_cta
       instr->set_fu_type(FUType::LSU);
       instr->set_op_type(LsuType::CFENCE);
       instr->set_args(IntrLsuArgs{0, 0, 0});
       break;
     }
-  #ifndef VX_CFG_EXT_MBAR_ENABLE
-    std::abort();
-  #else
     // mbarrier ops: doubleword atomics on a local-memory word, amo_op = 10 + funct3
     switch (funct3) {
     case 0: instr->set_op_type(AmoType::MBAR_ARRIVE); break;
@@ -1447,15 +1369,7 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
     instr->set_dest_reg(rd, RegType::Integer);
     instr->set_src_reg(0, rs1, RegType::Integer);
     instr->set_src_reg(1, rs2, RegType::Integer);
-  #endif
   } break;
-#endif
-#if defined(VX_CFG_EXT_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1198
-#else
-#line 1219
-#endif
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
   case Opcode::EXT4: {
     // PTX atomics, R-type laid out like RISC-V A: funct5 = amo_ref code - OP_BASE,
@@ -1473,21 +1387,11 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
     instr->set_fu_type(FUType::LSU);
     instr->set_op_type(ptx_types[funct5]);
     instr->set_args(IntrAmoArgs{funct3, aq, rl});
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     instr->set_wstall(aq != 0);
-  #endif
     instr->set_dest_reg(rd, RegType::Integer);
     instr->set_src_reg(0, rs1, RegType::Integer);
     instr->set_src_reg(1, rs2, RegType::Integer);
   } break;
-#endif
-#if defined(DXA_MBAR_ENABLE) && !defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1230
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1198
-#else
-#line 1199
 #endif
   default:
     std::abort();
@@ -1496,7 +1400,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
   return instr;
 }
 
-#ifdef VX_CFG_H100_FE_ENABLE
 #include <vx_fe_isa.h>
 
 [[noreturn]] static void fe_illegal(const char* name, const char* what, uint32_t code, uint64_t uuid) {
@@ -1629,7 +1532,7 @@ Instr::Ptr Decoder::decode_fe(uint32_t code, uint64_t uuid) {
     return instr;
   }
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   if (funct7 == fe::F7_DXA_UR) {
     static const DxaType forms[] = {DxaType::ISSUE, DxaType::BULK, DxaType::TLOAD, DxaType::BLOAD,
                                     DxaType::BPREFETCH, DxaType::STORE};
@@ -1657,4 +1560,3 @@ Instr::Ptr Decoder::decode_fe(uint32_t code, uint64_t uuid) {
   bad();
   return nullptr;
 }
-#endif

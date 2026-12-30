@@ -30,10 +30,6 @@
 
 using namespace l1h100_cases;
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "l1h100 tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t clog2(uint32_t n) { return n <= 1 ? 0 : 1 + clog2((n + 1) / 2); }
 constexpr uint32_t log2up(uint32_t n) { return n > 1 ? clog2(n) : 1; }
 

@@ -17,12 +17,10 @@
 //
 // One in-order queue (the KMU's stream) and one exact mirror per GPC of every
 // SM's free CTA slots and reserved warps. A plain beat passes through. A
-// cluster message (SPREAD policy, or an explicit-cluster launch with distinct
-// SMs) is placed all or nothing on one GPC: every GPC runs the in-GPC policy
-// one greedy step per cycle in parallel (SPREAD: round-robin from the core
-// after its last placement; H100: least resident CTAs, then the lowest in-GPC
-// index), and the first GPC from the round-robin pointer that placed all K
-// members wins; the pointer moves past it and restarts at CLUSTER_GPC_START
+// cluster message (SPREAD policy, or an explicit-cluster launch) is placed all
+// or nothing on one GPC: every GPC runs one greedy step per cycle in parallel
+// (least resident CTAs, then the lowest in-GPC index), and the first GPC from
+// the round-robin pointer that placed all K members wins; the pointer moves past it and restarts at CLUSTER_GPC_START
 // with every launch (sw/common/dlmem_ref.h place_chip). A head no GPC can
 // place waits until a block finishes, and nothing behind it issues. The K
 // beats then leave as pinned messages routed by their global SM index, with
@@ -78,12 +76,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     localparam SS_W     = `CLOG2(`VX_CFG_SOCKET_SIZE);
     localparam NS_W     = `CLOG2(NUM_SOCKETS);
     localparam CAP      = `VX_CFG_MAX_CTAS_PER_SM_CLUSTER;
-    localparam H100     = `VX_CFG_CLUSTER_DISTINCT_SMS_ENABLED;
-`ifdef VX_CFG_CLUSTER_PLACEMENT_H100
-    localparam POLICY_H100 = 1;
-`else
-    localparam POLICY_H100 = 0;
-`endif
     // packed beat: {pin, kind, eop, dest, data}
     localparam PW       = 3 + KMU_DEST_W + KMU_DATAW;
 
@@ -107,7 +99,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     reg [G-1:0][NG-1:0]             live_r;
     reg [G-1:0][NG-1:0][DLMEM_K_W-1:0] cnt_r;
     reg [G-1:0][NG-1:0]             epoch_r;
-    reg [G-1:0][CORE_W-1:0]         rr_r;
     reg [G_W-1:0]                   gptr_r;
 
     // per-launch latches: a launch's done events use its K and W
@@ -124,7 +115,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     reg [G-1:0][NCC-1:0][NS-1:0]    amask_r;    // slots this placement took
     reg [G-1:0][NCC-1:0][USED_W-1:0] aused_r;   // warps this placement took
     reg [G-1:0]                     out_r;      // GPC dropped out of this placement
-    reg [G-1:0][CORE_W-1:0]         start_r;
     reg [STEP_W-1:0]                step_r;
     dlmem_peer_t [G-1:0][MAXC-1:0]  members_r;
     reg [G_W-1:0]                   win_r;
@@ -146,7 +136,7 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
 
     wire                      head_valid = bus_in_if.valid;
     wire                      in_placed  = (in_req.args.compute.dlmem.policy == KMU_POLICY_SPREAD)
-                                        || ((H100 != 0) && in_req.args.compute.dlmem.explicit_cluster);
+                                        || in_req.args.compute.dlmem.explicit_cluster;
     wire                      in_new     = (in_req.ctx_id != ctx_r);
     wire [CLUSTER_SIZE_W-1:0] in_k       = in_req.args.compute.cluster_size;
     wire [CTA_TID_WIDTH:0]    in_bs      = in_req.args.compute.block_size;
@@ -162,19 +152,12 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
 
     // usable slots as a mask: the dispatcher's occupancy bound, slot 0 always
     wire [NS-1:0] in_umask;
-`ifdef VX_CFG_H100_SM_ENABLE
     // Each slot is charged its pitch against the launch's carve-out S.
     wire [PROD_W-1:0] in_fp = PROD_W'(in_stride);
     for (genvar i = 0; i < NS; ++i) begin : g_umask
         assign in_umask[i] = (in_fp == 0) || (i == 0)
                           || ((PROD_W'(i + 1) * in_fp) <= PROD_W'(in_req.smem_bytes));
     end
-`else
-    for (genvar i = 0; i < NS; ++i) begin : g_umask
-        assign in_umask[i] = (in_stride == 0) || (i == 0)
-                          || ((PROD_W'(i + 1) * PROD_W'(in_stride)) <= PROD_W'(1 << LMEM_LOG));
-    end
-`endif
 
     // ---- events: applied before this cycle's decision ---------------------
 
@@ -241,30 +224,12 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
         end
         assign any_cand[g] = (|cand) && ~out_r[g];
 
-        if (POLICY_H100 != 0) begin : g_h100
-            `UNUSED_VAR (start_r[g])
-            // least resident CTAs first, then the lowest in-GPC index
-            always @(*) begin
-                sel_core[g] = '0;
-                for (integer i = NCC - 1; i >= 0; --i) begin
-                    if (cand[i] && (~cand[sel_core[g]] || (res[i] <= res[sel_core[g]]))) begin
-                        sel_core[g] = CORE_W'(i);
-                    end
-                end
-            end
-        end else begin : g_spread
-            // the first candidate at or after the start core, cyclically
-            always @(*) begin
-                sel_core[g] = '0;
-                for (integer i = NCC - 1; i >= 0; --i) begin
-                    if (cand[i]) begin
-                        sel_core[g] = CORE_W'(i);
-                    end
-                end
-                for (integer i = NCC - 1; i >= 0; --i) begin
-                    if (cand[i] && (CORE_W'(i) >= start_r[g])) begin
-                        sel_core[g] = CORE_W'(i);
-                    end
+        // least resident CTAs first, then the lowest in-GPC index
+        always @(*) begin
+            sel_core[g] = '0;
+            for (integer i = NCC - 1; i >= 0; --i) begin
+                if (cand[i] && (~cand[sel_core[g]] || (res[i] <= res[sel_core[g]]))) begin
+                    sel_core[g] = CORE_W'(i);
                 end
             end
         end
@@ -383,7 +348,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
             live_r      <= '0;
             cnt_r       <= '0;
             epoch_r     <= '0;
-            rr_r        <= '0;
             gptr_r      <= G_W'(`VX_CFG_CLUSTER_GPC_START);
             ctx_r       <= '0;
             placed_r    <= 1'b0;
@@ -396,7 +360,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
             amask_r     <= '0;
             aused_r     <= '0;
             out_r       <= '0;
-            start_r     <= '0;
             step_r      <= '0;
             members_r   <= '0;
             win_r       <= '0;
@@ -426,7 +389,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
                     umask_r  <= in_umask;
                     if (in_new) begin
                         // nothing is in flight at a launch boundary
-                        rr_r     <= '0;
                         epoch_r  <= '0;
                         gptr_r   <= G_W'(`VX_CFG_CLUSTER_GPC_START);
                         failed_r <= 1'b0;
@@ -440,7 +402,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
                     aused_r   <= '0;
                     for (integer g = 0; g < G; ++g) begin
                         out_r[g]   <= ~((in_k == CLUSTER_SIZE_W'(1)) || id_free[g]);
-                        start_r[g] <= in_new ? CORE_W'(0) : rr_r[g];
                     end
                     step_r    <= '0;
                     members_r <= '0;
@@ -471,7 +432,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
                             free_r[win][c] <= free_n[win][c] & ~amask_n[win][c];
                             used_r[win][c] <= used_n[win][c] + aused_n[win][c];
                         end
-                        rr_r[win] <= (sel_core[win] == CORE_W'(NCC - 1)) ? CORE_W'(0) : (sel_core[win] + CORE_W'(1));
                         gptr_r    <= (32'(win) == (G - 1)) ? G_W'(0) : (win + G_W'(1));
                         win_r     <= win;
                         if (k_r > CLUSTER_SIZE_W'(1)) begin

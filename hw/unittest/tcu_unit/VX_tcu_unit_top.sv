@@ -24,7 +24,7 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     input  wire clk,
     input  wire reset,
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // LMEM request (output — driven by DUT)
     output wire                                             tcu_lmem_req_valid,
     input  wire                                             tcu_lmem_req_ready,
@@ -32,18 +32,6 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     // LMEM response (input — driven by testbench)
     input  wire                                             tcu_lmem_rsp_valid,
     input  wire [`VX_CFG_LMEM_NUM_BANKS*`VX_CFG_XLEN-1:0]               tcu_lmem_rsp_data,
-`endif
-
-`ifdef TCU_META_ENABLE
-    // TCU metadata-load LSU interface (master — request driven by DUT,
-    // response driven by the testbench). Exposed flat so the load-return
-    // path stays live through synthesis.
-    output wire                                tcu_mem_req_valid,
-    input  wire                                tcu_mem_req_ready,
-    output wire [$bits(lsu_req_data_t)-1:0]    tcu_mem_req_data,
-    input  wire                                tcu_mem_rsp_valid,
-    output wire                                tcu_mem_rsp_ready,
-    input  wire [$bits(lsu_rsp_data_t)-1:0]    tcu_mem_rsp_data,
 `endif
 
     // Dispatch interface — slot 0 (ISSUE_WIDTH must be 1)
@@ -88,7 +76,7 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
 );
     `STATIC_ASSERT (`VX_CFG_ISSUE_WIDTH == 1, ("tcu_unit_top: only ISSUE_WIDTH=1 is supported"))
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     localparam TCU_LMEM_BANK_ADDR_W = `VX_CFG_LMEM_LOG_SIZE - `CLOG2(LSU_WORD_SIZE) - `CLOG2(`VX_CFG_LMEM_NUM_BANKS);
 
     VX_mem_bus_if #(
@@ -103,16 +91,6 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     assign tcu_lmem_if.rsp_valid      = tcu_lmem_rsp_valid;
     assign tcu_lmem_if.rsp_data.data  = tcu_lmem_rsp_data;
     assign tcu_lmem_if.rsp_data.tag   = '0;
-`endif
-
-`ifdef TCU_META_ENABLE
-    VX_lsu_sched_if tcu_mem_if();
-    assign tcu_mem_req_valid    = tcu_mem_if.req_valid;
-    assign tcu_mem_req_data     = tcu_mem_if.req_data;
-    assign tcu_mem_if.req_ready = tcu_mem_req_ready;
-    assign tcu_mem_if.rsp_valid = tcu_mem_rsp_valid;
-    assign tcu_mem_if.rsp_data  = tcu_mem_rsp_data;
-    assign tcu_mem_rsp_ready    = tcu_mem_if.rsp_ready;
 `endif
 
     VX_dispatch_if dispatch_if[`VX_CFG_ISSUE_WIDTH]();
@@ -170,11 +148,8 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
         `SCOPE_IO_BIND (0)
         .clk         (clk),
         .reset       (reset),
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
+    `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_lmem_if (tcu_lmem_if),
-    `endif
-    `ifdef TCU_META_ENABLE
-        .tcu_mem_if  (tcu_mem_if),
     `endif
         .dispatch_if (dispatch_if),
         .commit_if   (commit_if)

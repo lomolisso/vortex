@@ -120,11 +120,7 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
 );
     localparam TCU_LMEM_BANK_ADDR_W = `VX_CFG_LMEM_LOG_SIZE - `CLOG2(LSU_WORD_SIZE) - `CLOG2(`VX_CFG_LMEM_NUM_BANKS);
 
-`ifdef TCU_META_ENABLE
-    localparam LSU_SCHED_NUM_CLIENTS = 2;
-`else
     localparam LSU_SCHED_NUM_CLIENTS = 1;
-`endif
 
     // ------------------------------------------------------------------------
     // Per-core DXA staging returns + collected dcache core ports
@@ -171,21 +167,14 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
             .ADDR_WIDTH (TCU_LMEM_BANK_ADDR_W)
         ) tcu_lmem_if();
 
-    `ifdef TCU_META_ENABLE
-        VX_lsu_sched_if tcu_mem_if();
-    `endif
-
         VX_tcu_unit #(
             .INSTANCE_ID (`SFORMATF(("%s-tcu%0d", INSTANCE_ID, c)))
         ) tcu_unit (
             `SCOPE_IO_BIND (c)
             .clk         (clk),
             .reset       (reset),
-        `ifdef VX_CFG_TCU_WGMMA_ENABLE
+        `ifdef VX_CFG_EXT_TCU_ENABLE
             .tcu_lmem_if (tcu_lmem_if),
-        `endif
-        `ifdef TCU_META_ENABLE
-            .tcu_mem_if  (tcu_mem_if),
         `endif
             .dispatch_if (dispatch_if),
             .commit_if   (commit_if)
@@ -211,24 +200,6 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
             assign lsu_rsp_valid[s]             = sched_client_if[0].rsp_valid;
             assign lsu_rsp_data[s]              = sched_client_if[0].rsp_data;
             assign sched_client_if[0].rsp_ready = lsu_rsp_ready[s];
-
-        `ifdef TCU_META_ENABLE
-            if (block_idx == 0) begin : g_tcu_client
-                assign sched_client_if[1].req_valid = tcu_mem_if.req_valid;
-                assign sched_client_if[1].req_data  = tcu_mem_if.req_data;
-                assign tcu_mem_if.req_ready         = sched_client_if[1].req_ready;
-                assign tcu_mem_if.rsp_valid         = sched_client_if[1].rsp_valid;
-                assign tcu_mem_if.rsp_data          = sched_client_if[1].rsp_data;
-                assign sched_client_if[1].rsp_ready = tcu_mem_if.rsp_ready;
-            end else begin : g_tcu_client_tieoff
-                assign sched_client_if[1].req_valid = 1'b0;
-                assign sched_client_if[1].req_data  = '0;
-                assign sched_client_if[1].rsp_ready = 1'b1;
-                `UNUSED_VAR (sched_client_if[1].req_ready)
-                `UNUSED_VAR (sched_client_if[1].rsp_valid)
-                `UNUSED_VAR (sched_client_if[1].rsp_data)
-            end
-        `endif
 
             VX_lsu_scheduler #(
                 .INSTANCE_ID    (`SFORMATF(("%s-lsusched%0d-%0d", INSTANCE_ID, c, block_idx))),
@@ -268,7 +239,7 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
         ) mem_unit (
             .clk             (clk),
             .reset           (reset),
-        `ifdef VX_CFG_TCU_WGMMA_ENABLE
+        `ifdef VX_CFG_EXT_TCU_ENABLE
             .tcu_lmem_if     (tcu_lmem_if),
         `endif
         `ifdef VX_CFG_EXT_DXA_ENABLE

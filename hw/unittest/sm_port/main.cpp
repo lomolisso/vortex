@@ -45,16 +45,8 @@
 
 using namespace sm_port_cases;
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "sm_port tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t NSRC    = 2;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 constexpr bool DLMEM = true;
-#else
-constexpr bool DLMEM = false;
-#endif
 
 template <typename T>
 static void set_bits(T& sig, uint32_t lsb, uint32_t width, uint64_t value) {

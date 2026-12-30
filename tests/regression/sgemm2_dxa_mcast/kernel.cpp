@@ -82,7 +82,6 @@ __kernel void kernel_main(kernel_arg_t* arg) {
 
 // The SPREAD variant exists only on an mbarrier device, so every other build
 // keeps the kernel binary above unchanged.
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <vx_dlmem.h>
 #include <vx_mbar.h>
 
@@ -130,4 +129,3 @@ __kernel void spread_k(kernel_arg_t* __UNIFORM__ arg) {
   }
   C[row * size + col_blk * tile_size + l_col] = sum;
 }
-#endif // VX_CFG_EXT_MBAR_ENABLE

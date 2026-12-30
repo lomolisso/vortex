@@ -29,12 +29,10 @@
 #include "raster_unit.h"
 #include "sfu_unit.h"
 #endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include "scheduler.h"
 #include "cta_gang.h"
 #include "launch_tree.h"
 #include "dlmem/dlmem_xbar.h"
-#endif
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
 #include "noc_adapter.h"
 #endif
@@ -62,7 +60,7 @@ public:
     for (uint32_t i = 0; i < sockets_per_cluster; ++i) {
       sockets_.at(i) = cpcs_.at(i % VX_CFG_CPCS_PER_GPC)->socket(i / VX_CFG_CPCS_PER_GPC);
     }
-#ifdef DXA_TMAP_L2_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 
     // The cluster's level-2 tensor-map cache, one port per socket's DXA core.
     snprintf(sname, 100, "%s-tmap-l2", name.c_str());
@@ -83,7 +81,6 @@ public:
       rsp_slice->Out.bind(&dxa->tmap_l2_rsp_in);
     }
 #endif
-#line 62
 
     // Global-barrier event links: each core's arrive end fans into the
     // cluster's handler; one resume link fans back out per core.
@@ -95,7 +92,6 @@ public:
       }
     }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     // The chip's admission feeds the cluster's launch fan-out to the cores; a
     // cluster of one core has no fan-out, so the admission's lane is the
     // core's own. The per-core lanes follow the KMU's launch-lane pattern: a
@@ -116,14 +112,10 @@ public:
         uint32_t lane = i * cores_per_socket_ + c;
         auto* core = sockets_.at(i)->core(c).get();
         auto* dispatcher = core->scheduler().cta_dispatcher();
-        if (fanout || !VX_CFG_H100_ORG_ENABLED) {
+        if (fanout) {
           snprintf(sname, 100, "%s-gang-lane%d", name.c_str(), lane);
           auto slice = RegSlice<kmu_req_t>::Create(sname, 1);
-          if (fanout) {
-            launch_->bus_out.at(lane).bind(&slice->In);
-          } else {
-            direct_lane_ = &slice->In;
-          }
+          launch_->bus_out.at(lane).bind(&slice->In);
           slice->Out.bind(&dispatcher->bus_in);
         } else {
           direct_lane_ = &dispatcher->bus_in;
@@ -156,23 +148,13 @@ public:
         dlmem_connect(sockets_.at(i)->dlmem_rsp_switch(), dlmem_rsp_xbar_.get(), i);
       }
     }
-#endif
 
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
-    // Each requester's ports to the L2: an SM's own on the H100 SM path, else
-    // all ports of a socket, over which its caches spread their lines.
+    // Each SM reaches the L2 as packets over credited links, through its own port.
     std::vector<std::shared_ptr<NocMemPath>> noc_paths;
-    constexpr uint32_t kNocUnits = VX_CFG_H100_SM_ENABLED ? VX_CFG_SOCKET_SIZE : 1;
-    constexpr uint32_t kNocPorts = VX_CFG_L1_MEM_PORTS / kNocUnits;
-    // Over several ports the L1 sends a fence without waiting for older stores
-    // in the other ports' output buffers, and a slow link keeps them there.
-    static_assert(kNocPorts == 1 || VX_CFG_NOC_LINK_SER * VX_CFG_NOC_LINK_CLK_DIV <= VX_CFG_NOC_LINK_CLK_MUL,
-      "network adapters: a requester with several memory ports needs links of a flit per cycle, or its fence passes older stores");
-    for (uint32_t i = 0; i < sockets_per_cluster * kNocUnits; ++i) {
-      uint32_t cores = VX_CFG_SOCKET_SIZE / kNocUnits;
-      NocPort port{simobject_->id() * sockets_per_cluster * cores_per_socket_ + i * cores, cores};
-      noc_paths.push_back(std::make_shared<NocMemPath>(name + "-noc" + std::to_string(i),
-                                                       std::vector<NocPort>(kNocPorts, port)));
+    for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
+      NocPort port{simobject_->id() * sockets_per_cluster * cores_per_socket_ + i, 1};
+      noc_paths.push_back(std::make_shared<NocMemPath>(name + "-noc" + std::to_string(i), std::vector<NocPort>{port}));
     }
 #endif
 
@@ -205,25 +187,24 @@ public:
     // The L2's demand port and what the requesters above it bind to.
     auto l2_req_in = [&](uint32_t port) -> SimChannel<MemReq>* {
     #ifdef VX_CFG_NOC_ADAPTER_ENABLE
-      return &noc_paths.at(port / kNocPorts)->req_in(port % kNocPorts);
+      return &noc_paths.at(port)->req_in(0);
     #else
       return &l2cache_->core_req_in.at(port);
     #endif
     };
     auto l2_rsp_out = [&](uint32_t port) -> SimChannel<MemRsp>& {
     #ifdef VX_CFG_NOC_ADAPTER_ENABLE
-      return noc_paths.at(port / kNocPorts)->rsp_out(port % kNocPorts);
+      return noc_paths.at(port)->rsp_out(0);
     #else
       return l2cache_->core_rsp_out.at(port);
     #endif
     };
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
     for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
-      auto& path = noc_paths.at(i / kNocPorts);
-      if (i % kNocPorts == 0)
-        path->create_reply();
-      path->req_out(i % kNocPorts).bind(&l2cache_->core_req_in.at(i));
-      l2cache_->core_rsp_out.at(i).bind(&path->rsp_in(i % kNocPorts));
+      auto& path = noc_paths.at(i);
+      path->create_reply();
+      path->req_out(0).bind(&l2cache_->core_req_in.at(i));
+      l2cache_->core_rsp_out.at(i).bind(&path->rsp_in(0));
     }
     noc_paths_ = noc_paths;
 #endif
@@ -450,11 +431,9 @@ public:
       if (socket->running())
         return true;
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (cta_gang_->busy() || (launch_ && launch_->busy())) {
       return true;
     }
-  #endif
   #ifdef VX_CFG_EXT_OM_ENABLE
     // vx_om4 retires at export, so the ROP holds the launch until it drains,
     // as the RTL's graphics busy does.
@@ -510,7 +489,6 @@ public:
     }
   }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // CTA_DONE and CBAR share one gang-unit queue, which keeps each core's order.
   void gang_event(const GbarArrive& msg) {
     GangEvent evt;
@@ -522,8 +500,8 @@ public:
     evt.count   = msg.count;
     evt.arrived = msg.arrived;
     cta_gang_->cta_event(evt);
-    // the admission's copy keeps the same queue order; across the GPC boundary in H100 builds
-    simobject_->gang_evt_out.send(evt, VX_CFG_H100_ORG_ENABLED ? VX_CFG_DOMAIN_BOUNDARY_DELAY : 0);
+    // the admission's copy keeps the same queue order; across the GPC boundary
+    simobject_->gang_evt_out.send(evt, VX_CFG_DOMAIN_BOUNDARY_DELAY);
   }
 
   SimChannel<kmu_req_t>& kmu_bus_in() {
@@ -541,7 +519,6 @@ public:
   SimChannel<GangRelPend>& gang_relp_out() {
     return cta_gang_->relp_out;
   }
-#endif
 
   Cluster::PerfStats perf_stats() const {
     Cluster::PerfStats perf_stats;
@@ -757,21 +734,18 @@ private:
   std::vector<std::shared_ptr<NocMemPath>> noc_paths_;
 #endif
   uint32_t                    cores_per_socket_;
-#ifdef DXA_TMAP_L2_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   TmapL2::Ptr                 tmap_l2_;
 #endif
-#line 689
 #ifdef VX_CFG_VM_ENABLE
   L2Tlb::Ptr                  l2tlb_;
 #endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   CtaGang::Ptr                cta_gang_;
   SimChannel<kmu_req_t>*      direct_lane_ = nullptr;
   RegSlice<uint8_t>::Ptr      direct_credit_;
   LaunchFanout::Ptr           launch_;
   DlmemXbar<DlmemReqPkt>::Ptr dlmem_req_xbar_;
   DlmemXbar<DlmemRspPkt>::Ptr dlmem_rsp_xbar_;
-#endif
 #ifdef VX_CFG_EXT_OM_ENABLE
   OmCore::Ptr                 om_core_;
   Cache::Ptr                  ocache_;
@@ -797,9 +771,7 @@ Cluster::Cluster(const SimContext& ctx,
   , mem_rsp_in(VX_CFG_L2_MEM_PORTS, this)
   , gbar_arrive_in(this)
   , gbar_resume_out(NUM_SOCKETS * VX_CFG_SOCKET_SIZE, this)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , gang_evt_out(this, 64)
-#endif
   , cluster_id_(cluster_id)
   , processor_(processor)
   , impl_(new Impl(this))
@@ -824,12 +796,10 @@ int Cluster::get_exitcode() const {
 }
 
 void Cluster::on_gbar_arrive(const GbarArrive& msg) {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (msg.kind == GBAR_KIND_CTA_DONE || msg.kind == GBAR_KIND_CBAR) {
     impl_->gang_event(msg);
     return;
   }
-#endif
   impl_->global_barrier_arrive(msg.bar_id, msg.count, msg.core_id);
 }
 
@@ -867,7 +837,6 @@ int Cluster::dcr_read(uint32_t addr, uint32_t tag, uint32_t* value) {
   return impl_->dcr_read(addr, tag, value);
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 SimChannel<kmu_req_t>& Cluster::kmu_bus_in() {
   return impl_->kmu_bus_in();
 }
@@ -883,7 +852,6 @@ SimChannel<GangAlloc>& Cluster::gang_alloc_in() {
 SimChannel<GangRelPend>& Cluster::gang_relp_out() {
   return impl_->gang_relp_out();
 }
-#endif
 
 Core* Cluster::get_core(uint32_t idx) const {
   return impl_->get_core(idx);

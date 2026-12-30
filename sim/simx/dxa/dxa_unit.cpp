@@ -15,13 +15,9 @@
 #include "core.h"
 #include "constants.h"
 #include "debug.h"
-#ifdef DXA_MBAR_ENABLE
 #include <iostream>
 #include "kmu/cta_gang.h"
 #include "dxa_ref.h"
-#else
-#line 20
-#endif
 
 using namespace vortex;
 
@@ -34,7 +30,6 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
   if (trace->pid >= 0 && trace->pid != int(3 / VX_CFG_NUM_SFU_LANES)) {
     return trace;
   }
-#ifdef DXA_MBAR_ENABLE
   {
     const DxaType type = std::get<DxaType>(trace->op_type);
     if (type == DxaType::STORE) {
@@ -47,9 +42,6 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
       return this->issue_tmap(trace) ? trace : nullptr;
     }
   }
-#else
-#line 32
-#endif
   if (req_out_.full()) {
     return nullptr;
   }
@@ -61,13 +53,9 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
   //   Lane 3: rs1=coord1,    rs2=cta_mask
   auto& rs1 = trace->src_data[0];
   auto& rs2 = trace->src_data[1];
-#ifdef DXA_MBAR_ENABLE
   if (this->issue_ptx(trace)) {
     return trace;
   }
-#else
-#line 43
-#endif
 
   uint64_t smem_addr = static_cast<uint64_t>(rs1.at(0).u);
   uint32_t meta      = rs1.at(1).u;
@@ -80,14 +68,9 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
   };
   uint32_t cta_mask  = rs2.at(3).u;
   uint32_t desc_slot = meta & 0x0fu;
-#ifdef DXA_MBAR_ENABLE
   // meta[30] selects the completion; meta[29:4] is its barrier or mbarrier.
   const bool mode    = (meta >> 30) & 1u;
   uint32_t raw_bar   = mode ? 0u : ((meta >> 4) & 0x03ffffffu);
-#else
-#line 67
-  uint32_t raw_bar   = (meta >> 4) & 0x07ffffffu;
-#endif
 
   DxaReq req;
   req.core      = core_;
@@ -101,7 +84,6 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
   req.cta_mask  = cta_mask;
   req.smem_addr = smem_addr;
   for (int i = 0; i < 5; ++i) req.coords[i] = coords[i];
-#ifdef DXA_MBAR_ENABLE
   req.mode      = mode;
   req.mbar_off  = mode ? ((meta >> 4) & ((1u << (VX_CFG_LMEM_LOG_SIZE - 3)) - 1u)) : 0u;
   req.slot      = warp_slot_.at(trace->wid);
@@ -135,9 +117,6 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
     // A local destination box must fit the issuing block.
     req.win_room = (req.blk_off < stride_) ? uint32_t(stride_ - req.blk_off) : 0u;
   }
-#else
-#line 87
-#endif
 
   // Barrier pre-registration is the kernel's responsibility via
   // vx_barrier_expect_tx(). The DXA pipeline only emits release events on
@@ -151,7 +130,6 @@ instr_trace_t* DxaUnit::process(instr_trace_t* trace) {
   return trace;
 }
 
-#ifdef DXA_MBAR_ENABLE
 void DxaUnit::slot_evt(const CtaSlotEvt& e) {
   switch (e.kind) {
   case CtaSlotEvt::ADMIT:
@@ -823,12 +801,9 @@ void DxaUnit::decode_store(const instr_trace_t* trace, DxaReq& req) const {
   req.gdst = l1;
   req.size = uint32_t(l2);
 }
-#endif
 
-#if defined(VX_CFG_H100_FE_ENABLE) && defined(DXA_MBAR_ENABLE)
 void DxaUnit::ur_issue(const instr_trace_t* trace) {
   DT(2, "dxa-unit issue: core=" << core_->id() << ", wid=" << trace->wid << ", form="
      << std::get<DxaType>(trace->op_type));
   BgRelOut.send(DxaBgRel{trace->wid}, 0);
 }
-#endif

@@ -7,5 +7,5 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
 
 	uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
 	int32_t* addr_ptr = (int32_t*)(src_ptr[gid]);
-	dst_ptr[gid] = *addr_ptr;
+	dst_ptr[gid] = arg->atomic ? __atomic_fetch_add(addr_ptr, 1, __ATOMIC_RELAXED) : *addr_ptr;
 }

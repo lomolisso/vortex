@@ -1,4 +1,4 @@
-# PTX atomics beyond RISC-V A (VX_CFG_EXT_FPAMO_ENABLE, RV64 with A and
+# PTX atomics beyond RISC-V A (VX_CFG_EXT_FPAMO_ENABLE, with A and
 # Zacas): float add and packed 16-bit min/max at the last-level cache, inc/dec
 # at the cache and the local-memory banks, and the kernel header's
 # compare-and-swap loops where nvcc emits them, float adds on local memory
@@ -8,14 +8,13 @@
 # h100_atomics.csv.gz).
 category: fpamo
 defaults:
-  xlen: [64]
   configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
   tier: smoke
   touches: [sw/common/amo_ref.h, sw/kernel/include/vx_atomic.h, tests/regression/atomic_fp,
             tests/unittest/amo_ref/h100_atomics.csv.gz,
             hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_rec.sv,
             hw/rtl/cache/VX_amo_unit.sv, hw/rtl/cache/VX_cache_amo.sv, hw/rtl/cache,
-            hw/rtl/mem/VX_local_mem.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/core/VX_decode.sv,
+            hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/core/VX_decode.sv,
             hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv, hw/rtl/core/VX_mem_unit.sv,
             hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/syn/hardfloat.mk,
             hw/syn/extensions.mk, third_party/hardfloat, sim/rtlsim/Makefile, sim/xrtsim/Makefile,
@@ -30,6 +29,7 @@ tests:
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x edge"
+    shape: {l2cache: true}
   # Local memory: inc/dec in the bank, every float add as the shared CAS loop.
   - id: edge-local
     app: atomic_fp
@@ -39,28 +39,24 @@ tests:
   - id: edge-remote
     app: atomic_fp
     drivers: [simx]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 2, l2cache: true}
     args: "-s remote -x edge -k 2"
   # The same on rtlsim with one form of each kind: the full set is 2.6M cycles.
   - id: edge-remote-subset
     app: atomic_fp
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 2, l2cache: true}
     args: "-s remote -x edge -k 2 -o inc.u32,dec.u32,add.f32,add.f16x2,add.bf16,cas.b16"
   - id: edge-remote-k4
     app: atomic_fp
     drivers: [simx, rtlsim]
     tier: full
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-s remote -x edge -k 4 -o add.f32"
   - id: edge-remote-k16
     app: atomic_fp
     drivers: [simx]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 16, l2cache: true}
     args: "-s remote -x edge -k 16 -o inc.u32"
 
@@ -69,18 +65,22 @@ tests:
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x hist -o add.f32 -k 2"
+    shape: {l2cache: true}
   - id: hist-global-f16x2
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x hist -o add.f16x2"
+    shape: {l2cache: true}
   - id: hist-global-v2f32
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x hist -o add.v2.f32 -r"
+    shape: {l2cache: true}
   - id: hist-global-f64-generic
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x hist -o add.f64 -g"
+    shape: {l2cache: true}
   - id: hist-local-f32
     app: atomic_fp
     drivers: [simx, rtlsim]
@@ -92,7 +92,6 @@ tests:
   - id: hist-remote-f32
     app: atomic_fp
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-s remote -x hist -o add.f32 -k 4"
 
@@ -101,6 +100,7 @@ tests:
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x contend -o add.f32"
+    shape: {l2cache: true}
   - id: contend-local
     app: atomic_fp
     drivers: [simx, rtlsim]
@@ -112,7 +112,6 @@ tests:
   - id: contend-remote
     app: atomic_fp
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 2, l2cache: true}
     args: "-s remote -x contend -o inc.u32 -k 2"
 
@@ -121,14 +120,12 @@ tests:
   - id: allpush
     app: atomic_fp
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-s remote -x allpush -k 4 -m 64"
   - id: allpush-k16
     app: atomic_fp
     drivers: [simx]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 16, l2cache: true}
     args: "-s remote -x allpush -k 16 -m 64"
 
@@ -138,10 +135,12 @@ tests:
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x f16loop -o add.f16 -k 2"
+    shape: {l2cache: true}
   - id: f16loop-bf16
     app: atomic_fp
     drivers: [simx, rtlsim]
     args: "-s global -x f16loop -o add.bf16 -k 2"
+    shape: {l2cache: true}
   - id: f16loop-local
     app: atomic_fp
     drivers: [simx, rtlsim]
@@ -152,54 +151,46 @@ tests:
     app: atomic_fp
     drivers: [xrt]
     args: "-s global -x edge -o add.f32"
+    shape: {l2cache: true}
 
   # SimX<->rtlsim parity: hardware atomics only (a CAS loop's retries follow
   # the timing, so its instruction count would not match), no spin.
   - id: parity-contend-global
     check: model_parity
     app: atomic_fp
-    xlen: [64]
     args: "-s global -x contend -o add.f32"
+    shape: {l2cache: true}
   # One warp of 8 threads: each lane's float atomic holds the bank, and the
   # loop's next load waits behind the last lanes; then 8 warps on one word.
   - id: parity-contend-global-1w8t
     check: model_parity
     app: atomic_fp
-    xlen: [64]
-    shape: {warps: 1, threads: 8}
+    shape: {warps: 1, threads: 16, l2cache: true}
     args: "-s global -x contend -o add.f32"
   - id: parity-contend-global-8w8t
     check: model_parity
     app: atomic_fp
-    xlen: [64]
-    shape: {warps: 8, threads: 8}
+    shape: {warps: 8, threads: 16, l2cache: true}
     args: "-s global -x contend -o add.f32"
   - id: parity-hist-global
     check: model_parity
     app: atomic_fp
-    xlen: [64]
     args: "-s global -x hist -o add.f32"
+    shape: {l2cache: true}
   - id: parity-contend-local
     check: model_parity
     app: atomic_fp
-    xlen: [64]
     args: "-s local -x contend -o inc.u32"
   - id: parity-contend-remote
     check: model_parity
     app: atomic_fp
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_DLMEM_ENABLE"
     shape: {cores: 2, l2cache: true}
     args: "-s remote -x contend -o inc.u32 -k 2"
-
-  # Illegal knob combinations stop the build in SimX (the processor object)
-  # and in the RTL (a Verilator lint of the processor), each with the exact
-  # message. Tagged simx for cell placement.
-  - id: reject-rv32
+  - id: reject-no-a
     via: script
     driver: simx
-    xlen: [32]
-    env: {EXPECT: "FPAMO requires XLEN 64"}
+    configs: "-DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_A_DISABLE"
+    env: {EXPECT: "FPAMO requires the A extension"}
     run: &fpamo_reject |
       set -u
       read -r vh vl xl <<< "$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME) $(VERILATOR_PATH) $(XLEN)\n' | make -s -f -)"
@@ -226,12 +217,6 @@ tests:
       done
       rm -rf "$tmp"
       exit $fail
-  - id: reject-no-a
-    via: script
-    driver: simx
-    configs: "-DVX_CFG_EXT_FPAMO_ENABLE"
-    env: {EXPECT: "FPAMO requires the A extension"}
-    run: *fpamo_reject
   - id: reject-no-zacas
     via: script
     driver: simx

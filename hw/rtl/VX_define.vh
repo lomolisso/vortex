@@ -96,26 +96,19 @@
 `endif
 
 // DLMEM's window sits above 4 GB and maps the blocks' local memories; raster launches are unsupported.
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
-    `ifndef VX_CFG_XLEN_64
-        `error "DLMEM requires XLEN 64"
-    `endif
-    `ifndef VX_CFG_LMEM_ENABLE
-        `error "DLMEM requires the local memory"
-    `endif
-    `ifdef VX_CFG_EXT_RASTER_ENABLE
-        `error "DLMEM does not support the raster extension"
-    `endif
+`ifndef VX_CFG_XLEN_64
+    `error "DLMEM requires XLEN 64"
+`endif
+`ifndef VX_CFG_LMEM_ENABLE
+    `error "DLMEM requires the local memory"
+`endif
+`ifdef VX_CFG_EXT_RASTER_ENABLE
+    `error "DLMEM does not support the raster extension"
 `endif
 
 // mbarriers are local-memory words updated by the banks' atomic unit.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
-    `ifndef VX_CFG_EXT_DLMEM_ENABLE
-        `error "mbarriers require DLMEM"
-    `endif
-    `ifndef VX_CFG_EXT_A_ENABLE
-        `error "mbarriers require the A extension"
-    `endif
+`ifndef VX_CFG_EXT_A_ENABLE
+    `error "mbarriers require the A extension"
 `endif
 
 // Float and inc/dec atomics; the header's CAS loops need Zacas.
@@ -134,39 +127,12 @@
 // WGMMA as on the H100: one warpgroup of 4 warps x 32 threads reads both
 // operands through smem descriptors in the CTA's local memory window (the DXA
 // slot base) and keeps the H100 accumulator fragment layout.
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     `ifndef VX_CFG_XLEN_64
         `error "H100 WGMMA requires XLEN 64"
     `endif
-    `ifndef VX_CFG_EXT_TCU_ENABLE
-        `error "H100 WGMMA requires the TCU with WGMMA"
-    `endif
-    `ifndef VX_CFG_TCU_WGMMA_ENABLE
-        `error "H100 WGMMA requires the TCU with WGMMA"
-    `endif
     `ifndef VX_CFG_EXT_DXA_ENABLE
-        `error "H100 WGMMA requires DXA and mbarriers"
-    `endif
-    `ifndef VX_CFG_EXT_MBAR_ENABLE
-        `error "H100 WGMMA requires DXA and mbarriers"
-    `endif
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        `error "H100 WGMMA does not support sparse WGMMA"
-    `endif
-    `ifdef VX_CFG_TCU_MX_ENABLE
-        `error "H100 WGMMA does not support MX formats"
-    `endif
-    `ifdef VX_CFG_TCU_MXFP4_ENABLE
-        `error "H100 WGMMA does not support MX formats"
-    `endif
-    `ifdef VX_CFG_TCU_NVFP4_ENABLE
-        `error "H100 WGMMA does not support MX formats"
-    `endif
-    `ifdef VX_CFG_TCU_FEDP2K
-        `error "H100 WGMMA does not support FEDP2K"
-    `endif
-    `ifdef VX_CFG_TCU_DSM_ENABLE
-        `error "H100 WGMMA does not support DSM"
+        `error "H100 WGMMA requires DXA"
     `endif
     `ifndef VX_CFG_TCU_TYPE_TFR
     `ifndef VX_CFG_TCU_TYPE_DPI
@@ -179,45 +145,9 @@
 // of H100 WGMMA. Internal derived macro, not a VX_CFG_* knob.
 `ifdef VX_CFG_EXT_FPAMO_ENABLE
     `define INST_ARGS_WIDE
-`elsif VX_CFG_TCU_H100_ENABLE
+`elsif VX_CFG_EXT_TCU_ENABLE
     `define INST_ARGS_WIDE
 `endif
-
-// Convenience flag: the TCU metadata SRAM is present when any metadata-consuming
-// mode (MX or sparse) is enabled. Internal derived macro — not a VX_CFG_* knob.
-`ifdef VX_CFG_TCU_MX_ENABLE
-    `define TCU_META_ENABLE
-`elsif VX_CFG_TCU_SPARSE_ENABLE
-    `define TCU_META_ENABLE
-`endif
-
-// wgmma commit/wait groups (TCU trackers, a scheduler unlock source).
-`ifdef VX_CFG_EXT_MBAR_ENABLE
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-    `define TCU_WG_GROUPS_ENABLE
-`endif
-`endif
-
-// DXA transfers that complete on an mbarrier transaction count.
-`ifdef VX_CFG_EXT_DXA_ENABLE
-`ifdef VX_CFG_EXT_MBAR_ENABLE
-    `define DXA_MBAR_ENABLE
-`endif
-`endif
-
-// A TMA engine worker takes the next G->S copy once the AGU issued the last
-// line of the one in flight; the copies' lines drain under their own contexts.
-`ifdef DXA_MBAR_ENABLE
-`ifdef VX_CFG_H100_FE_ENABLE
-    `define DXA_FE_PIPE
-`endif
-`endif
-`ifdef DXA_MBAR_ENABLE
-`ifdef VX_CFG_H100_FE_ENABLE
-    `define DXA_TMAP_L2_ENABLE
-`endif
-`endif
-`line 207 "VX_define.vh" 0
 
 // Integer mul/div via DPI: simulation only (not synthesis) with DPI enabled.
 // Internal derived macros — not VX_CFG_* knobs.

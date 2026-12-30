@@ -48,7 +48,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     input  wire [UUID_WIDTH-1:0]       active_uuid,
     input  wire [BAR_ADDR_W-1:0]       active_bar_addr,
     input  wire                        active_notify_smem_done,
-`ifdef DXA_MBAR_ENABLE
     input  wire dxa_compl_t            active_compl,
     // Each socket core's slot stride, a launch constant.
     input  wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] slot_stride,
@@ -56,7 +55,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     input  wire dxa_tma_wr_t           tma,
     // The generator ended a prefetch after tokens it dropped.
     input  wire                        pf_end,
-`endif
 
     // Direct drain channel (from gmem_req).
     input  wire                        sw_valid,
@@ -75,13 +73,11 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // Resource release to gmem_req (per-tag, OOO).
     output wire                        release_en,
     output wire [TAG_W-1:0]            release_tag,
-`ifdef DXA_FE_PIPE
     // The lines inside belong to one pipelined copy, which ends on the beat
     // draining its last outstanding line; idle: no line inside.
     input  wire                        pipe,
     input  wire                        pipe_last,
     output wire                        idle,
-`endif
 
     // SMEM bus interface (writes only).
     VX_mem_bus_if.master               smem_bus_if,
@@ -146,7 +142,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     reg [3:0]                 lg_ratio_q, lg_tcN_q, lg_nsteps_q, lg_bkK_q;
     reg [DXA_SMEM_ADDR_W-1:0] smem_base_q;
     reg [DXA_SMEM_ADDR_W-1:0] per_lane_stride_q;
-`ifdef DXA_MBAR_ENABLE
     // Gather (a dim-0 element stride): each line's elements are read every
     // es0 x elem_bytes and written one per beat, like the K-major scatter.
     // Swizzle: each 16-byte chunk at block-relative offset r moves to
@@ -163,7 +158,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         swz_base_w_q <= SMEM_ADDR_WIDTH'(tma.blk_base >> SMEM_OFF_W);
         rd_step_q    <= 7'(tma.es0) << ((elem_bytes == 4'd8) ? 3 : (elem_bytes == 4'd4) ? 2 : (elem_bytes == 4'd2) ? 1 : 0);
     end
-`endif
     always @(posedge clk) begin
         dest_mode_q       <= dest_mode;
         dest_kmajor_q     <= dest_kmajor;
@@ -174,12 +168,10 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         lg_bkK_q          <= lg_bkK;
         smem_base_q       <= smem_base;
         per_lane_stride_q <= DXA_SMEM_ADDR_W'(per_lane_stride_bytes);
-    `ifdef DXA_MBAR_ENABLE
         // A gathered row is written contiguously.
         if (tma_gather) begin
             per_lane_stride_q <= DXA_SMEM_ADDR_W'(elem_bytes);
         end
-    `endif
     end
 
     // ════════════════════════════════════════════════════════════════════
@@ -187,11 +179,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // (permuted dest). Both drain 1 element/beat (vs row-major streaming).
     // ════════════════════════════════════════════════════════════════════
     wire dest_tiled = (dest_mode_q == DXA_DEST_FLAT) || (dest_mode_q == DXA_DEST_BLOCKMAJOR);
-`ifdef DXA_MBAR_ENABLE
     wire scatter    = dest_kmajor_q || dest_tiled || gather_q;
-`else
-    wire scatter    = dest_kmajor_q || dest_tiled;
-`endif
     // esize = log2(elem_bytes), for the tiled destination formula.
     wire [3:0] esize = (elem_bytes_q == 4'd8) ? 4'd3
                      : (elem_bytes_q == 4'd4) ? 4'd2
@@ -233,18 +221,12 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // Cfill replication (for OOB CLs)
     // ════════════════════════════════════════════════════════════════════
     wire [GMEM_DATAW-1:0] cfill_replicated;
-`ifdef DXA_MBAR_ENABLE
     // CFILL byte (a & 3) lands at LMEM byte a, whatever the token's line offset.
     wire [1:0]  fill_rot  = 2'(sw_smem_byte_addr) - 2'(sw_byte_offset);
     wire [63:0] cfill_2x  = {cfill, cfill};
     wire [31:0] cfill_rot = cfill_2x[{1'b0, fill_rot, 3'b000} +: 32];
-`endif
     for (genvar i = 0; i < CL_SIZE / 4; ++i) begin : g_cfill
-    `ifdef DXA_MBAR_ENABLE
         assign cfill_replicated[i*32 +: 32] = cfill_rot;
-    `else
-        assign cfill_replicated[i*32 +: 32] = cfill;
-    `endif
     end
 
     // ════════════════════════════════════════════════════════════════════
@@ -269,9 +251,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // fb-load. Width FILL_CAP (CL + one SMEM word of in-word-offset headroom).
     reg [FILL_CAP*8-1:0]      pend_data_r;
     reg [COARSE_W-1:0]        pend_coarse_r;
-`ifdef DXA_MBAR_ENABLE
     reg                       pend_gth_r, defer_gth_r, fb_gth_r;  // a gathered (read, not filled) line
-`endif
 
     // ════════════════════════════════════════════════════════════════════
     // Deferred-last slot — holds the CL marked `last` while other CLs
@@ -393,11 +373,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // Promotion from defer_*_r to fb fires when the last drain leaves only the
     // deferred CL outstanding.
 
-`ifdef DXA_FE_PIPE
     wire sw_is_last_defer = sw_valid && sw_last && ~pipe && (sw_outstanding > SEQ_W'(1));
-`else
-    wire sw_is_last_defer = sw_valid && sw_last && (sw_outstanding > SEQ_W'(1));
-`endif
     wire can_defer        = sw_is_last_defer && ~defer_valid_r;
 
     wire can_capture_pend = ~pend_valid_r;
@@ -405,22 +381,17 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // sw_ready conditions:
     //   - If sw is the last-to-defer: defer is empty → accept.
     //   - Else: pend can capture → accept.
-`ifdef DXA_MBAR_ENABLE
     assign sw_ready = pf_q || (sw_is_last_defer ? can_defer : can_capture_pend);
 
     wire sw_accept     = sw_valid && sw_ready;
+    // The registered fields a captured line uses belong to the copy at the inputs.
+    `RUNTIME_ASSERT(~sw_accept || ((gather_q == tma_gather) && (pf_q == tma.prefetch)
+                                && (swz_q == tma.swizzle) && (elem_bytes_q == elem_bytes)
+                                && (dest_mode_q == dest_mode) && (dest_kmajor_q == dest_kmajor)
+                                && (smem_base_q == smem_base)),
+        ("%m: a line is taken with the fields of another copy: gather=%0d/%0d", gather_q, tma_gather))
     wire sw_defer_path = sw_accept && sw_is_last_defer && ~pf_q;
     wire sw_pend_path  = sw_accept && ~sw_is_last_defer && ~pf_q;
-`else
-    assign sw_ready = sw_is_last_defer ? can_defer : can_capture_pend;
-
-    wire sw_accept     = sw_valid && sw_ready;
-    wire sw_defer_path = sw_accept && sw_is_last_defer;
-    // Every non-deferred CL is captured into pend (no combinational sw→fb bypass),
-    // so the fb-load source is always a register; only the shallow coarse shift is
-    // on the load path. The extra cycle is at fill-empty boundaries only.
-    wire sw_pend_path  = sw_accept && ~sw_is_last_defer;
-`endif
 
     // Deferred-CL promotion to fb: fires when fb is emptying and we are
     // about to be down to 1 outstanding (= just the deferred).
@@ -557,11 +528,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                     // Read pointer advances; fb_data_r is NOT shifted. K-major
                     // strides the dest uniformly; tiled advances it by the
                     // in-block/wrap constant selected by the registered flag.
-                `ifdef DXA_MBAR_ENABLE
                     km_rd_off_r    <= km_rd_off_r + CL_OFF_BITS'(fb_gth_r ? rd_step_q : 7'(elem_bytes_q));
-                `else
-                    km_rd_off_r    <= km_rd_off_r + CL_OFF_BITS'(elem_bytes_q);
-                `endif
                     fb_level_r     <= fb_level_r - drain_q_bytes;
                     fb_byte_addr_r <= fb_byte_addr_r
                         + (dest_tiled ? (fb_n_wrap_r ? tiled_wrap_q : tiled_step_q)
@@ -593,9 +560,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 fb_tag_r         <= fb_load_tag;
                 fb_last_r        <= fb_load_last;
                 fb_active_r      <= 1'b1;
-            `ifdef DXA_MBAR_ENABLE
                 fb_gth_r         <= use_pend_for_fb ? pend_gth_r : defer_gth_r;
-            `endif
             end else if (drain_emptying_now) begin
                 fb_data_r   <= '0;
                 fb_level_r  <= '0;
@@ -638,9 +603,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 pend_calc_r           <= dest_tiled;
                 pend_addr_rdy_r       <= ~dest_tiled;
                 pend_valid_r          <= 1'b1;
-            `ifdef DXA_MBAR_ENABLE
                 pend_gth_r            <= gather_q && ~sw_oob;
-            `endif
             end else if (use_pend_for_fb) begin
                 pend_valid_r <= 1'b0;
             end
@@ -658,9 +621,7 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 defer_calc_r           <= dest_tiled;
                 defer_addr_rdy_r       <= ~dest_tiled;
                 defer_valid_r          <= 1'b1;
-            `ifdef DXA_MBAR_ENABLE
                 defer_gth_r            <= gather_q && ~sw_oob;
-            `endif
             end else if (use_defer_for_fb) begin
                 defer_valid_r <= 1'b0;
             end
@@ -672,7 +633,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // ════════════════════════════════════════════════════════════════════
     wire drain_complete = drain_fire && drain_will_empty;
 
-`ifdef DXA_MBAR_ENABLE
     // A prefetch is done when its last line is taken and no other is left.
     reg pf_last_seen_r;
     always @(posedge clk) begin
@@ -687,10 +647,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                          || (pf_end && (sw_outstanding == SEQ_W'(0))));
     assign release_en  = pf_q ? sw_accept : drain_complete;
     assign release_tag = pf_q ? sw_tag : fb_tag_r;
-`else
-    assign release_en  = drain_complete;
-    assign release_tag = fb_tag_r;
-`endif
 
     // ════════════════════════════════════════════════════════════════════
     // SMEM write output (with optional multicast replay)
@@ -702,15 +658,9 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // LOG2UP (not CLOG2): NUM_WARPS=1 would make CLOG2 0 and the index vector
     // [-1:0]. VX_priority_encoder.index_out is `LOG2UP(N)` wide — match it.
     localparam MC_NW_BITS = `LOG2UP(`VX_CFG_NUM_WARPS);
-    // A descriptor stride rounds up to where the dispatcher starts a slot: the
-    // slot alignment on the H100 SM path, a DMA word and a memory block otherwise.
-`ifdef VX_CFG_H100_SM_ENABLE
+    // A descriptor stride rounds up to where the dispatcher starts a slot.
     localparam MC_STRIDE_ALIGN = `VX_CFG_LMEM_SLOT_ALIGN;
-`else
-    localparam MC_STRIDE_ALIGN = `MAX(`VX_CFG_MEM_BLOCK_SIZE, SMEM_WORD_SIZE);
-`endif
     wire [31:0] desc_stride = (smem_stride + 32'(MC_STRIDE_ALIGN - 1)) & ~32'(MC_STRIDE_ALIGN - 1);
-`ifdef DXA_MBAR_ENABLE
     // A cluster multicast walks the ranks of its mask, a legacy one the
     // issuer's consecutive slots.
     localparam MC_W = `MAX(`VX_CFG_NUM_WARPS, DLMEM_MAX_CLUSTER);
@@ -724,11 +674,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign own_stride = slot_stride[0];
     end
     wire [31:0] tbl_stride = mc_cluster ? 32'(own_stride) : desc_stride;
-`else
-    localparam MC_W = `VX_CFG_NUM_WARPS;
-    wire [MC_W-1:0] replay_mask = cta_mask;
-    wire [31:0] tbl_stride = desc_stride;
-`endif
     localparam MC_BITS = `LOG2UP(MC_W);
 
     // ════════════════════════════════════════════════════════════════════
@@ -796,15 +741,10 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             off_tbl_r[i] <= SMEM_ADDR_WIDTH'(i) * stride_words;
         end
     end
-`ifdef DXA_MBAR_ENABLE
     dxa_mc_peer_t peer_next;
     assign peer_next = active_compl.peers[`LOG2UP(DLMEM_MAX_CLUSTER)'(replay_idx_next)];
     wire [MC_NW_BITS-1:0] off_idx_next = mc_cluster ? MC_NW_BITS'(peer_next.slot) : MC_NW_BITS'(replay_idx_next);
-`else
-    wire [MC_NW_BITS-1:0] off_idx_next = MC_NW_BITS'(replay_idx_next);
-`endif
     wire [SMEM_ADDR_WIDTH-1:0] beat_offset_next = off_tbl_r[off_idx_next];
-`ifdef DXA_MBAR_ENABLE
     // The serviced cluster receiver and its mbarrier, at the issuer's
     // block-relative offset in the receiver's block.
     `STATIC_ASSERT (SMEM_OFF_W >= 3, ("invalid parameter"))
@@ -812,7 +752,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     reg [DXA_MBAR_OFF_W-1:0] cur_mbar_r;
     wire [DXA_MBAR_OFF_W-1:0] mbar_next = DXA_MBAR_OFF_W'(32'(beat_offset_next) << (SMEM_OFF_W - 3))
                                         + active_compl.mbar_off;
-`endif
 
     always @(posedge clk) begin
         if (reset || transfer_start) begin
@@ -830,20 +769,17 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             replay_is_last_r  <= replay_islast_next;
             beat_offset_r     <= beat_offset_next;
         end
-    `ifdef DXA_MBAR_ENABLE
         if (transfer_active && is_multicast) begin
             cur_peer_r <= peer_next;
             cur_mbar_r <= mbar_next;
         end
-    `endif
     end
 
     // Base word addr per beat: km_word_addr in K-major (per-elem scatter),
     // fb_word_addr_r in row-major (streamed). Replay adds the serviced
     // receiver's offset.
     wire [SMEM_ADDR_WIDTH-1:0] base_word_addr = scatter ? km_word_addr : fb_word_addr_r;
-`ifdef DXA_MBAR_ENABLE
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // Swizzle on the block-relative word: the XOR's bits above the word
     // move the word, those inside it swap its 16-byte chunks. A word wider
     // than 128 bytes holds whole 128-byte rows, each with its own XOR, and
@@ -906,9 +842,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     end
 `endif
     wire [SMEM_ADDR_WIDTH-1:0] replay_addr  = swz_word + beat_offset_r;
-`else
-    wire [SMEM_ADDR_WIDTH-1:0] replay_addr  = base_word_addr + beat_offset_r;
-`endif
     // Only the low SMEM_ADDR_WIDTH+SMEM_OFF_W bits of the stride are used.
     `UNUSED_VAR (tbl_stride)
     // per_lane_stride_bytes is LMEM-bounded; only the low DXA_SMEM_ADDR_W bits feed fb_byte_addr_r.
@@ -918,18 +851,10 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     end
 
     assign smem_wr_valid   = mc_write_valid;
-`ifdef DXA_MBAR_ENABLE
     assign smem_wr_addr    = is_multicast ? replay_addr : swz_word;
-`else
-    assign smem_wr_addr    = is_multicast ? replay_addr : base_word_addr;
-`endif
     assign smem_req_fire   = mc_write_fire;
 
-`ifdef DXA_FE_PIPE
     wire is_last_drain = (pipe ? pipe_last : fb_last_r) && drain_will_empty;
-`else
-    wire is_last_drain = fb_last_r && drain_will_empty;
-`endif
     assign smem_wr_last_pkt = is_last_drain && (!is_multicast || replay_is_last);
 
     // Completion attr: bar_stride hardcoded to 1.
@@ -950,14 +875,8 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign smem_bus_if.req_valid       = smem_wr_valid;
     assign smem_bus_if.req_data.rw     = 1'b1;
     assign smem_bus_if.req_data.addr   = smem_wr_addr;
-`ifdef DXA_MBAR_ENABLE
     assign smem_bus_if.req_data.data   = swz_d[SWZ_STAGES];
     assign smem_bus_if.req_data.byteen = swz_e[SWZ_STAGES];
-`else
-    assign smem_bus_if.req_data.data   = fb_word_data;
-    assign smem_bus_if.req_data.byteen = fb_word_byteen;
-`endif
-`ifdef DXA_MBAR_ENABLE
     // A cluster multicast's receivers each take their last beat with their
     // own block, mbarrier and route; any other mbarrier transfer has one.
     dxa_lmem_attr_t smem_wr_attr;
@@ -971,9 +890,6 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign smem_wr_attr.remote   = mc_cluster ? cur_peer_r.remote : active_compl.remote;
     assign smem_wr_attr.dst_core = mc_cluster ? cur_peer_r.core   : active_compl.dst_core;
     assign smem_bus_if.req_data.attr   = smem_wr_attr;
-`else
-    assign smem_bus_if.req_data.attr   = {smem_wr_attr_last, smem_wr_attr_bar};
-`endif
     assign smem_bus_if.req_data.tag.uuid  = active_uuid;   // tag DXA write with its issuing uuid
     assign smem_bus_if.req_data.tag.value = SMEM_TAG_VALUE_W'(active_core_id) << ENGINE_VALUE_W;
     assign smem_bus_if.rsp_ready       = 1'b0;
@@ -995,15 +911,9 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     end
 
     assign wr_done_count = wr_count_r;
-`ifdef DXA_FE_PIPE
     // Idle from the final beat on: the line's attributes are already on the bus.
     assign idle = ~pend_valid_r && ~defer_valid_r && (~fb_active_r || drain_complete);
-`endif
-`ifdef DXA_MBAR_ENABLE
     assign transfer_done = transfer_active && (pf_q ? pf_done : (smem_req_fire && smem_wr_last_pkt));
-`else
-    assign transfer_done = transfer_active && smem_req_fire && smem_wr_last_pkt;
-`endif
 
 `ifdef PERF_ENABLE
     reg [31:0] wrp_total_lmem_writes_r;
@@ -1027,19 +937,13 @@ module VX_dxa_smem_wr import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             end
             if (smem_req_fire) begin
                 $write("DXA_PIPE,%0d,SMEM_WR,addr=0x%0h,byteen=0x%0h,last=%0d\n",
-                `ifdef DXA_MBAR_ENABLE
                     $time, smem_wr_addr, swz_e[SWZ_STAGES], smem_wr_last_pkt);
-                `else
-                    $time, smem_wr_addr, fb_word_byteen, smem_wr_last_pkt);
-                `endif
             end
-        `ifdef DXA_MBAR_ENABLE
             if (smem_req_fire && mc_cluster) begin
                 $write("DXA_TL,%0d,MC_BEAT,rank=%0d,remote=%0d,core=%0d,slot=%0d,addr=0x%0h,last=%0d,mbar=0x%0h\n",
                     $time, replay_next_idx, cur_peer_r.remote, cur_peer_r.core, cur_peer_r.slot,
                     smem_wr_addr, smem_wr_attr_last, cur_mbar_r);
             end
-        `endif
         end
     end
 `endif

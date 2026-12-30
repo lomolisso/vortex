@@ -1,0 +1,44 @@
+# Cases of tensor_sp_mx whose design is no longer in the tree. Not loaded by ci/testcase.py.
+category: tensor_sp_mx
+defaults:
+  xlen:
+  - 32
+  - 64
+  tier: smoke
+tests:
+- id: sgemm_tcu_sp_mx-simx-mxfp8-nt4
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu_sp_mx
+  configs: -DVX_CFG_NUM_THREADS=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE
+    -DITYPE=mxfp8 -DOTYPE=fp32
+  args: -k32
+  retired: its design is gone
+- id: sgemm_tcu_sp_mx-simx-mxfp8-nt8
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm_tcu_sp_mx
+  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE
+    -DITYPE=mxfp8 -DOTYPE=fp32
+  args: -k32
+  retired: its design is gone
+- id: sgemm_tcu_sp_mx-rtlsim-mxfp8-nt4
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu_sp_mx
+  configs: -DVX_CFG_NUM_THREADS=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE
+    -DITYPE=mxfp8 -DOTYPE=fp32 -DVX_CFG_TCU_TYPE_DPI
+  args: -k32
+  retired: its design is gone
+- id: sgemm_tcu_sp_mx-rtlsim-mxfp8-nt8
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm_tcu_sp_mx
+  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE
+    -DITYPE=mxfp8 -DOTYPE=fp32 -DVX_CFG_TCU_TYPE_DPI
+  args: -k32
+  retired: its design is gone

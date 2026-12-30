@@ -19,8 +19,8 @@
 //
 // Timing: an event or a completion in cycle T shows in the state the DXA unit
 // sees at T+1 (the open group's sequence, stall_op while its group has 63
-// operations not yet performed or with 8 committed groups, stall_commit with
-// 8); a wait satisfied in cycle T, on
+// operations not yet performed or with BULK_GROUPS committed groups, stall_commit
+// with BULK_GROUPS); a wait satisfied in cycle T, on
 // the counts registered before it, reaches the sink at T+2, one warp a cycle,
 // lowest first, so a completion in cycle T releases a wait at T+3 and a wait
 // that is satisfied on arrival is released at T+2; the head retires one
@@ -30,8 +30,8 @@
 // drops them from T+1; rd_pending per warp, wr_pending for every warp.
 //
 // Semantics: wait_group N waits for the writes, wait_group.read N for the
-// source reads, of every committed group but the N newest; N >= 8 and
-// operations not yet committed never hold a wait; the sequence wraps at 8.
+// source reads, of every committed group but the N newest; N >= BULK_GROUPS
+// and operations not yet committed never hold a wait; the sequence wraps there.
 
 #include "bg_unit.h"
 #include <cstdio>
@@ -43,11 +43,13 @@
 
 using namespace vortex;
 
-#ifndef DXA_MBAR_ENABLE
+#ifndef VX_CFG_EXT_DXA_ENABLE
 #error "the bulk-group unit needs a DXA build with mbarriers"
 #endif
 
 namespace {
+
+constexpr uint32_t NG = VX_CFG_BULK_GROUPS;  // committed groups a warp may have pending
 
 int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "CHECK failed %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
@@ -300,8 +302,8 @@ void test_unlock_order() {
 
 // stall_op once the open group holds 63 operations not yet performed; it
 // drops as soon as one of them completes, so a group takes any number of
-// operations (65 here), and the commit clears it. With 8 committed groups
-// pending both stalls, until the head retires.
+// operations (65 here), and the commit clears it. With BULK_GROUPS committed
+// groups pending both stalls, until the head retires.
 void test_capacity() {
   Rig& r = rig("cap");
   const uint32_t w = 2;
@@ -313,8 +315,8 @@ void test_capacity() {
   r.compl_(74, w, 0, true, true);
   r.evt(76, w, OP);                 // the 65th
   r.evt(80, w, COMMIT);
-  for (uint32_t g = 1; g < 8; ++g) {
-    r.evt(80 + g, w, COMMIT);       // 7 empty groups behind group 0
+  for (uint32_t g = 1; g < NG; ++g) {
+    r.evt(80 + g, w, COMMIT);       // empty groups behind group 0
   }
   for (uint32_t i = 0; i < 63; ++i) {
     r.compl_(90 + i, w, 0, true, true);
@@ -327,39 +329,41 @@ void test_capacity() {
   CHECK(!s->state_at(w, 72).stall_op && s->state_at(w, 73).stall_op);
   CHECK(!s->state_at(w, 75).stall_op && s->state_at(w, 77).stall_op);
   CHECK(!s->state_at(w, 81).stall_op && s->state_at(w, 81).seq == 1);
-  CHECK(!s->state_at(w, 87).stall_commit);
-  CHECK(s->state_at(w, 88).seq == 0 && s->state_at(w, 88).stall_commit && s->state_at(w, 88).stall_op);
+  CHECK(!s->state_at(w, 80 + NG - 1).stall_commit);
+  CHECK(s->state_at(w, 80 + NG).seq == 0 && s->state_at(w, 80 + NG).stall_commit && s->state_at(w, 80 + NG).stall_op);
   // the last completion in cycle 152, group 0 retires at 153, seen at 154
   CHECK(s->state_at(w, 153).stall_commit && !s->state_at(w, 154).stall_commit && !s->state_at(w, 154).stall_op);
   CHECK(!s->state_at(w, 169).stall_op && !s->state_at(w, 169).stall_commit);
   std::printf("capacity: stall_op at 63 pending operations, cleared by a completion (65 in one group) "
-              "or the commit; both stalls with 8 groups, at +1\n");
+              "or the commit; both stalls with %u groups, at +1\n", NG);
 }
 
-// The head retires one complete group a cycle; the sequence wraps at 8 and
+// The head retires one complete group a cycle; the sequence wraps at BULK_GROUPS and
 // a reused slot counts again, also completions that come before the commit.
 void test_retire_wrap() {
   Rig& r = rig("wrap");
   const uint32_t w = 0;
-  for (uint32_t g = 0; g < 8; ++g) {
+  for (uint32_t g = 0; g < NG; ++g) {
     r.evt(1 + 2 * g, w, OP);
     r.evt(2 + 2 * g, w, COMMIT);
   }
-  for (uint32_t g = 0; g < 8; ++g) {
-    r.compl_(20 + g, w, g, true, true);
+  const uint32_t c0 = 2 * NG + 4;   // the first completion
+  for (uint32_t g = 0; g < NG; ++g) {
+    r.compl_(c0 + g, w, g, true, true);
   }
-  r.evt(30, w, OP);
-  r.compl_(31, w, 0, true, false);
-  r.compl_(32, w, 0, false, true);
-  r.evt(33, w, COMMIT);
-  r.evt(34, w, WAIT, 0);
-  r.run(40);
+  const uint32_t t0 = c0 + NG + 2;  // the reused slot's operation
+  r.evt(t0, w, OP);
+  r.compl_(t0 + 1, w, 0, true, false);
+  r.compl_(t0 + 2, w, 0, false, true);
+  r.evt(t0 + 3, w, COMMIT);
+  r.evt(t0 + 4, w, WAIT, 0);
+  r.run(t0 + 10);
   auto* s = r.sink.get();
-  CHECK(s->state_at(w, 16).seq == 7 && !s->state_at(w, 16).stall_commit);
-  CHECK(s->state_at(w, 17).seq == 0 && s->state_at(w, 17).stall_commit && s->state_at(w, 17).stall_op);
-  CHECK(s->first(w, [](const DxaBgState& x) { return x.seq == 0 && !x.stall_commit; }) == 22);
-  CHECK(s->state_at(w, 34).seq == 1);
-  CHECK(r.sink->unlocks.size() == 1 && r.unlock_at(0) == 36);
+  CHECK(s->state_at(w, 2 * NG).seq == NG - 1 && !s->state_at(w, 2 * NG).stall_commit);
+  CHECK(s->state_at(w, 2 * NG + 1).seq == 0 && s->state_at(w, 2 * NG + 1).stall_commit && s->state_at(w, 2 * NG + 1).stall_op);
+  CHECK(s->first(w, [](const DxaBgState& x) { return x.seq == 0 && !x.stall_commit; }) == c0 + 2);
+  CHECK(s->state_at(w, t0 + 4).seq == 1);
+  CHECK(r.sink->unlocks.size() == 1 && r.unlock_at(0) == t0 + 6);
   std::printf("retire and wrap: one group a cycle, the sequence wraps, early completions of the open group count\n");
 }
 

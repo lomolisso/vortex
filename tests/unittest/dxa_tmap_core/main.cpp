@@ -19,8 +19,8 @@
 // name the descriptor used, and the tensormap ops. Checked: a hit reads no
 // map line and starts its box reads on a slot request's cycle; a miss reads
 // the map's two lines, back to back, ahead of everything else on the port;
-// the victim is the lowest invalid entry, then round robin; INVAL and a
-// launch's KMU writes drop entries and no slot, restart the round robin and,
+// the victim is the lowest invalid entry, then the least recently used; INVAL
+// and a launch's KMU writes drop entries and no slot, empty the cache and,
 // during a fetch, keep its fill out of the cache (a map use fetches again, a
 // PREFETCH ends); PREFETCH fills without box reads; a request behind a
 // missing map waits for it; the hit and miss counters.
@@ -43,7 +43,7 @@
 
 using namespace vortex;
 
-#ifndef DXA_MBAR_ENABLE
+#ifndef VX_CFG_EXT_DXA_ENABLE
 #error "tensor maps need a DXA build with mbarriers"
 #endif
 
@@ -165,6 +165,17 @@ struct Bench {
         continue;
       }
       rsps.push_back(p);
+    }
+    // Level 2 misses every lookup, so each level-1 miss reads memory; its own
+    // contents are checked by dxa_tmap and the tmapcache tests.
+    auto& l2 = dxa->tmap_l2_req_out;
+    while (!l2.empty()) {
+      if (l2.peek().op == TmapL2Req::LOOKUP) {
+        TmapL2Rsp miss;
+        miss.addr = l2.peek().addr;
+        dxa->tmap_l2_rsp_in.send(miss, TmapL2::MISS_CYCLES);
+      }
+      l2.pop();
     }
     auto& rs = dxa->gmem_rsp_in.at(0);
     if (!rsps.empty() && rsps.front().due <= now() && !rs.full()) {
@@ -357,9 +368,9 @@ int main() {
   }
   expect(count_map_reads(one(b, 0).rd, 0) == MAP_LINES, "evict: map 0 not evicted by the ninth map");
   expect(count_map_reads(one(b, 2).rd, 2) == 0, "evict: map 2 evicted out of turn");
-  expect(count_map_reads(one(b, 1).rd, 1) == MAP_LINES, "evict: map 1 not the round-robin victim");
+  expect(count_map_reads(one(b, 1).rd, 1) == MAP_LINES, "evict: map 1 not the victim");
   expect(count_map_reads(one(b, 8).rd, 8) == 0, "evict: map 8 evicted out of turn");
-  std::printf("  evict: lowest invalid, then round robin\n");
+  std::printf("  evict: lowest invalid, then least recently used\n");
 
   // INVAL drops its map only; an INVAL of an uncached map does nothing.
   b.run({b.tmop(DXA_TMAP_INVAL, map_addr(2))});
@@ -411,7 +422,7 @@ int main() {
   std::printf("  counters: %llu hits, %llu misses\n", (unsigned long long)b.dxa->perf_stats().tmap_hits,
               (unsigned long long)b.dxa->perf_stats().tmap_misses);
 
-  // A launch restarts the round robin: after one eviction moved it, the
+  // A launch empties the cache: after evictions out of its order, the
   // ninth map of the next launch replaces entry 0 again (map 0).
   dxa->dcr_write(VX_DCR_KMU_STATE_BEGIN, 0);
   for (uint32_t i = 0; i <= 8; ++i)
@@ -423,9 +434,9 @@ int main() {
     bool kept = true;
     for (uint32_t i = 1; i <= 7; ++i)
       kept = kept && (count_map_reads(one(b, i).rd, i) == 0);
-    check(kept, "launch rr: the round robin not restarted (an entry other than 0 evicted)");
-    check(count_map_reads(one(b, 0).rd, 0) == MAP_LINES, "launch rr: map 0 not the victim");
-    std::printf("  launch rr: the ninth map replaces entry 0\n");
+    check(kept, "launch lru: an entry other than 0 evicted");
+    check(count_map_reads(one(b, 0).rd, 0) == MAP_LINES, "launch lru: map 0 not the victim");
+    std::printf("  launch lru: the ninth map replaces entry 0\n");
   }
 
   // A launch between a fetch's two line responses: its fill is not kept; the

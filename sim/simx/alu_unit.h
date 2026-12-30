@@ -16,10 +16,7 @@
 #include "func_unit.h"
 #include <array>
 #include <vector>
-#ifdef VX_CFG_H100_FE_ENABLE
 #include "warp_ops.h"
-#endif
-#line 19
 
 namespace vortex {
 
@@ -49,7 +46,6 @@ private:
     std::array<reg_data_t, 3> ops = {};
   };
   std::vector<WgatherStage> wg_stages_ = std::vector<WgatherStage>(VX_CFG_ISSUE_WIDTH);
-#ifdef VX_CFG_H100_FE_ENABLE
   static_assert(VX_CFG_NUM_ALU_LANES == VX_CFG_NUM_THREADS, "a warp op sees the whole warp in one packet");
 
   void on_reset() override;
@@ -88,8 +84,6 @@ private:
   std::vector<warp_ops_ref::Pipe<WopTag>> wop_units_ = std::vector<warp_ops_ref::Pipe<WopTag>>(
     kWopUnits, warp_ops_ref::Pipe<WopTag>(VX_CFG_NUM_THREADS));
   std::vector<uint32_t> wop_rr_ = std::vector<uint32_t>(kWopUnits, kWopPorts - 1);
-#endif
-#line 48
 };
 
 }

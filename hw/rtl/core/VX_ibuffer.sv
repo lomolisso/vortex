@@ -31,6 +31,7 @@ module VX_ibuffer import VX_gpu_pkg::*; #(
     VX_ibuffer_if.master ibuffer_if [PER_ISSUE_WARPS]
 );
     `UNUSED_PARAM (ISSUE_ID)
+    `UNUSED_SPARAM (INSTANCE_ID)
 
     localparam OUT_DATAW = $bits(ibuffer_t);
 
@@ -38,6 +39,10 @@ module VX_ibuffer import VX_gpu_pkg::*; #(
 
     wire [PER_ISSUE_WARPS-1:0] ibuf_ready_in;
     assign decode_if.ready = ibuf_ready_in[decode_wis];
+
+    `RUNTIME_ASSERT (~decode_if.valid || decode_if.ready,
+        ("%t: %s: no room for a fetched instruction, wid=%0d PC=0x%0h: decode stalls every warp",
+            $time, INSTANCE_ID, decode_if.data.wid, to_fullPC(decode_if.data.PC)))
 
     for (genvar w = 0; w < PER_ISSUE_WARPS; ++w) begin : g_bufs
         VX_ibuffer_if ibuffer_tmp_if();
@@ -61,10 +66,8 @@ module VX_ibuffer import VX_gpu_pkg::*; #(
                 decode_if.data.wb,
                 decode_if.data.rd_xregs,
                 decode_if.data.wr_xregs,
-`ifdef VX_CFG_H100_FE_ENABLE
                 decode_if.data.ur_rs,
                 decode_if.data.ur_quad,
-`endif
                 decode_if.data.used_rs,
                 decode_if.data.rd,
                 decode_if.data.bytesel,

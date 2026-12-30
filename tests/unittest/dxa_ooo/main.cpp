@@ -40,15 +40,33 @@ void tick(uint32_t cycles = 1) {
     SimPlatform::instance().tick();
 }
 
+// The first write waiting on the SM's shared-memory ports, one port per 64-B half of a row.
+bool take_lmem_write(DxaCore *dxa, MemReq *req) {
+  for (uint32_t p = 0; p < DxaCore::LMEM_PORTS_PER_CORE; ++p) {
+    auto &output = dxa->lmem_req_out.at(p);
+    if (!output.empty()) {
+      *req = output.peek();
+      output.pop();
+      return true;
+    }
+  }
+  return false;
+}
+
+bool lmem_quiet(DxaCore *dxa) {
+  for (uint32_t p = 0; p < DxaCore::LMEM_PORTS_PER_CORE; ++p) {
+    if (!dxa->lmem_req_out.at(p).empty())
+      return false;
+  }
+  return true;
+}
+
 MemReq wait_for_lmem_write(DxaCore *dxa, uint32_t limit = 100) {
   for (uint32_t i = 0; i < limit; ++i) {
+    MemReq req;
     tick();
-    auto &output = dxa->lmem_req_out.at(0);
-    if (!output.empty()) {
-      MemReq req = output.peek();
-      output.pop();
+    if (take_lmem_write(dxa, &req))
       return req;
-    }
   }
   fail("timed out waiting for LMEM write");
 }
@@ -100,6 +118,7 @@ void check_sparse_mask(DxaCore *dxa, Core *core, uint32_t mask) {
   req.bar_id = raw_bar;
   req.cta_mask = mask;
   req.smem_addr = smem_base;
+  req.win_room = 1u << VX_CFG_LMEM_LOG_SIZE; // the block's bytes from smem_addr on, which the unit supplies
   dxa->dxa_req_in.at(0).send(req);
 
   MemReq read;
@@ -139,7 +158,7 @@ void check_sparse_mask(DxaCore *dxa, Core *core, uint32_t mask) {
   if (rcv != bits.size())
     fail("sparse mask: a receiver got no completion");
   tick(8);
-  if (!dxa->lmem_req_out.at(0).empty())
+  if (!lmem_quiet(dxa))
     fail("sparse mask: a write past the last receiver");
 }
 
@@ -171,6 +190,7 @@ int main() {
   req.desc_slot = slot;
   req.cta_mask = 1;
   req.smem_addr = smem_base;
+  req.win_room = 1u << VX_CFG_LMEM_LOG_SIZE; // the block's bytes from smem_addr on, which the unit supplies
   dxa->dxa_req_in.at(0).send(req);
 
   std::vector<MemReq> reads;
@@ -194,7 +214,7 @@ int main() {
   // must remain deferred while A and B are outstanding.
   send_response(dxa.get(), reads.at(2), 0xcc);
   tick(8);
-  if (!dxa->lmem_req_out.at(0).empty())
+  if (!lmem_quiet(dxa.get()))
     fail("last response drained before older outstanding requests");
 
   // B is ready and is not the last work item, so it must bypass A.

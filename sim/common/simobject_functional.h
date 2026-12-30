@@ -56,8 +56,8 @@
 // ordering) with timing removed — every delivery latency collapses to one
 // cycle (delay 0 keeps its same-cycle delta ordering) and back-pressure is
 // disabled (channels are unbounded and never refuse). Cycle counts are
-// monotonic but non-physical: a functional build must never feed perf_gate,
-// model_parity, or baseline regeneration. A build selects this kernel with
+// monotonic but non-physical: a functional build must never feed
+// model_parity. A build selects this kernel with
 // -DSIMX_FUNCTIONAL (see sim/simx/types.h); the inline namespace makes a
 // mixed timed/functional link fail at link time for kernel symbols.
 // RegSlice lives in the outer namespace and is not covered by that guard —

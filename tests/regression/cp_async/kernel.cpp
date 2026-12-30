@@ -343,7 +343,8 @@ INL void negative(const cpa_arg_t* arg, uint8_t* lm) {
     case NEG_REMOTE_MBAR: vx_cp_async_mbar_arrive_noinc(cl.map_shared_rank(b, 1)); break;
     case NEG_LOCAL_SRC:   vx_cp_async_16(lm + 64, lm + 128); break;
     case NEG_ENCODING:
-      __asm__ volatile (".insn r %0, 7, 3, x0, x0, x0" :: "i"(RISCV_CUSTOM2) : "memory");
+      // Every code of the cp.async group is used; this is the st.async group next to it.
+      __asm__ volatile (".insn r %0, 2, 5, x0, x0, x0" :: "i"(RISCV_CUSTOM2) : "memory");
       break;
     default: break;
     }

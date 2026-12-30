@@ -6,8 +6,8 @@ The directory/file layout of the Vortex codebase is as follows:
   source of truth for all build-time parameters (see the
   [build configuration system](designs/build_configuration_system.md)).
 - `ci`: continuous integration scripts
-  - `testcases`: declarative test catalog (YAML), executed by the pytest harness
-  - `baselines/perf`: golden performance baselines for the perf-regression gate
+  - `testcases`: declarative test catalog (YAML), executed by the pytest harness;
+    `testcases/retired`: cases of deleted designs, not loaded
   - `baselines/synthesis/xilinx`: golden FPGA synthesis baselines for the fpga_gate
   - `baselines/synthesis/yosys`: golden ASIC synthesis baselines for the asic_gate
   - `synth_gate.py`: synthesis-regression gate; `fpga_gate.py`/`asic_gate.py` pin its tool

@@ -66,7 +66,7 @@ module vortex_afu import ccip_if_pkg::*; import local_mem_cfg_pkg::*; import VX_
     localparam CCI_DATA_WIDTH     = $bits(t_ccip_clData);
     localparam CCI_ADDR_WIDTH     = $bits(t_ccip_clAddr);
 
-    localparam AVS_RD_QUEUE_SIZE  = 32;
+    localparam AVS_RD_QUEUE_SIZE  = VX_MEM_MAX_FILLS * `UP(VX_MEM_DATA_WIDTH / LMEM_DATA_WIDTH);
     localparam VX_AVS_REQ_TAGW    = VX_MEM_TAG_WIDTH + `CLOG2(LMEM_DATA_WIDTH) - `CLOG2(VX_MEM_DATA_WIDTH);
     localparam VX_AVS_REQ_TAGW2   = `MAX(VX_MEM_TAG_WIDTH, VX_AVS_REQ_TAGW);
     localparam CCI_VX_TAG_WIDTH   = `MAX(VX_AVS_REQ_TAGW2, CCI_ADDR_WIDTH);
@@ -80,7 +80,7 @@ module vortex_afu import ccip_if_pkg::*; import local_mem_cfg_pkg::*; import VX_
     localparam CLUSTER_SIZE = `VX_CFG_NUM_CORES / `VX_CFG_SOCKET_SIZE;
     `STATIC_ASSERT((CLUSTER_SIZE * `VX_CFG_SOCKET_SIZE) == `VX_CFG_NUM_CORES, ("NUM_CORES must be a multiple of SOCKET_SIZE"));
     // VX_mem_to_avs selects the bank from the lowest block-address bits only.
-    `STATIC_ASSERT(`VX_CFG_DRAM_INTERLEAVE_SHIFT == 0, ("the OPAE memory path has no DRAM-line channel select"));
+    `STATIC_ASSERT(`VX_CFG_DRAM_INTERLEAVE_SHIFT == 0 || NUM_LOCAL_MEM_BANKS == 1, ("the OPAE memory path has no DRAM-line channel select"));
 
     // Vortex memory ports ////////////////////////////////////////////////////
 

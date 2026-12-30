@@ -1,85 +1,14 @@
 # Test cases for `cache`, drafted from regression.sh.in (review/collapse).
 category: cache
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
-- id: demo-1
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: demo
-  configs: -DLMEM_DISABLE
-  flags: --perf=1
-- id: demo-2
-  via: blackbox
-  drivers:
-  - simx
-  app: demo
-  configs: -DLMEM_DISABLE
-  flags: --perf=1
-- id: sgemm-1
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm
-  configs: -DICACHE_DISABLE -DDCACHE_DISABLE -DLMEM_DISABLE
-- id: sgemm-2
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm
-  configs: -DICACHE_DISABLE -DDCACHE_DISABLE
-- id: sgemm-3
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm
-  configs: -DDCACHE_DISABLE
-- id: sgemm-4
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm
-  configs: -DICACHE_DISABLE
-- id: io_addr-1
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: io_addr
-  configs: -DVX_CFG_L1_LINE_SIZE={xsize}
-- id: io_addr-2
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: io_addr
-  configs: -DVX_CFG_L1_LINE_SIZE={xsize} -DICACHE_DISABLE -DDCACHE_DISABLE
-- id: io_addr-3
-  via: blackbox
-  drivers:
-  - simx
-  app: io_addr
-  configs: -DVX_CFG_L1_LINE_SIZE={xsize}
-- id: sgemm-5
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm
-  configs: -DVX_CFG_L1_LINE_SIZE={xsize} -DLMEM_DISABLE
-- id: sgemm-6
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm
-  configs: -DVX_CFG_L1_LINE_SIZE={xsize} -DLMEM_DISABLE
 - id: sgemm-7
   via: blackbox
   drivers:
   - rtlsim
   app: sgemm
-  configs: -DVX_CFG_ICACHE_NUM_WAYS=1 -DVX_CFG_DCACHE_NUM_WAYS=1
+  configs: -DVX_CFG_ICACHE_NUM_WAYS=1 -DVX_CFG_DCACHE_NUM_WAYS=2
 - id: sgemm-8
   via: blackbox
   drivers:
@@ -97,29 +26,32 @@ tests:
   drivers:
   - rtlsim
   app: sgemm
-  configs: -DVX_CFG_MEM_BLOCK_SIZE=8 -DVX_CFG_LMEM_NUM_BANKS=4 -DVX_CFG_DCACHE_NUM_BANKS=1
 - id: sgemm-11
   via: blackbox
   drivers:
   - simx
   app: sgemm
-  configs: -DVX_CFG_MEM_BLOCK_SIZE=8 -DVX_CFG_LMEM_NUM_BANKS=4 -DVX_CFG_DCACHE_NUM_BANKS=1
 - id: sgemm-12
   via: blackbox
   drivers:
   - rtlsim
   app: sgemm
-  configs: -DVX_CFG_MEM_BLOCK_SIZE=8 -DVX_CFG_LMEM_NUM_BANKS=2 -DVX_CFG_DCACHE_NUM_BANKS=4
   shape:
-    threads: 8
+    threads: 16
 - id: sgemm-13
   via: blackbox
   drivers:
   - simx
   app: sgemm
-  configs: -DVX_CFG_MEM_BLOCK_SIZE=8 -DVX_CFG_LMEM_NUM_BANKS=2 -DVX_CFG_DCACHE_NUM_BANKS=4
   shape:
-    threads: 8
+    threads: 16
+# Uncached loads and stores of the I/O region.
+- id: io_addr
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: io_addr
 - id: sgemm-14
   via: blackbox
   drivers:
@@ -156,30 +88,12 @@ tests:
   - simx
   app: sgemm
   configs: -DVX_CFG_DCACHE_REPL_POLICY=2
-- id: mstress-1
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: mstress
-  configs: -DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_DIRTYBYTES=0 -DVX_CFG_DCACHE_NUM_WAYS=4
-- id: mstress-2
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: mstress
-  configs: -DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_DIRTYBYTES=1 -DVX_CFG_DCACHE_NUM_WAYS=4
-- id: mstress-3
-  via: blackbox
-  drivers:
-  - simx
-  app: mstress
-  configs: -DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_NUM_WAYS=4
 - id: mstress-4
   via: blackbox
   drivers:
   - rtlsim
   app: mstress
-  configs: -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_L2_WRITEBACK=1 -DVX_CFG_L3_WRITEBACK=1
+  configs: -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_L3_WRITEBACK=1
   shape:
     cores: 2
     clusters: 2
@@ -190,22 +104,19 @@ tests:
   drivers:
   - simx
   app: mstress
-  configs: -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_L2_WRITEBACK=1 -DVX_CFG_L3_WRITEBACK=1
+  configs: -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_L3_WRITEBACK=1
   shape:
     cores: 2
     clusters: 2
     l2cache: true
     l3cache: true
 - id: sgemm-20
+  shape: {cores: 4, warps: 1, threads: 16, l2cache: true}
   via: blackbox
   drivers:
   - rtlsim
   app: sgemm
   configs: -DVX_CFG_SOCKET_SIZE=4 -DVX_CFG_NUM_DCACHES=4 -DVX_CFG_NUM_ICACHES=2
-  shape:
-    cores: 4
-    warps: 1
-    threads: 2
 - id: diverge-1
   via: blackbox
   drivers:
@@ -257,13 +168,12 @@ tests:
 # hangs at boot; VX_stream_arb sizes its groups by ceiling division, so the
 # SimX model must match.
 - id: demo-shared-icache-odd
+  shape: {cores: 3, l2cache: true}
   via: blackbox
   drivers:
   - simx
   app: demo
   configs: -DVX_CFG_SOCKET_SIZE=3 -DVX_CFG_NUM_ICACHES=2
-  shape:
-    cores: 3
 
 # Per-word order while a line fills (cache_order): a hart's load after its
 # own store (raw) and its store after its own load (war), each line's miss
@@ -276,6 +186,7 @@ tests:
   - simx
   - rtlsim
   app: cache_order
+  shape: {cores: 1}   # a named shape keeps the app's default L2 out: the L1 is the last level here
   args: -traw -twar
 - id: order-l2
   via: blackbox
@@ -288,25 +199,23 @@ tests:
     l2cache: true
   args: -traw -twar
 - id: order-shared
+  shape: {cores: 4, l2cache: true}
   via: blackbox
   drivers:
   - simx
   - rtlsim
   app: cache_order
   configs: -DVX_CFG_SOCKET_SIZE=4
-  shape:
-    cores: 4
   args: -traw -twar
 
-# E12: the H100 SM path (VX_CFG_H100_SM_ENABLE); expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
+# The SM's memory path; expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
 # The chase rows run at four issue slots, the H100's four schedulers per SM: at one slot the dependent
 # chase can lose an issue cycle per hop to the front end (the preset's issue width is E14's).
 - id: smem_bank-lds32
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -316,9 +225,8 @@ tests:
 - id: smem_bank-lds64
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -328,9 +236,8 @@ tests:
 - id: smem_bank-atom
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -340,9 +247,8 @@ tests:
 - id: smem_bank-bw
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -352,9 +258,8 @@ tests:
 - id: smem_bank-bw-iw4
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -364,9 +269,8 @@ tests:
 - id: l1_sector-hitlat
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -376,9 +280,8 @@ tests:
 - id: l1_sector-l2hit
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -388,9 +291,8 @@ tests:
 - id: l1_sector-multiline
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -400,9 +302,8 @@ tests:
 - id: l1_sector-fill
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -413,9 +314,8 @@ tests:
 - id: l1_setover
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: l1_setover
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -424,9 +324,8 @@ tests:
 - id: l1_setover-h0
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: l1_setover
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_L1_INDEX_HASH=0"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_L1_INDEX_HASH=0"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -435,9 +334,8 @@ tests:
 - id: l1_sector-wpolicy
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -447,9 +345,8 @@ tests:
 - id: l1_sector-assoc
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -459,9 +356,8 @@ tests:
 - id: l1_sector-repl
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -471,9 +367,8 @@ tests:
 - id: l1_sector-inval
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -483,9 +378,8 @@ tests:
 - id: l1_sector-bw
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -495,9 +389,8 @@ tests:
 - id: l1_sector-bw-iw4
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -507,9 +400,8 @@ tests:
 - id: l1_sector-banks
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
             sim/simx, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, sw/common/smem_carveout.h,
@@ -518,9 +410,8 @@ tests:
 - id: smem_l1-refill-rate
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
             sim/simx, sw/common/l1_slot_ref.h, sw/common/smem_carveout.h, tests/regression/l1_sector]
@@ -528,9 +419,8 @@ tests:
 - id: sm_port-st
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: sm_port
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -540,9 +430,8 @@ tests:
 - id: sm_port-st1s
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: sm_port
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -552,9 +441,8 @@ tests:
 - id: sm_port-stmask
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: sm_port
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -564,9 +452,8 @@ tests:
 - id: sm_port-rw
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: sm_port
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -575,9 +462,8 @@ tests:
   args: "-m 3"
 - id: model_parity-smem-conflict
   check: model_parity
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -586,9 +472,8 @@ tests:
   args: "-m 0"
 - id: model_parity-smem-lds64
   check: model_parity
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -597,9 +482,8 @@ tests:
   args: "-m 1"
 - id: model_parity-smem-atom
   check: model_parity
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -608,9 +492,8 @@ tests:
   args: "-m 2"
 - id: model_parity-l1-sector
   check: model_parity
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -619,9 +502,8 @@ tests:
   args: "-m 3,2"
 - id: model_parity-l1-repl-inval
   check: model_parity
-  xlen: [64]
   app: l1_sector
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -630,9 +512,8 @@ tests:
   args: "-q -m 6,7"
 - id: model_parity-l1-setover
   check: model_parity
-  xlen: [64]
   app: l1_setover
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -641,9 +522,8 @@ tests:
 - id: org-sgemm
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: sgemm
-  configs: "-DVX_CFG_H100_SM_ENABLE"
+  configs: ""
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -652,9 +532,8 @@ tests:
 - id: org-cache_order
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: cache_order
-  configs: "-DVX_CFG_H100_SM_ENABLE"
+  configs: ""
   shape: {cores: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -664,9 +543,8 @@ tests:
 - id: org-mstress
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: mstress
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_SOCKET_SIZE=1"
+  configs: "-DVX_CFG_SOCKET_SIZE=1"
   shape: {cores: 2, clusters: 2, threads: 32, l2cache: true, l3cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -675,8 +553,7 @@ tests:
 - id: reject-sm-l1-ways
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L1_TAG_WAYS=12"
+  configs: "-DVX_CFG_L1_TAG_WAYS=12"
   env: {EXPECT: "L1_TAG_WAYS_POW2"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
@@ -689,22 +566,20 @@ tests:
 - id: reject-sm-xlen32
   via: script
   driver: simx
-  xlen: [32]
-  configs: "-DVX_CFG_H100_SM_ENABLE"
+  configs: ""
   env: {EXPECT: "E12_SM_XLEN64"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
     set -u
     tmp=$(mktemp -d)
-    make -C sim/simx DESTDIR="$tmp" "$tmp/obj/socket.o" > "$tmp/simx.log" 2>&1; rc=$?
+    make XLEN=32 -C sim/simx DESTDIR="$tmp" "$tmp/obj/socket.o" > "$tmp/simx.log" 2>&1; rc=$?
     if [ $rc -eq 0 ]; then echo "FAIL: the simx build accepted CONFIGS=${CONFIGS:-}"; rm -rf "$tmp"; exit 1; fi
     if ! grep -qF "$EXPECT" "$tmp/simx.log"; then echo "FAIL: the build failed without '$EXPECT':"; tail -n 20 "$tmp/simx.log"; rm -rf "$tmp"; exit 1; fi
     echo "PASSED: the build stopped at $EXPECT"; rm -rf "$tmp"
 - id: reject-sm-smem-reach
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_SMEM_PER_SM_MAX=300000"
+  configs: "-DVX_CFG_SMEM_PER_SM_MAX=300000"
   env: {EXPECT: "SMEM_FITS_DESC"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
@@ -717,8 +592,7 @@ tests:
 - id: reject-sm-lanes
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=4"
+  configs: "-DVX_CFG_NUM_THREADS=4"
   env: {EXPECT: "SM_LANES_SPAN_LINE"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
@@ -731,8 +605,7 @@ tests:
 - id: reject-sm-sram-vm
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_VM_ENABLE"
+  configs: "-DVX_CFG_VM_ENABLE"
   env: {EXPECT: "SM_SRAM_NO_VM"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
@@ -745,8 +618,7 @@ tests:
 - id: reject-sm-sram-configs
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_SMEM_CONFIG_KB_1=4"
+  configs: "-DVX_CFG_SMEM_CONFIG_KB_1=4"
   env: {EXPECT: "SMEM_CONFIGS_ASCENDING"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
@@ -759,8 +631,7 @@ tests:
 - id: reject-sm-sram-fits
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L1_RESERVE_BYTES=16384"
+  configs: "-DVX_CFG_L1_RESERVE_BYTES=16384"
   env: {EXPECT: "SM_SRAM_FITS"}
   touches: [VX_config.toml, ci/gen_config.py]
   run: |
@@ -775,9 +646,8 @@ tests:
 - id: carveout-capacity
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: &carveout_touches
     [VX_config.toml, VX_types.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_kmu.sv, hw/rtl/mem,
@@ -788,18 +658,16 @@ tests:
 - id: carveout-capacity-rtl
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 0 -c 8,100,228"
 - id: carveout-regions
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 1"
@@ -808,9 +676,8 @@ tests:
 - id: carveout-switch
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 2"
@@ -818,9 +685,8 @@ tests:
 - id: carveout-default
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 4"
@@ -828,8 +694,7 @@ tests:
 - id: carveout-default-standalone
   via: script
   driver: simx
-  xlen: [64]
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_NUM_CORES=1 -DVX_CFG_NUM_WARPS=4 -DVX_CFG_NUM_THREADS=32"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_NUM_CORES=1 -DVX_CFG_NUM_WARPS=4 -DVX_CFG_NUM_THREADS=32"
   touches: *carveout_touches
   run: |
     set -u
@@ -841,18 +706,16 @@ tests:
 - id: carveout-dcr-route
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 5 -c 32,228"
 - id: carveout-dcr-route-pocket
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=16"
+  configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=16"
   shape: {l2cache: true, l3cache: true}
   touches: *carveout_touches
   args: "-m 5 -c 32,228"
@@ -860,9 +723,8 @@ tests:
 - id: sgemm2_v1-h100sm-lmem
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: sgemm2_v1
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, VX_types.toml, sim/simx, sw/common/smem_carveout.h, sw/runtime/common,
             sw/kernel, tests/regression/sgemm2_v1]
@@ -871,9 +733,8 @@ tests:
 - id: smem_l1-port-share
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: &smem_l1_touches
     [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
@@ -886,18 +747,16 @@ tests:
 - id: smem_l1-lds-under-miss
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: *smem_l1_touches
   args: "-m 5"
 - id: smem_l1-fill-write
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: sm_port
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
   shape: {cores: 2, warps: 16, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
             hw/rtl/dxa, hw/rtl/libs/VX_level_arbiter.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_port_ref.h,
@@ -905,25 +764,22 @@ tests:
   args: "-m 11"
 - id: model_parity-smem-l1-under-miss
   check: model_parity
-  xlen: [64]
   app: smem_bank
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: *smem_l1_touches
   args: "-m 5"
 - id: model_parity-carveout-capacity
   check: model_parity
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 0 -c 100"
 - id: model_parity-carveout-route
   check: model_parity
-  xlen: [64]
   app: carveout
-  configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+  configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: *carveout_touches
   args: "-m 5 -c 32,228"

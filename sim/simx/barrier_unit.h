@@ -22,7 +22,6 @@ namespace vortex {
 class Core;
 class Scheduler;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 struct CtaDone;
 
 // GbarArrive kinds, the GBAR_KIND_* of VX_gpu_pkg.
@@ -42,9 +41,6 @@ struct CbarSlot {
   uint32_t k       = 1;      // and its block count
   uint32_t warps   = 0;      // the block's warps: its live count at admission
 };
-#else
-#line 44
-#endif
 
 // Owns per-warp barrier state; resumes waiting warps via the parent Scheduler;
 // participates in cross-core global barriers via Socket.
@@ -65,10 +61,7 @@ public:
 private:
   void on_txbar(const uint32_t& bar_id);
 public:
-#else
-#line 58
 #endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Sends a SPREAD block's done event to its gang unit, through the gbar request queue.
   void send_cta_done(const CtaDone& done);
   // The gang unit released a cluster barrier phase.
@@ -76,13 +69,10 @@ public:
   // A block was admitted into the slot: its cluster-barrier state restarts.
   void slot_admit(uint32_t slot, const CbarSlot& info);
   void warp_exit(uint32_t wid, uint32_t slot);  // it stops counting at the cluster barrier
-#endif
 
 protected:
   void on_reset();
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   void on_tick();
-#endif
 
 private:
   // RTL holds completed global arrivals in a depth-VX_CFG_NUM_BARRIERS queue
@@ -92,7 +82,6 @@ private:
 
   void gbar_send(uint32_t bar_id, uint32_t count);
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Books a request queue departure; returns its cycle.
   uint64_t gbar_book(uint64_t now);
   void cbar_send(uint32_t slot);
@@ -130,11 +119,6 @@ private:
   std::deque<PendingDone> done_q_;
 
   void book_dones(uint64_t now);
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 121
-#else
-#line 114
-#endif
 
   Core*       core_;
   Scheduler*  scheduler_;

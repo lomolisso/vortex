@@ -92,8 +92,6 @@ def main():
     ap.add_argument("--log", action="append", default=[])
     a = ap.parse_args()
     k = resolve(a.configs, a.xlen)
-    if not k.get("H100_SM_ENABLED"):
-        sys.exit("the point does not enable the H100 SM path: " + a.configs)
     ok = True
     print("point: {}".format(a.configs))
     for name, holds, detail in invariants(k):

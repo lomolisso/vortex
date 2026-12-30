@@ -41,10 +41,6 @@ module VX_tcu_tfr_shared_mul import VX_tcu_pkg::*;  #(
     input wire [N-1:0][31:0] a_row,
     input wire [N-1:0][31:0] b_col,
     input wire [31:0]        c_val,
-`ifdef VX_CFG_TCU_MX_ENABLE
-    input wire [SF-1:0][7:0] sf_a,
-    input wire [SF-1:0][7:0] sf_b,
-`endif
     output wire [TCK:0][EXP_W-1:0] exponents,
     output wire [TCK:0]            exp_sel,
 
@@ -53,9 +49,7 @@ module VX_tcu_tfr_shared_mul import VX_tcu_pkg::*;  #(
     output wire [TCK-1:0]     lane_mask
 );
     `UNUSED_SPARAM (INSTANCE_ID)
-`ifndef VX_CFG_TCU_MX_ENABLE
     `UNUSED_PARAM (SF)
-`endif
     `UNUSED_VAR ({clk, req_id, valid_in})
 
 `ifdef VX_CFG_TCU_FP16_ENABLE
@@ -124,10 +118,6 @@ module VX_tcu_tfr_shared_mul import VX_tcu_pkg::*;  #(
             .fmt_f      (fmt_s[3:0]),
             .a_row      (a_row),
             .b_col      (b_col),
-        `ifdef VX_CFG_TCU_MX_ENABLE
-            .sf_a       (sf_a[s]),
-            .sf_b       (sf_b[s]),
-        `endif
             .result_sig (mul_f8_sig_s[s]),
             .result_exp (mul_f8_exp_s[s]),
             .exceptions (mul_f8_exc_s[s]),
@@ -142,56 +132,6 @@ module VX_tcu_tfr_shared_mul import VX_tcu_pkg::*;  #(
         assign mul_f8_exc[i]  = mul_f8_exc_s[SF_SLOT][i];
         assign mul_f8_zero[i] = mul_f8_zero_s[SF_SLOT][i];
     end
-`endif
-
-`ifdef VX_CFG_TCU_MX_ENABLE
-`ifdef VX_CFG_TCU_FP4_ENABLE
-    // MXFP4 / NVFP4
-    wire [TCK-1:0][24:0]      mul_f4_sig;
-    wire [TCK-1:0][EXP_W-1:0] mul_f4_exp;
-    fedp_excep_t [TCK-1:0]    mul_f4_exc;
-    wire [TCK-1:0]            mul_f4_zero;
-
-    wire [SF-1:0][TCK-1:0][24:0]      mul_f4_sig_s;
-    wire [SF-1:0][TCK-1:0][EXP_W-1:0] mul_f4_exp_s;
-    fedp_excep_t [SF-1:0][TCK-1:0]    mul_f4_exc_s;
-    wire [SF-1:0][TCK-1:0]            mul_f4_zero_s;
-
-    for (genvar s = 0; s < SF; ++s) begin : g_mul_f4_sf
-        VX_tcu_tfr_mul_f4 #(
-            .N(N),
-            .TCK(TCK),
-            .W(W),
-            .WA(WA),
-            .EXP_W(EXP_W),
-            .USE_DSP(USE_DSP),
-            .PROD_REG(PROD_REG)
-        ) mul_f4 (
-            .clk        (clk),
-            .enable     (enable),
-            .valid_in   (valid_in),
-            .req_id     (req_id),
-            .vld_mask   (vld_mask),
-            .fmt_f      (fmt_s[3:0]),
-            .a_row      (a_row),
-            .b_col      (b_col),
-            .sf_a       (sf_a[s]),
-            .sf_b       (sf_b[s]),
-            .result_sig (mul_f4_sig_s[s]),
-            .result_exp (mul_f4_exp_s[s]),
-            .exceptions (mul_f4_exc_s[s]),
-            .sig_zero   (mul_f4_zero_s[s])
-        );
-    end
-
-    for (genvar i = 0; i < TCK; ++i) begin : g_mul_f4_lane
-        localparam SF_SLOT = (i * SF) / TCK;
-        assign mul_f4_sig[i]  = mul_f4_sig_s[SF_SLOT][i];
-        assign mul_f4_exp[i]  = mul_f4_exp_s[SF_SLOT][i];
-        assign mul_f4_exc[i]  = mul_f4_exc_s[SF_SLOT][i];
-        assign mul_f4_zero[i] = mul_f4_zero_s[SF_SLOT][i];
-    end
-`endif
 `endif
 
 `ifdef VX_CFG_TCU_INT8_ENABLE
@@ -266,13 +206,6 @@ module VX_tcu_tfr_shared_mul import VX_tcu_pkg::*;  #(
         .exc_f8     (mul_f8_exc),
     `endif
 
-    `ifdef VX_CFG_TCU_MX_ENABLE
-    `ifdef VX_CFG_TCU_FP4_ENABLE
-        .exp_f4     (mul_f4_exp),
-        .exc_f4     (mul_f4_exc),
-    `endif
-    `endif
-
         .exp_out    (join_exp),
         .exc_out    (join_exc),
         .c_sig      (c_sig)
@@ -342,30 +275,10 @@ module VX_tcu_tfr_shared_mul import VX_tcu_pkg::*;  #(
 
         `ifdef VX_CFG_TCU_FP8_ENABLE
             TCU_FP8_ID, TCU_BF8_ID
-        `ifdef VX_CFG_TCU_MX_ENABLE
-            , TCU_MXFP8_ID, TCU_MXBF8_ID
-        `endif
             : begin
                 sig_sel  = mul_f8_sig;
                 sig_zero = mul_f8_zero;
             end
-        `endif
-
-        `ifdef VX_CFG_TCU_MX_ENABLE
-        `ifdef VX_CFG_TCU_FP4_ENABLE
-        `ifdef VX_CFG_TCU_MXFP4_ENABLE
-            TCU_MXFP4_ID: begin
-                sig_sel  = mul_f4_sig;
-                sig_zero = mul_f4_zero;
-            end
-        `endif
-        `ifdef VX_CFG_TCU_NVFP4_ENABLE
-            TCU_NVFP4_ID: begin
-                sig_sel  = mul_f4_sig;
-                sig_zero = mul_f4_zero;
-            end
-        `endif
-        `endif
         `endif
 
         `ifdef VX_CFG_TCU_INT8_ENABLE

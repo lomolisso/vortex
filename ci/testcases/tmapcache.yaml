@@ -7,11 +7,10 @@
 # The H100's +43, +34 and +215 are printed as H100REF lines, not judged.
 category: tmapcache
 defaults:
-  xlen: [64]
   tier: smoke
   # The H100 SM memory path: the copy's line hits the L2 as on the H100, so a hop is the
   # map's level plus a fixed copy (without it, every copy reads DRAM and its noise hides the level).
-  configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE -DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_NUM_THREADS=32"
+  configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_NUM_THREADS=32"
   touches: [VX_config.toml, hw/rtl/dxa/VX_dxa_core.sv, hw/rtl/dxa/VX_dxa_pkg.sv, hw/rtl/dxa/VX_tmap_l2.sv,
             hw/rtl/VX_cluster.sv, hw/rtl/VX_cpc.sv, sim/simx/dxa/dxa_core.cpp, sim/simx/dxa/dxa_core.h,
             sim/simx/dxa/tmap_l2.h, sim/simx/cluster.cpp, sw/common/dxa_meta.h, tests/regression/tmap_cache]
@@ -114,7 +113,7 @@ tests:
     app: tmap_cache
     drivers: [simx]
     shape: {l3cache: true}
-    configs: &micro "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L3_ENABLE"
+    configs: &micro "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L3_ENABLE"
     args: "-t rr -M 8 -e 1"
   - id: micro-rr-l2
     app: tmap_cache
@@ -152,26 +151,24 @@ tests:
     app: tmap_cache
     drivers: [simx, rtlsim]
     shape: {l3cache: true}
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L3_ENABLE -DVX_CFG_TMAP_PARAM_READS=32"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L3_ENABLE -DVX_CFG_TMAP_PARAM_READS=32"
     args: "-t param"
   - id: micro-relaunch-burst
     app: tmap_cache
     drivers: [simx, rtlsim]
     shape: {l3cache: true}
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L3_ENABLE -DVX_CFG_TMAP_PARAM_READS=32"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L3_ENABLE -DVX_CFG_TMAP_PARAM_READS=32"
     args: "-t relaunch"
 
   # SimX/RTL parity of a level-2 hit on the micro SM shape and of level 2 shared by two sockets.
   - id: parity-rr-l2
     check: model_parity
-    xlen: [64]
     app: tmap_cache
     shape: {l3cache: true}
     configs: *micro
     args: "-t rr -M 9 -e 2"
   - id: parity-share
     check: model_parity
-    xlen: [64]
     app: tmap_cache
     shape: {cores: 2, l2cache: true}
     args: "-t share -M 64 -e 2"

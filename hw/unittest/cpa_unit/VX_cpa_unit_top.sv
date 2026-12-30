@@ -55,12 +55,12 @@ module VX_cpa_unit_top import VX_gpu_pkg::*; #(
     output wire [NL-1:0][7:0]           req_byteen,
     output wire [NL-1:0]                req_amo_valid,
     output wire [NL-1:0][7:0]           req_amo_op,
-    output wire [7:0]                   req_tag,
+    output wire [15:0]                  req_tag,
     input  wire                         req_ready,
 
     input  wire                         ack_valid,
     input  wire [NL-1:0]                ack_mask,
-    input  wire [7:0]                   ack_tag,
+    input  wire [15:0]                  ack_tag,
 
     output wire                         unlock_valid,
     output wire [7:0]                   unlock_wid,
@@ -120,7 +120,7 @@ module VX_cpa_unit_top import VX_gpu_pkg::*; #(
     assign req_valid = lmem_if.req_valid;
     assign req_rw    = lmem_if.req_data.rw;
     assign req_mask  = lmem_if.req_data.mask;
-    assign req_tag   = 8'(lmem_if.req_data.tag.value);
+    assign req_tag   = 16'(lmem_if.req_data.tag.value);
     `UNUSED_VAR (lmem_if.req_data.tag.uuid)
     assign lmem_if.req_ready = req_ready;
 

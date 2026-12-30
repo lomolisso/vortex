@@ -42,7 +42,7 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     VX_mem_bus_if.master    lmem_bus_if,
     VX_dlmem_bus_if.master  rsp_out_if,
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // The core's occupied CTA slots, and its local memory's DMA port.
     input wire [`VX_CFG_NUM_WARPS-1:0] slot_valid,
     VX_mem_bus_if.master    dma_out_if,
@@ -52,7 +52,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
 );
     localparam SLOT_W     = `LOG2UP(NUM_SLOTS);
     localparam WORD_W     = LSU_WORD_SIZE * 8;
-`ifdef VX_CFG_H100_SM_ENABLE
     // The local memory takes one SM-to-SM slot per request; a lane sits at its offset in it.
     localparam ING_WORDS  = LMEM_INGRESS_DATA_SIZE / LSU_WORD_SIZE;
     localparam OFF_BITS   = `CLOG2(ING_WORDS);
@@ -60,18 +59,11 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     localparam LMEM_DATAW = 1 + (DLMEM_LMEM_AW - OFF_BITS) + LMEM_INGRESS_DATA_SIZE * 8 + LMEM_INGRESS_DATA_SIZE
                           + MEM_ATTR_WIDTH + LSU_TAG_WIDTH;
     `STATIC_ASSERT (LMEM_INGRESS_DATA_SIZE % LSU_WORD_SIZE == 0, ("dlmem ingress: the slot must be whole LSU words"))
-`else
-    localparam LMEM_DATAW = 1 + DLMEM_LMEM_AW + WORD_W + LSU_WORD_SIZE + MEM_ATTR_WIDTH + LSU_TAG_WIDTH;
-`endif
     localparam RSP_DATAW  = DLMEM_CORE_W + DLMEM_RSP_DATAW;
 
     `STATIC_ASSERT (NUM_SLOTS >= 1, ("invalid parameter"))
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // One more tag bit marks the complete_tx whose response is dropped.
     `STATIC_ASSERT (SLOT_W + 1 <= LSU_TAG_WIDTH - UUID_WIDTH, ("dlmem ingress: local-memory tag too narrow"))
-`else
-    `STATIC_ASSERT (SLOT_W <= LSU_TAG_WIDTH - UUID_WIDTH, ("dlmem ingress: local-memory tag too narrow"))
-`endif
 
     reg [NUM_SLOTS-1:0]                    busy_r;
     reg [NUM_SLOTS-1:0]                    done_r;
@@ -79,15 +71,11 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     reg [NUM_SLOTS-1:0][DLMEM_CORE_W-1:0]  src_r;
     reg [NUM_SLOTS-1:0][DLMEM_TAG_W-1:0]   tag_r;
     reg [NUM_SLOTS-1:0][WORD_W-1:0]        data_r;
-`ifdef VX_CFG_H100_SM_ENABLE
     reg [NUM_SLOTS-1:0][OFF_W-1:0]         off_r;
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     reg [NUM_SLOTS-1:0]                    async_r;
     reg [NUM_SLOTS-1:0]                    cx_sent_r;
     reg [NUM_SLOTS-1:0][DLMEM_LMEM_AW-1:0] mbar_addr_r;
     reg [NUM_SLOTS-1:0][`CLOG2(LSU_WORD_SIZE+1)-1:0] bytes_r;
-`endif
 
     // Accept into the lowest free slot.
 
@@ -105,11 +93,9 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
 
     dlmem_req_pkt_t req_pkt;
     assign req_pkt = dlmem_req_pkt_t'(req_in_if.data);
-`ifdef VX_CFG_H100_SM_ENABLE
     `UNUSED_VAR (req_pkt)
-`endif
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     wire is_row   = (req_pkt.op == DLMEM_OP_DXA);
     wire is_ramo  = is_row && req_pkt.mbar_valid;
     wire is_data  = is_row && ~is_ramo && ~req_pkt.amo_unsigned;
@@ -124,11 +110,7 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     `UNUSED_VAR (req_in_if.dst)
 
     // A data word is one bank's lane of a DMA beat.
-`ifdef VX_CFG_H100_SM_ENABLE
     localparam NUM_BANKS = LMEM_DMA_DATA_SIZE / LSU_WORD_SIZE;
-`else
-    localparam NUM_BANKS = `VX_CFG_LMEM_NUM_BANKS;
-`endif
     localparam BANK_BITS = `CLOG2(NUM_BANKS);
     wire [`UP(BANK_BITS)-1:0] row_bank;
     if (BANK_BITS != 0) begin : g_row_bank
@@ -154,7 +136,7 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     assign dma_out_if.rsp_ready       = 1'b1;
     `UNUSED_VAR (dma_out_if.rsp_valid)
     `UNUSED_VAR (dma_out_if.rsp_data)
-`elsif VX_CFG_EXT_MBAR_ENABLE
+`else
     wire cx_valid;
     wire lmem_req_valid = req_in_if.valid && free_valid && ~cx_valid;
     wire lmem_req_ready;
@@ -162,16 +144,8 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
 
     assign req_in_if.ready = free_valid && lmem_req_ready && ~cx_valid;
     `UNUSED_VAR (req_in_if.dst)
-`else
-    wire lmem_req_valid = req_in_if.valid && free_valid;
-    wire lmem_req_ready;
-    wire req_fire = lmem_req_valid && lmem_req_ready;
-
-    assign req_in_if.ready = free_valid && lmem_req_ready;
-    `UNUSED_VAR (req_in_if.dst)
 `endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
     wire [OFF_W-1:0] req_off;
     if (OFF_BITS != 0) begin : g_req_off
         assign req_off = req_pkt.addr[OFF_BITS-1:0];
@@ -181,13 +155,12 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire [DLMEM_LMEM_AW-OFF_BITS-1:0]    req_slot_addr = req_pkt.addr[DLMEM_LMEM_AW-1:OFF_BITS];
     wire [LMEM_INGRESS_DATA_SIZE*8-1:0]  req_slot_data = {ING_WORDS{req_pkt.data}};
     wire [LMEM_INGRESS_DATA_SIZE-1:0]    req_slot_be   = LMEM_INGRESS_DATA_SIZE'(req_pkt.byteen) << (32'(req_off) * LSU_WORD_SIZE);
-`endif
 
     mem_bus_attr_t lmem_attr;
     always @(*) begin
         lmem_attr                  = '0;
         lmem_attr.is_addr_local    = 1'b1;
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         lmem_attr.amo.amo_valid    = (req_pkt.op == DLMEM_OP_AMO) || is_compl || is_ramo;
         lmem_attr.amo.amo_op       = req_pkt.amo_op;
         lmem_attr.amo.amo_unsigned = req_pkt.amo_unsigned && ~is_compl;
@@ -204,7 +177,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
 
     wire [LSU_TAG_WIDTH-1:0] lmem_tag = {UUID_WIDTH'(0), (LSU_TAG_WIDTH-UUID_WIDTH)'(free_idx)};
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // The oldest completed slot, if async, sends its complete_tx first; new
     // requests wait, and the local memory never waits on the network.
     wire [SLOT_W-1:0] head_slot;
@@ -219,7 +191,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         default: '0
     };
     wire [LSU_TAG_WIDTH-1:0] cx_tag = {UUID_WIDTH'(0), (LSU_TAG_WIDTH-UUID_WIDTH)'({1'b1, head_slot})};
-`ifdef VX_CFG_H100_SM_ENABLE
     wire [OFF_W-1:0] cx_off;
     if (OFF_BITS != 0) begin : g_cx_off
         assign cx_off = mbar_addr_r[head_slot][OFF_BITS-1:0];
@@ -228,7 +199,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     end
     wire [DLMEM_LMEM_AW-OFF_BITS-1:0] cx_slot_addr = mbar_addr_r[head_slot][DLMEM_LMEM_AW-1:OFF_BITS];
     wire [LMEM_INGRESS_DATA_SIZE-1:0] cx_slot_be   = LMEM_INGRESS_DATA_SIZE'({LSU_WORD_SIZE{1'b1}}) << (32'(cx_off) * LSU_WORD_SIZE);
-`endif
 
     VX_elastic_buffer #(
         .DATAW   (LMEM_DATAW),
@@ -239,7 +209,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         .reset     (reset),
         .valid_in  (lmem_req_valid || cx_valid),
         .ready_in  (lmem_req_ready),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .data_in   (cx_valid ? {
             1'b0,
             cx_slot_addr,
@@ -255,23 +224,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             MEM_ATTR_WIDTH'(lmem_attr),
             lmem_tag
         }),
-    `else
-        .data_in   (cx_valid ? {
-            1'b0,
-            mbar_addr_r[head_slot],
-            WORD_W'(bytes_r[head_slot]),
-            {LSU_WORD_SIZE{1'b1}},
-            MEM_ATTR_WIDTH'(CX_ATTR),
-            cx_tag
-        } : {
-            (req_pkt.op == DLMEM_OP_ST),
-            req_pkt.addr,
-            req_pkt.data,
-            req_pkt.byteen,
-            MEM_ATTR_WIDTH'(lmem_attr),
-            lmem_tag
-        }),
-    `endif
         .data_out  (lmem_bus_if.req_data),
         .valid_out (lmem_bus_if.req_valid),
         .ready_out (lmem_bus_if.req_ready)
@@ -286,57 +238,10 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire rsp_drop = lmem_bus_if.rsp_data.tag.value[SLOT_W];
     wire lmem_rsp_fire = lmem_bus_if.rsp_valid && ~rsp_drop;
     `UNUSED_VAR (lmem_bus_if.rsp_data.tag)
-`else
-    VX_elastic_buffer #(
-        .DATAW   (LMEM_DATAW),
-        .SIZE    (`TO_OUT_BUF_SIZE(OUT_BUF)),
-        .OUT_REG (`TO_OUT_BUF_REG(OUT_BUF))
-    ) lmem_req_buf (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (lmem_req_valid),
-        .ready_in  (lmem_req_ready),
-    `ifdef VX_CFG_H100_SM_ENABLE
-        .data_in   ({
-            (req_pkt.op == DLMEM_OP_ST),
-            req_slot_addr,
-            req_slot_data,
-            req_slot_be,
-            MEM_ATTR_WIDTH'(lmem_attr),
-            lmem_tag
-        }),
-    `else
-        .data_in   ({
-            (req_pkt.op == DLMEM_OP_ST),
-            req_pkt.addr,
-            req_pkt.data,
-            req_pkt.byteen,
-            MEM_ATTR_WIDTH'(lmem_attr),
-            lmem_tag
-        }),
-    `endif
-        .data_out  (lmem_bus_if.req_data),
-        .valid_out (lmem_bus_if.req_valid),
-        .ready_out (lmem_bus_if.req_ready)
-    );
 
-    // Local-memory responses complete their slot; they are never refused.
-
-    assign lmem_bus_if.rsp_ready = 1'b1;
-
-    wire [SLOT_W-1:0] rsp_slot = lmem_bus_if.rsp_data.tag.value[SLOT_W-1:0];
-    wire lmem_rsp_fire = lmem_bus_if.rsp_valid;
-    `UNUSED_VAR (lmem_bus_if.rsp_data.tag)
-`endif
-
-`ifndef VX_CFG_EXT_MBAR_ENABLE
-    wire [SLOT_W-1:0] head_slot;
-    wire              cpl_empty, cpl_full;
-`else
     wire              cpl_full;
-`endif
     wire              rsp_buf_ready;
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // A completion's slot frees in turn without a response; an async slot's
     // ack waits for its complete_tx.
     reg [NUM_SLOTS-1:0] posted_r;
@@ -345,12 +250,10 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire              rsp_send = ~cpl_empty && ~posted_r[head_slot] && cx_ok;
     wire              rsp_fire = ~cpl_empty && (posted_r[head_slot] ? (~ramo_r[head_slot] || cx_ok)
                                                                      : (rsp_buf_ready && cx_ok));
-`elsif VX_CFG_EXT_MBAR_ENABLE
+`else
     wire              cx_ok    = ~async_r[head_slot] || cx_sent_r[head_slot] || cx_fire;
     wire              rsp_send = ~cpl_empty && cx_ok;
     wire              rsp_fire = rsp_send && rsp_buf_ready;
-`else
-    wire              rsp_fire = ~cpl_empty && rsp_buf_ready;
 `endif
 
     VX_fifo_queue #(
@@ -387,37 +290,25 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
                 done_r[s] <= 1'b0;
             end
             if (alloc_s) begin
-            `ifdef DXA_MBAR_ENABLE
+            `ifdef VX_CFG_EXT_DXA_ENABLE
                 posted_r[s] <= is_compl || is_ramo;
                 ramo_r[s]   <= is_ramo;
             `endif
-            `ifdef VX_CFG_EXT_MBAR_ENABLE
                 async_r[s]     <= req_pkt.mbar_valid;
                 mbar_addr_r[s] <= req_pkt.mbar_addr;
                 bytes_r[s]     <= `CLOG2(LSU_WORD_SIZE+1)'($countones(req_pkt.byteen));
                 ack_r[s]       <= (req_pkt.op == DLMEM_OP_ST) || req_pkt.mbar_valid;
-            `else
-                ack_r[s] <= (req_pkt.op == DLMEM_OP_ST);
-            `endif
                 src_r[s] <= req_pkt.src;
                 tag_r[s] <= req_pkt.tag;
-            `ifdef VX_CFG_H100_SM_ENABLE
                 off_r[s]    <= req_off;
-            `endif
             end
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             if (alloc_s) begin
                 cx_sent_r[s] <= 1'b0;
             end else if (cx_fire && (head_slot == SLOT_W'(s))) begin
                 cx_sent_r[s] <= 1'b1;
             end
-        `endif
             if (done_s) begin
-            `ifdef VX_CFG_H100_SM_ENABLE
                 data_r[s] <= lmem_bus_if.rsp_data.data[off_r[s] * WORD_W +: WORD_W];
-            `else
-                data_r[s] <= lmem_bus_if.rsp_data.data;
-            `endif
             end
         end
     end
@@ -429,11 +320,7 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         rsp_pkt      = '0;
         rsp_pkt.ack  = ack_r[head_slot];
         rsp_pkt.tag  = tag_r[head_slot];
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         rsp_pkt.data = ack_r[head_slot] ? `VX_CFG_XLEN'(async_r[head_slot]) : data_r[head_slot];
-    `else
-        rsp_pkt.data = data_r[head_slot];
-    `endif
     end
 
     VX_elastic_buffer #(
@@ -443,11 +330,7 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     ) rsp_buf (
         .clk       (clk),
         .reset     (reset),
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .valid_in  (rsp_send),
-    `else
-        .valid_in  (~cpl_empty),
-    `endif
         .ready_in  (rsp_buf_ready),
         .data_in   ({src_r[head_slot], rsp_pkt}),
         .data_out  ({rsp_out_if.dst, rsp_out_if.data}),
@@ -463,7 +346,6 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         ("%t: *** %s completion queue overflow", $time, INSTANCE_ID))
     `RUNTIME_ASSERT (~(rsp_fire && ~done_r[head_slot]),
         ("%t: *** %s response for an incomplete slot: slot=%0d", $time, INSTANCE_ID, head_slot))
-`ifdef VX_CFG_EXT_MBAR_ENABLE
 `ifdef DBG_TRACE_MEM
     always @(posedge clk) begin
         if (~reset && req_fire && req_pkt.mbar_valid) begin
@@ -479,8 +361,7 @@ module VX_dlmem_ingress import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         end
     end
 `endif
-`endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     wire row_fire = req_in_if.valid && req_in_if.ready && is_row;
     wire [NW_WIDTH-1:0] row_slot = NW_WIDTH'(req_pkt.tag);
     `RUNTIME_ASSERT (~(row_fire && ~slot_valid[row_slot]),

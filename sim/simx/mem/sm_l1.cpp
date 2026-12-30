@@ -13,8 +13,6 @@
 
 #include <VX_config.h>
 
-#ifdef VX_CFG_H100_SM_ENABLE
-
 #include "sm_l1.h"
 #include "sm_port.h"
 #include "mem_block_pool.h"
@@ -1600,11 +1598,7 @@ private:
       r.data[i] = load_word(req.data.at(i), boff);
     }
     const bool fence = (req.flags.fence || req.op == MemOp::FLUSH);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     const bool cta = fence && req.flags.fence_cta;
-#else
-    const bool cta = false;
-#endif
     Kind kind = (fence && !cta) ? K_FENCE : (req.is_amo() ? K_AMO : (req.is_write() ? K_STORE : K_LOAD));
     r.kind = cta ? K_LOAD : kind;
     in_cta_ = cta;
@@ -1722,9 +1716,7 @@ private:
           m.data = blk;
         m.flags = lr.flags;
         m.flags.fence = 0;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
         m.flags.fence_cta = 0;
-#endif
         auto t = get_addr_type(m.addr);
         m.flags.io = (t == AddrType::IO);
         m.flags.local = (t == AddrType::Shared);
@@ -1883,4 +1875,3 @@ bool SmL1::flush_done() const {
   return impl_->flush_done();
 }
 
-#endif // VX_CFG_H100_SM_ENABLE

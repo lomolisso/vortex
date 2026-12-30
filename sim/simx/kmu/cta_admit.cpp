@@ -13,11 +13,7 @@
 
 #include "cta_admit.h"
 #include <VX_config.h>
-#ifdef VX_CFG_H100_SM_ENABLE
 #include <smem_carveout.h>
-#else
-#line 15
-#endif
 #include "debug.h"
 
 using namespace vortex;
@@ -63,8 +59,6 @@ void CtaAdmit::reset() {
     g.cnt.assign(cfg_.num_gangs, 0);
     g.epoch.assign(cfg_.num_gangs, 0);
     g.members.clear();
-    g.rr = 0;
-    g.start = 0;
     g.out = false;
   }
   q_.clear();
@@ -174,17 +168,11 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
   uint32_t in_k = 1, in_w = 0, in_u = nslots;
   if (head_valid) {
     in_placed = (head->policy == KMU_POLICY_SPREAD)
-             || (VX_CFG_CLUSTER_DISTINCT_SMS_ENABLED && head->explicit_cluster);
+             || head->explicit_cluster;
     in_new = (head->ctx_id != ctx_);
     in_k = cluster_size(*head);
     in_w = dlmem_ref::warps_of(head->block_size, cfg_.nt);
-#ifdef VX_CFG_H100_SM_ENABLE
     in_u = smem_usable_slots(head->smem_bytes, slot_stride(*head), dlmem_ref::slots(cfg_), smem_carve_cfg());
-#else
-#line 178
-    in_u = dlmem_ref::usable_slots(cfg_, slot_stride(*head));
-#line 178
-#endif
   }
 
   // ---- one greedy placement step per GPC on the scratch copies ----
@@ -198,20 +186,15 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
         continue;
       int best = -1;
       uint32_t best_res = 0;
-      for (uint32_t i = 0; i < cfg_.ncc; ++i) {
-        // H100: least resident, then lowest; SPREAD: first at or after the start core
-        uint32_t c = (cfg_.policy == dlmem_ref::PLACE_H100) ? i : (gp.start + i) % cfg_.ncc;
+      for (uint32_t c = 0; c < cfg_.ncc; ++c) {
         uint32_t res = popcount64(~gp.sfree[c] & low_mask(nslots));
         bool cand = ((gp.sfree[c] & umask) != 0) && (gp.sused[c] + w_ <= cfg_.nw) && (res < cap) && !gp.visited[c];
         if (!cand)
           continue;
-        if (cfg_.policy == dlmem_ref::PLACE_H100) {
-          if (best < 0 || res < best_res) {
-            best = int(c);
-            best_res = res;
-          }
-        } else if (best < 0) {
+        // least resident, then lowest
+        if (best < 0 || res < best_res) {
           best = int(c);
+          best_res = res;
         }
       }
       if (best < 0)
@@ -306,7 +289,6 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
       u_      = in_u;
       if (in_new) {
         for (auto& gp : gpc_) {
-          gp.rr = 0;
           std::fill(gp.epoch.begin(), gp.epoch.end(), 0);
         }
         gptr_   = cfg_.gpc_start;
@@ -321,7 +303,6 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
         gp.visited.assign(cfg_.ncc, false);
         gp.members.assign(in_k, dlmem_ref::Peer{0, 0});
         gp.out   = !((in_k == 1) || id_free[g]);
-        gp.start = in_new ? 0 : gp.rr;
       }
       step_  = 0;
       state_ = State::PLACE;
@@ -353,7 +334,6 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
         gp.used[p.core] += w_;
         check(gp.used[p.core] <= cfg_.nw, "cta_admit: core over-reserved");
       }
-      gp.rr  = (sel_core[win] + 1) % cfg_.ncc;
       gptr_  = (win + 1) % G;
       win_   = win;
       if (k_ > 1) {
@@ -409,11 +389,11 @@ std::vector<LaunchTree::Level> admit_levels(uint32_t num_gpcs) {
   return levels;
 }
 
-constexpr uint64_t kBoundary = VX_CFG_H100_ORG_ENABLED ? VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+constexpr uint64_t kBoundary = VX_CFG_DOMAIN_BOUNDARY_DELAY;
 
 } // namespace
 
-AdmitUnit::AdmitUnit(const SimContext& ctx, const char* name, const dlmem_ref::Cfg& cfg, bool direct)
+AdmitUnit::AdmitUnit(const SimContext& ctx, const char* name, const dlmem_ref::Cfg& cfg)
   : SimObject<AdmitUnit>(ctx, name)
   // Two entries keep a pass-through stream at one beat per cycle behind the
   // lane's credit loop.
@@ -425,7 +405,6 @@ AdmitUnit::AdmitUnit(const SimContext& ctx, const char* name, const dlmem_ref::C
   , relp_in(cfg.num_gpcs, SimChannel<GangRelPend>(this, 64))
   , alloc_out(cfg.num_gpcs, this)
   , cfg_(cfg)
-  , direct_(direct)
   , admit_(cfg, false)
   , out_(admit_levels(cfg.num_gpcs))
   , evt_q_(cfg.num_gpcs)
@@ -467,7 +446,7 @@ void AdmitUnit::on_tick() {
     }
   }
   auto sink = [this](uint32_t lane, const kmu_req_t& req) {
-    bus_out.at(lane).send(req, direct_ ? 0 : 1);
+    bus_out.at(lane).send(req, 1);
   };
   out_.begin_cycle();
   out_.advance(now, sink);

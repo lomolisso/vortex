@@ -42,14 +42,6 @@ inline uint64_t run_alu(uint32_t code, uint64_t a, uint64_t b) {
 template <uint32_t S>
 inline void s2ur_pair(uint64_t* out) {
   constexpr uint32_t csr = vortex::fe::S2UR_CSR[S];
-#ifndef VX_CFG_EXT_DLMEM_ENABLE
-  // The cluster rank/dims and the shared-memory size CSRs exist only with DLMEM.
-  if constexpr (csr >= VX_CSR_CTA_CLUSTER_RANK && csr <= VX_CSR_CTA_LMEM_SIZE) {
-    out[2 * S] = 0;
-    out[2 * S + 1] = 0;
-    return;
-  }
-#endif
   uintptr_t s, c;
   __asm__ volatile (".insn r 0x0b, " US(VX_FE_F3_S2UR) ", " US(VX_FE_F7_UMOV) ", x12, x%1, x0\n\t"
                     VX_UASM_UR2R("%0", 12) : "=r"(s) : "i"(S));

@@ -68,31 +68,31 @@ namespace amo_ref = vortex::amo_ref;
 #define TB_MEM_PORTS 1
 #endif
 #ifndef TB_CACHE_SIZE
-#define TB_CACHE_SIZE VX_CFG_DCACHE_SIZE
+#define TB_CACHE_SIZE 16384
 #endif
 #ifndef TB_LINE_SIZE
-#define TB_LINE_SIZE VX_CFG_DCACHE_LINE_SIZE
+#define TB_LINE_SIZE 64
 #endif
 #ifndef TB_SECTOR_SIZE
-#define TB_SECTOR_SIZE VX_CFG_DCACHE_SECTOR_SIZE
+#define TB_SECTOR_SIZE 64
 #endif
 #ifndef TB_NUM_BANKS
 #define TB_NUM_BANKS 4
 #endif
 #ifndef TB_NUM_WAYS
-#define TB_NUM_WAYS VX_CFG_DCACHE_NUM_WAYS
+#define TB_NUM_WAYS 4
 #endif
 #ifndef TB_WORD_SIZE
-#define TB_WORD_SIZE VX_CFG_DCACHE_WORD_SIZE
+#define TB_WORD_SIZE 16
 #endif
 #ifndef TB_MSHR_SIZE
 #define TB_MSHR_SIZE 16
 #endif
 #ifndef TB_WRITEBACK
-#define TB_WRITEBACK VX_CFG_DCACHE_WRITEBACK
+#define TB_WRITEBACK 1
 #endif
 #ifndef TB_LATENCY
-#define TB_LATENCY VX_CFG_DCACHE_LATENCY
+#define TB_LATENCY 2
 #endif
 #ifndef TB_AMO_ENABLE
 #define TB_AMO_ENABLE 1
@@ -161,9 +161,9 @@ constexpr uint32_t TOTAL_CORES  = VX_CFG_NUM_CLUSTERS * NUM_SOCKETS * VX_CFG_SOC
 constexpr uint32_t HART_ID_BITS = std::max<uint32_t>(clog2(TOTAL_CORES) + clog2(VX_CFG_NUM_WARPS) + clog2(VX_CFG_NUM_THREADS), 1);
 constexpr uint32_t NUM_HARTS    = (HART_ID_BITS >= 4) ? 16 : (1u << HART_ID_BITS);
 
-// Bit offsets in the attr field of mem_bus_attr_t {is_fence, amo,
-// is_addr_om, is_addr_local, is_addr_io, is_flush} with amo_req_t {hart_id,
-// [amo_cmp], amo_unsigned, amo_op, amo_valid} (VX_gpu_pkg.sv, packed MSB
+// Bit offsets in the attr field of mem_bus_attr_t {is_inval, is_fence_cta,
+// is_lacc, is_addr_remote, is_fence, amo, is_addr_om, is_addr_local,
+// is_addr_io, is_flush} with amo_req_t {amo_pair, hart_id, [amo_cmp], amo_unsigned, amo_op, amo_valid} (VX_gpu_pkg.sv, packed MSB
 // first).
 constexpr uint32_t ATTR_FLUSH     = 0;
 constexpr uint32_t ATTR_AMO_VALID = 4;
@@ -173,18 +173,16 @@ constexpr uint32_t AMO_OP_BITS    = (VX_CFG_EXT_FPAMO_ENABLED != 0) ? 5 : 4;
 constexpr uint32_t ATTR_AMO_UNS   = ATTR_AMO_OP + AMO_OP_BITS;
 constexpr uint32_t ATTR_AMO_CMP   = ATTR_AMO_UNS + 1;
 constexpr uint32_t ATTR_HART      = ATTR_AMO_CMP + (CAS_EN ? XLEN : 0);
-constexpr uint32_t ATTR_FENCE     = ATTR_HART + HART_ID_BITS;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
+constexpr uint32_t ATTR_FENCE     = ATTR_HART + HART_ID_BITS + 1;
 // {is_fence_cta, is_lacc, is_addr_remote} above is_fence.
 constexpr uint32_t ATTR_FENCE_CTA = ATTR_FENCE + 3;
-constexpr uint32_t ATTR_BITS      = ATTR_FENCE_CTA + 1;
-#else
-static_assert(!CTA_FENCE, "CTA fences exist in DLMEM builds only");
-constexpr uint32_t ATTR_BITS      = ATTR_FENCE + 1;
-#endif
+constexpr uint32_t ATTR_BITS      = ATTR_FENCE_CTA + 2;
 
 static_assert((WORD_SIZE & (WORD_SIZE - 1)) == 0 && WORD_SIZE >= 4 && WORD_SIZE <= 64, "unsupported WORD_SIZE");
 static_assert(SECTOR_SIZE % WORD_SIZE == 0 && LINE_SIZE % SECTOR_SIZE == 0, "unsupported line geometry");
+// A compare-and-swap's comparand travels in the other half of the operand's 32-B sector.
+constexpr uint32_t CMP_OFFSET  = 16;
+static_assert(!(CAS_EN && AMO_EN) || WORD_SIZE >= 2 * CMP_OFFSET, "a compare-and-swap needs a 32-B word");
 static_assert(SECTOR_SIZE <= 64, "memory byte-enables are modeled up to 64 bytes");
 static_assert(SETS_PER_BANK >= 1, "cache too small for its banks and ways");
 static_assert(TAG_BITS <= 64 && MEM_TAG_BITS <= 64, "tags are modeled up to 64 bits");
@@ -578,14 +576,20 @@ public:
       set_bits(t->core_req_addr[i], 0, WORD_ADDR_BITS, r.addr / WORD_SIZE);
       set_bits(t->core_req_attr[i], 0, ATTR_AMO_CMP, attr);
       if constexpr (CAS_EN) {
-        set_bits(t->core_req_attr[i], ATTR_AMO_CMP, XLEN, r.cmp);
+        // The sideband comparand is shared memory's; a cache must not read it.
+        set_bits(t->core_req_attr[i], ATTR_AMO_CMP, XLEN, ~r.cmp);
+      }
+      Word data = r.data;
+      if constexpr (CAS_EN && AMO_EN) {
+        if (r.amo && r.op == AMO_CAS) {
+          auto [size, off] = amo_lane(r.byteen);
+          le_put(data.data(), off ^ CMP_OFFSET, size, r.cmp);
+        }
       }
       set_bits(t->core_req_attr[i], ATTR_HART, HART_ID_BITS, r.hart);
       set_bits(t->core_req_attr[i], ATTR_FENCE, 1, r.fence);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
       set_bits(t->core_req_attr[i], ATTR_FENCE_CTA, 1, r.cta);
-#endif
-      set_bytes(t->core_req_data[i], r.data.data(), WORD_SIZE);
+      set_bytes(t->core_req_data[i], data.data(), WORD_SIZE);
       set_bits(t->core_req_tag[i], 0, TAG_BITS, r.tag);
       t->core_rsp_ready[i] = rsp_ready[i];
     }
@@ -637,12 +641,10 @@ public:
         m.sector = get_bits(t->mem_req_addr[p], 0, SECTOR_ADDR_BITS);
         m.byteen = get_bits(t->mem_req_byteen[p], 0, SECTOR_SIZE);
         m.tag = get_bits(t->mem_req_tag[p], 0, MEM_TAG_BITS);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
         if (get_bits(t->mem_req_attr[p], ATTR_FLUSH, 1) || get_bits(t->mem_req_attr[p], ATTR_FENCE, 1)
          || get_bits(t->mem_req_attr[p], ATTR_FENCE_CTA, 1)) {
           ++fwd_fences_;
         }
-#endif
         get_bytes(t->mem_req_data[p], m.data.data(), SECTOR_SIZE);
         mreqs.push_back(m);
         ev.activity = true;

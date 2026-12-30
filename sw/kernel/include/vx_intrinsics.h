@@ -376,20 +376,14 @@ inline void vx_fence() {
 // PTX fence.sc.cluster / fence.acq_rel.cluster. Cluster scope runs at GPU
 // strength, as on sm_90, where .cluster lowers to the same code as .gpu.
 inline void vx_fence_cluster() {
-#if VX_CFG_EXT_DLMEM_ENABLED
     __asm__ volatile (".insn r %0, 7, 2, x0, x0, x0" :: "i"(RISCV_CUSTOM2) : "memory");
-#else
-    vx_fence();
-#endif
 }
 
-#ifdef VX_CFG_H100_SM_ENABLE
 // SASS CCTL.IVALL: the SM's L1 waits for its in-flight accesses, clears every
 // line and answers; nothing below the L1 sees it.
 inline void vx_l1_inval() {
     __asm__ volatile (".insn r %0, 7, 3, x0, x0, x0" :: "i"(RISCV_CUSTOM2) : "memory");
 }
-#endif
 
 
 //

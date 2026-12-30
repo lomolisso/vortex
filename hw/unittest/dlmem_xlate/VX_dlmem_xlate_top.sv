@@ -56,7 +56,7 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
     output wire [NW-1:0][LMEM_LOG-1:0]          tbl_slot_base,
     output wire [LMEM_LOG:0]                    tbl_stride,
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // The table's DXA read port.
     input  wire [NW_WIDTH-1:0]                  dxa_rd_slot,
     output wire [K_W-1:0]                       dxa_rd_k,
@@ -80,10 +80,12 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
     input  wire [NB-1:0][PID_W-1:0]             in_pid,
     input  wire [NB-1:0]                        in_fence,
     input  wire [NB-1:0]                        in_rl,
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     input  wire [NB-1:0]                        in_pfence,   // a fence's op field names the proxy fence
 `endif
     output wire [NB-1:0][TAG_W-1:0]             in_tag_eff,
+    output wire [NB-1:0]                        in_fence_eff,
+    output wire [NB-1:0]                        in_rl_eff,
     output wire [NB-1:0]                        in_ready,
     output wire [NB-1:0][NW_WIDTH-1:0]          row_slot,
 
@@ -187,7 +189,7 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
         assign wr_row.peers[r].slot = wr_pslot[r];
     end
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     dlmem_row_t dxa_rd_row;
 `endif
 
@@ -203,7 +205,7 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
             tag_eff.header.pid    = in_pid[b];
             tag_eff.flags.rl      = in_rl[b];
             tag_eff.flags.fence   = in_fence[b];
-        `ifdef DXA_MBAR_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             // A random op field names the proxy fence, which the stage answers
             // itself, only when the bench asks for one.
             if (in_pfence[b]) begin
@@ -214,6 +216,11 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
         `endif
         end
         assign in_tag_eff[b] = tag_eff;
+        lsu_client_tag_t tag_sent;
+        assign tag_sent = lsu_client_tag_t'(in_if[b].req_data.tag);
+        assign in_fence_eff[b] = tag_sent.flags.fence;
+        assign in_rl_eff[b]    = tag_sent.flags.rl;
+        `UNUSED_VAR (tag_sent)
 
         assign in_if[b].req_valid       = in_valid[b];
         assign in_if[b].req_data.rw     = in_rw[b];
@@ -268,7 +275,7 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
         .lacc_inc_valid (lacc_inc_valid),
         .lacc_inc_wid   (lacc_inc_wid),
         .lacc_inc_cnt   (lacc_inc_cnt),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_rd_slot    (dxa_rd_slot),
         .dxa_rd_row     (dxa_rd_row),
         .dxa_slot_base  (dxa_slot_base),
@@ -277,7 +284,7 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
         .empty          (empty)
     );
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     assign dxa_rd_k = dxa_rd_row.k;
     for (genvar r = 0; r < MAXC; ++r) begin : g_dxa_rd_row
         assign dxa_rd_core[r]  = dxa_rd_row.peers[r].core;

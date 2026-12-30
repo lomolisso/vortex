@@ -35,10 +35,8 @@ SfuUnit::SfuUnit(const SimContext& ctx, const char* name, Core* core)
 #ifdef VX_CFG_EXT_DXA_ENABLE
 	, dxa_req_out(this)
 #endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 	, dxa_slot_in(this, 4 * VX_CFG_NUM_WARPS + 8)
-#else
-#line 37
 #endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
 	, tex_req_out(this)
@@ -87,22 +85,13 @@ bool SfuUnit::rtu_trace2_reserve_slot(uint32_t wid) {
 #endif
 
 
-#if defined(VX_CFG_H100_FE_ENABLE)
 void SfuUnit::on_reset() {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 	dxa_unit_->bg_reset();
 #endif
 }
-#elif defined(DXA_MBAR_ENABLE)
-#line 91
-void SfuUnit::on_reset() {
-	dxa_unit_->bg_reset();
-}
-#else
-#line 84
-#endif
 void SfuUnit::on_tick() {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 	while (!dxa_slot_in.empty()) {
 		dxa_unit_->slot_evt(dxa_slot_in.peek());
 		dxa_slot_in.pop();
@@ -111,8 +100,6 @@ void SfuUnit::on_tick() {
 		dxa_unit_->bg_state(dxa_unit_->BgStateIn.peek());
 		dxa_unit_->BgStateIn.pop();
 	}
-#else
-#line 85
 #endif
 #ifdef VX_CFG_EXT_RTU_ENABLE
 	// Drain RTU rsps. Two flavors, both completing the warp's parked WAIT
@@ -432,15 +419,12 @@ void SfuUnit::on_tick() {
 				} else if (*wctl_p == WctlType::BAR) {
 					if (!core_->lsu_drained())
 						continue; // drain LSU before the barrier
-				#ifdef VX_CFG_EXT_DLMEM_ENABLE
 					// an arrival counts only once the warp's earlier instructions
 					// committed, its remote accesses are performed and its local
 					// accesses are committed
 					if (core_->has_pending_instrs(trace->wid) || !core_->dlmem_drained(trace->wid))
 						continue;
-				#endif
 				}
-			#ifdef VX_CFG_EXT_DLMEM_ENABLE
 				else if (*wctl_p == WctlType::TMC) {
 					// a warp leaves its slot only with nothing of it still in flight;
 					// a committed store can wait uncounted in the LSU or the translation
@@ -455,20 +439,11 @@ void SfuUnit::on_tick() {
 					if (is_exit && (!core_->lsu_drained() || core_->has_pending_instrs(trace->wid)
 					             || !core_->dlmem_drained(trace->wid)))
 						continue;
-				#ifdef VX_CFG_EXT_MBAR_ENABLE
 					// nor with cp.async copies or an arrive still to land in its
 					// block's local memory, which the next block may own by then
 					if (is_exit && !core_->cpa_idle(trace->wid))
 						continue;
 				}
-				#else
-				#line 427
-				}
-				#line 425
-				#endif
-			#else
-			#line 428
-			#endif
 			}
 		}
 
@@ -484,19 +459,12 @@ void SfuUnit::on_tick() {
 			if (!dxa_unit_->process(trace)) {
 				continue;
 			}
-#ifdef DXA_MBAR_ENABLE
 			// A wait_group's warp stays parked until the bulk-group unit releases it.
 			if (std::get<DxaType>(trace->op_type) == DxaType::BGOP
 			 && std::get<IntrDxaArgs>(trace->instr_ptr->get_args()).bg_op != 0) {
 				release_warp = false;
-			} VX_FE_ONLY(if (std::get<IntrDxaArgs>(trace->instr_ptr->get_args()).ur_form) { release_warp = false; if (trace->pid < 0 || trace->pid == int(3 / VX_CFG_NUM_SFU_LANES)) dxa_unit_->ur_issue(trace); })
-#endif
-#endif
-#if defined(DXA_MBAR_ENABLE)
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 454
-#else
-#line 444
+			}
+			if (std::get<IntrDxaArgs>(trace->instr_ptr->get_args()).ur_form) { release_warp = false; if (trace->pid < 0 || trace->pid == int(3 / VX_CFG_NUM_SFU_LANES)) dxa_unit_->ur_issue(trace); }
 #endif
 		}
 

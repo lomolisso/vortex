@@ -35,15 +35,12 @@ module VX_execute import VX_gpu_pkg::*; #(
     // only the LSU client interfaces.
     VX_lsu_sched_if.master lsu_client_if [`VX_CFG_NUM_LSU_BLOCKS],
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Per LSU block, the release of warps stalled by an acquire AMO.
     VX_sched_unlock_if.master lsu_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
-`endif
-`ifdef TCU_WG_GROUPS_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // Per TCU block, the release of warps stalled by a wgmma wait_group.
     VX_sched_unlock_if.master tcu_unlock_if [`VX_CFG_NUM_TCU_BLOCKS],
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // Per LSU block, the retire of an mbarrier try_wait.
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]               mbar_retire_valid,
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][NW_WIDTH-1:0] mbar_retire_wid,
@@ -52,13 +49,6 @@ module VX_execute import VX_gpu_pkg::*; #(
     VX_sched_unlock_if.master cpa_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
     // Per LSU block and warp, no cp.async work left in the block's unit.
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] cpa_idle,
-`endif
-
-`ifdef TCU_META_ENABLE
-    // TCU AGU memory client (single warp-level AGU shared across blocks).
-    // VX_core wires this to client 1 of block 0's lsu_scheduler.
-    VX_lsu_sched_if.master tcu_mem_if,
-`endif
 
     // dispatch interface
     VX_dispatch_if.slave    dispatch_if [NUM_EX_UNITS * `VX_CFG_ISSUE_WIDTH],
@@ -70,7 +60,7 @@ module VX_execute import VX_gpu_pkg::*; #(
     VX_dxa_req_bus_if.master dxa_req_bus_if,
     VX_txbar_bus_if.slave  dxa_txbar_bus_if,
 `endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // each warp's CTA slot and the slots' generations, recorded by a DXA issue
     input wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0] cta_warp_slot,
     input wire [`VX_CFG_NUM_WARPS-1:0][DXA_CTA_GEN_W-1:0] cta_slot_gen,
@@ -79,7 +69,7 @@ module VX_execute import VX_gpu_pkg::*; #(
     input  dlmem_row_t                               dxa_peer_row,
     input wire [`VX_CFG_NUM_WARPS-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] dxa_peer_slot_base,
     input wire [`VX_CFG_LMEM_LOG_SIZE:0]             dxa_peer_stride,
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // each warp's CTA rank agrees with its warp id mod 4
     input wire [`VX_CFG_NUM_WARPS-1:0]               tcu_wg_rank_ok,
 `endif
@@ -95,8 +85,6 @@ module VX_execute import VX_gpu_pkg::*; #(
     VX_tex_bus_if.master    tex_bus_if,
 `endif
 
-`ifdef VX_CFG_EXT_OM_ENABLE
-`endif
 
 `ifdef VX_CFG_EXT_RASTER_ENABLE
     // FWD raster payload-stage write port (from the core-level distributor).
@@ -112,7 +100,7 @@ module VX_execute import VX_gpu_pkg::*; #(
     VX_branch_ctl_if.master branch_ctl_if [`VX_CFG_NUM_ALU_BLOCKS],
     VX_warp_ctl_if.master   warp_ctl_if,
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // TCU tile-buffer local-memory read port
     VX_mem_bus_if.master    tcu_lmem_if,
 `endif
@@ -146,17 +134,13 @@ module VX_execute import VX_gpu_pkg::*; #(
         .reset           (reset),
         .dispatch_if         (dispatch_if[EX_LSU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .commit_if           (commit_if[EX_LSU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .active_warps        (sched_csr_if.active_warps),
         .per_block_unlock_if (lsu_unlock_if),
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .mbar_retire_valid   (mbar_retire_valid),
         .mbar_retire_wid     (mbar_retire_wid),
         .per_block_cpa_lmem_if   (cpa_lmem_if),
         .per_block_cpa_unlock_if (cpa_unlock_if),
         .cpa_idle            (cpa_idle),
-    `endif
         .per_block_client_if (lsu_client_if)
     );
 
@@ -173,12 +157,10 @@ module VX_execute import VX_gpu_pkg::*; #(
 `endif
 
 `ifdef VX_CFG_EXT_TCU_ENABLE
-`ifdef VX_CFG_TCU_H100_ENABLE
     wire [`VX_CFG_NUM_WARPS-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] tcu_slot_base;
     for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_tcu_slot_base
         assign tcu_slot_base[w] = dxa_peer_slot_base[cta_warp_slot[w]];
     end
-`endif
     VX_tcu_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-tcu", INSTANCE_ID)))
     ) tcu_unit (
@@ -187,19 +169,10 @@ module VX_execute import VX_gpu_pkg::*; #(
     `ifdef PERF_ENABLE
         .tcu_perf       (tcu_perf),
     `endif
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
         .tcu_lmem_if    (tcu_lmem_if),
-    `endif
-    `ifdef VX_CFG_TCU_H100_ENABLE
         .tcu_slot_base  (tcu_slot_base),
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
-    `endif
-    `ifdef TCU_META_ENABLE
-        .tcu_mem_if        (tcu_mem_if),
-    `endif
-    `ifdef TCU_WG_GROUPS_ENABLE
         .unlock_if      (tcu_unlock_if),
-    `endif
         .dispatch_if    (dispatch_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .commit_if      (commit_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH])
     );
@@ -224,7 +197,7 @@ module VX_execute import VX_gpu_pkg::*; #(
         .dxa_req_bus_if (dxa_req_bus_if),
         .dxa_txbar_bus_if(dxa_txbar_bus_if),
     `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .cta_warp_slot  (cta_warp_slot),
         .cta_slot_gen   (cta_slot_gen),
         .dxa_peer_rd_slot (dxa_peer_rd_slot),
@@ -239,10 +212,6 @@ module VX_execute import VX_gpu_pkg::*; #(
     `endif
     `ifdef VX_CFG_EXT_TEX_ENABLE
         .tex_bus_if     (tex_bus_if),
-    `endif
-    `ifdef VX_CFG_EXT_OM_ENABLE
-    `endif
-    `ifdef VX_CFG_EXT_RASTER_ENABLE
     `endif
     `ifdef VX_CFG_EXT_RTU_ENABLE
         .rtu_bus_if     (rtu_bus_if),

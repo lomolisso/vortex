@@ -29,9 +29,11 @@
 //
 // Data plane:
 //   * Vortex memory banks 0..N-1 ride the platform AXI4 master ports.
-//   * VX_cp_core has its own axi_m. Bank 0 is shared via VX_mm_axi_arb —
-//     the arbiter holds a sticky owner per channel until the response
-//     completes, so CP and Vortex can interleave without deadlock.
+//   * VX_cp_core has its own axi_m. Bank 0 is shared via VX_mm_axi_arb in its
+//     ID-routed mode: the top AXI ID bit names the master. A last-level cache
+//     takes a fill only while its request queue has room for the write-back,
+//     so its requests must be accepted while its responses are outstanding;
+//     one outstanding read at a time would deadlock it.
 //
 // Launch / DCR: driven solely by the CP through cp_gpu_if (start + DCR).
 // ============================================================================
@@ -483,11 +485,14 @@ module VX_afu_wrap import VX_gpu_pkg::*; #(
         assign m_axi_mem_araddr_a[i] = C_M_AXI_MEM_ADDR_WIDTH'(m_axi_mem_araddr_u[i]) + platform_memory_offsets[i];
     end
 
+    // Vortex leaves the top ID bit free for the bank-0 arbiter's source index.
+    localparam VX_AXI_ID_WIDTH = C_M_AXI_MEM_ID_WIDTH - 1;
+
     // ---- Intermediate Vortex AXI signals (per-bank) — arbiter sits on bank 0 ----
     wire                              vx_awvalid_a [C_M_AXI_MEM_NUM_BANKS];
     wire                              vx_awready_a [C_M_AXI_MEM_NUM_BANKS];
     wire [M_AXI_MEM_ADDR_WIDTH-1:0]   vx_awaddr_a  [C_M_AXI_MEM_NUM_BANKS];
-    wire [C_M_AXI_MEM_ID_WIDTH-1:0]   vx_awid_a    [C_M_AXI_MEM_NUM_BANKS];
+    wire [VX_AXI_ID_WIDTH-1:0]        vx_awid_a    [C_M_AXI_MEM_NUM_BANKS];
     wire [7:0]                        vx_awlen_a   [C_M_AXI_MEM_NUM_BANKS];
 
     wire                              vx_wvalid_a  [C_M_AXI_MEM_NUM_BANKS];
@@ -498,20 +503,20 @@ module VX_afu_wrap import VX_gpu_pkg::*; #(
 
     wire                              vx_bvalid_a  [C_M_AXI_MEM_NUM_BANKS];
     wire                              vx_bready_a  [C_M_AXI_MEM_NUM_BANKS];
-    wire [C_M_AXI_MEM_ID_WIDTH-1:0]   vx_bid_a     [C_M_AXI_MEM_NUM_BANKS];
+    wire [VX_AXI_ID_WIDTH-1:0]        vx_bid_a     [C_M_AXI_MEM_NUM_BANKS];
     wire [1:0]                        vx_bresp_a   [C_M_AXI_MEM_NUM_BANKS];
 
     wire                              vx_arvalid_a [C_M_AXI_MEM_NUM_BANKS];
     wire                              vx_arready_a [C_M_AXI_MEM_NUM_BANKS];
     wire [M_AXI_MEM_ADDR_WIDTH-1:0]   vx_araddr_a  [C_M_AXI_MEM_NUM_BANKS];
-    wire [C_M_AXI_MEM_ID_WIDTH-1:0]   vx_arid_a    [C_M_AXI_MEM_NUM_BANKS];
+    wire [VX_AXI_ID_WIDTH-1:0]        vx_arid_a    [C_M_AXI_MEM_NUM_BANKS];
     wire [7:0]                        vx_arlen_a   [C_M_AXI_MEM_NUM_BANKS];
 
     wire                              vx_rvalid_a  [C_M_AXI_MEM_NUM_BANKS];
     wire                              vx_rready_a  [C_M_AXI_MEM_NUM_BANKS];
     wire [C_M_AXI_MEM_DATA_WIDTH-1:0] vx_rdata_a   [C_M_AXI_MEM_NUM_BANKS];
     wire                              vx_rlast_a   [C_M_AXI_MEM_NUM_BANKS];
-    wire [C_M_AXI_MEM_ID_WIDTH-1:0]   vx_rid_a     [C_M_AXI_MEM_NUM_BANKS];
+    wire [VX_AXI_ID_WIDTH-1:0]        vx_rid_a     [C_M_AXI_MEM_NUM_BANKS];
     wire [1:0]                        vx_rresp_a   [C_M_AXI_MEM_NUM_BANKS];
 
     `SCOPE_IO_SWITCH (2);
@@ -519,7 +524,7 @@ module VX_afu_wrap import VX_gpu_pkg::*; #(
     Vortex_axi #(
         .AXI_DATA_WIDTH (C_M_AXI_MEM_DATA_WIDTH),
         .AXI_ADDR_WIDTH (M_AXI_MEM_ADDR_WIDTH),
-        .AXI_TID_WIDTH  (C_M_AXI_MEM_ID_WIDTH),
+        .AXI_TID_WIDTH  (VX_AXI_ID_WIDTH),
         .AXI_NUM_BANKS  (C_M_AXI_MEM_NUM_BANKS)
     ) vortex_axi (
         `SCOPE_IO_BIND  (1)
@@ -744,6 +749,7 @@ module VX_afu_wrap import VX_gpu_pkg::*; #(
         .DATA_WIDTH (C_M_AXI_MEM_DATA_WIDTH),
         .ID_WIDTH   (C_M_AXI_MEM_ID_WIDTH),
         .ARBITER    ("P"),          // index 0 (Vortex bank-0) > index 1 (CP)
+        .MULTI_OUT  (1),
         .STRB_WIDTH (BANK0_STRB_W)
     ) bank0_arb (
         .clk   (clk),

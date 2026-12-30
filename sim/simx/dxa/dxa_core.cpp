@@ -18,14 +18,10 @@
 #include <cstring>
 #include <deque>
 #include <vector>
-#ifdef DXA_MBAR_ENABLE
 #include <iostream>
 #include <string>
 #include "dxa_ref.h"
 #include "dxa_tmap.h"
-#else
-#line 24
-#endif
 #include "core.h"
 #include "socket.h"
 #include "socket.h"
@@ -94,11 +90,7 @@ public:
     uint8_t  dest_layout;      // DestLayout (Flat/BlockMajor use tiled_dest_elem)
     uint32_t tile_k_row;       // tiled scatter: K-row (dim1 index) for this span
     uint32_t tile_n_base;      // tiled scatter: N (dim0) index where the span starts
-#ifdef DXA_MBAR_ENABLE
     uint32_t src_step;         // a gather transfer's line bytes between elements (one a beat), else 0
-#else
-#line 92
-#endif
   };
 
   // ── Inflight slot for a GMEM read ──────────────────────────────────
@@ -141,7 +133,6 @@ public:
     // write count; its final write carries the count.
     uint32_t                xfer_base = 0;
     std::vector<uint32_t>   rcv_writes;
-#ifdef DXA_MBAR_ENABLE
     uint32_t                tx_bytes = 0;        // the box, out-of-bounds fill included
     // One entry per receiving block, in replay order: its offset from the
     // issuer's destination, its barrier index and its completion fields.
@@ -241,21 +232,12 @@ public:
       bool     wr_done = false;
       bool     wr_new = false;               // write_done in this cycle
       uint64_t end_at = 0;
-#if defined(VX_CFG_H100_SM_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
       uint32_t amo_acc = 0;                  // atomics the SM port took
       bool     wr_evt = false;               // write_done reported
-#endif
-#line 235
     };
     bool                    store = false;
     StWork                  st;
-#ifdef VX_CFG_H100_FE_ENABLE
     bool                    pipe = false;        // drains as a copy context of its own
-#endif
-#line 247
-#else
-#line 137
-#endif
   };
 
   // ── Constructor ──────────────────────────────────────────────────────
@@ -272,11 +254,7 @@ public:
   void reset() {
     cycle_ = 0;
     queue_.clear();
-#ifdef DXA_MBAR_ENABLE
-#ifdef VX_CFG_H100_FE_ENABLE
     this->fe_reset();
-#endif
-#line 267
     stream_.clear();
     row_flits_.clear();
     for (auto& w : workers_) {
@@ -295,12 +273,9 @@ public:
       w.store = false;
       w.st = Worker::StWork();
     }
-#ifdef VX_CFG_H100_FE_ENABLE
     for (auto& t : st_fences_) {
       std::fill(t.begin(), t.end(), StFence{});
     }
-#endif
-#line 285
     lmem_rr_ = 0;
     red_buf_.clear();
     red_rr_ = 0;
@@ -312,7 +287,6 @@ public:
     fetch_port_ = false;
     head_entry_ = 0;
     head_hit_   = false;
-#ifdef DXA_TMAP_L2_ENABLE
     preload_ = Preload();
     pre_busy_   = 0;
     pre_freed_  = 0;
@@ -320,11 +294,6 @@ public:
     l2_sent_at_ = 0;
     map_use_ = 0;
     map_used_.fill(0);
-#endif
-#line 296
-#else
-#line 153
-#endif
     std::fill(beat_seq_.begin(), beat_seq_.end(), 0);
     perf_stats_ = DxaCore::PerfStats();
     for (auto& w : workers_) {
@@ -339,26 +308,20 @@ public:
       w.km_elem_idx = 0;
       w.writes_emitted = 0;
     }
-#ifdef VX_CFG_H100_SM_ENABLE
     for (auto& q : core_q_) {
       q.clear();
     }
-#endif
   }
 
   int dcr_write(uint32_t addr, uint32_t value) {
-#ifdef DXA_MBAR_ENABLE
     // A launch's KMU writes drop every cached map and restart the victim
     // order; a fetch in flight still lands, but is not kept. The slots stay.
-#ifdef DXA_TMAP_L2_ENABLE
     if (addr == VX_DCR_KMU_STARTUP_ARG0) {
       arg_lo_ = value;
     } else if (addr == VX_DCR_KMU_STARTUP_ARG1) {
       l2_window_ = (uint64_t(value) << 32) | arg_lo_;
       l2_flush_  = true;
     }
-#endif
-#line 324
     if (addr >= VX_DCR_KMU_STATE_BEGIN && addr < VX_DCR_KMU_STATE_END) {
       for (auto& m : maps_) {
         m.valid = false;
@@ -372,13 +335,6 @@ public:
 
   // One descriptor word: a slot's DCR write, or a fetched map's word.
   static int set_desc_word(Descriptor& d, uint32_t word, uint32_t value) {
-#else
-#line 171
-    uint32_t slot = VX_DCR_DXA_DESC_SLOT(addr);
-    uint32_t word = VX_DCR_DXA_DESC_WORD(addr);
-    auto& d = descriptors_.at(slot);
-#endif
-#line 174
     switch (word) {
     case VX_DCR_DXA_DESC_BASE_LO_OFF:   d.base_addr = (d.base_addr & 0xffffffff00000000ull) | value; break;
     case VX_DCR_DXA_DESC_BASE_HI_OFF:   d.base_addr = (d.base_addr & 0x00000000ffffffffull) | (uint64_t(value) << 32); break;
@@ -408,22 +364,14 @@ public:
     case VX_DCR_DXA_DESC_TILESIZE4_OFF: d.tile_sizes[4] = uint16_t(value & 0xffff); break;
     case VX_DCR_DXA_DESC_CFILL_OFF:     d.cfill = value; break;
     case VX_DCR_DXA_DESC_SMEM_STRIDE_OFF:
-      // Round up to where the dispatcher starts a CTA's LMEM slot (an LMEM
-      // word or a DMA word; VX_CFG_LMEM_SLOT_ALIGN on the H100 SM path), so
+      // Round up to where the dispatcher starts a CTA's LMEM slot
+      // (VX_CFG_LMEM_SLOT_ALIGN), so
       // multicast destinations `issuer_addr + r * smem_stride` land on the
       // receivers' slots and the host-visible "same offset in receiver LMEM"
       // contract holds end to end. The LMEM model treats requests as
       // block-aligned with a byteen mask; a non-aligned stride would
       // truncate the address and land writes in the wrong block.
-#if !defined(VX_CFG_H100_SM_ENABLE) && VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8) > VX_CFG_MEM_BLOCK_SIZE
-      // The slots start on DMA words there, so the stride rounds to one too.
-      d.smem_stride = (value + DxaCore::LMEM_ROW_SIZE - 1u) & ~uint32_t(DxaCore::LMEM_ROW_SIZE - 1u);
-#elif !defined(VX_CFG_H100_SM_ENABLE)
-      d.smem_stride = (value + kLmemWordSize - 1u) & ~uint32_t(kLmemWordSize - 1u);
-#else
       d.smem_stride = (value + VX_CFG_LMEM_SLOT_ALIGN - 1u) / VX_CFG_LMEM_SLOT_ALIGN * VX_CFG_LMEM_SLOT_ALIGN;
-#endif
-#line 232
       break;
     default: break;
     }
@@ -447,13 +395,9 @@ public:
         auto& rsp = ch.peek();
         uint32_t slot_id = uint32_t(rsp.tag) & (VX_CFG_DXA_MAX_INFLIGHT - 1);
         auto& w = workers_[worker_id];
-#ifdef DXA_MBAR_ENABLE
-#ifdef VX_CFG_H100_FE_ENABLE
         if (uint64_t(rsp.tag) >= kStFenceTag) {
           this->store_fence_rsp(worker_id, uint32_t(uint64_t(rsp.tag) - kStFenceTag));
         } else
-#endif
-#line 256
         if (worker_id == 0 && uint64_t(rsp.tag) >= kFetchTag) {
           l2_wait_ = false;
           this->fetch_rsp(rsp);
@@ -463,14 +407,8 @@ public:
         if (w.store) {
           this->store_gmem_rsp(w);
         } else
-#ifdef VX_CFG_H100_FE_ENABLE
         if (this->fe_rsp(w, slot_id, rsp)) {
         } else
-#endif
-#line 262
-#else
-#line 254
-#endif
         if (slot_id < w.inflight.size() && w.inflight[slot_id].allocated) {
           w.inflight[slot_id].rsp_arrived = true;
           w.inflight[slot_id].rsp_data    = rsp.data;
@@ -478,28 +416,19 @@ public:
         ch.pop();
       }
     }
-#if defined(VX_CFG_H100_SM_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
 
     // 1b) The SM ports' acceptances of the engine's requests.
     for (auto& ch : simobject_->gmem_acc_in) {
       if (!ch.empty()) {
-      #ifdef DXA_MBAR_ENABLE
         this->gmem_accepted(ch.peek());
-      #endif
         ch.pop();
       }
     }
-#endif
-#line 262
 
-#ifdef DXA_MBAR_ENABLE
     // The map fetch's line reads take the GMEM port ahead of the workers.
     fetch_port_ = false;
     this->tick_fetch_send();
-#ifdef DXA_TMAP_L2_ENABLE
     this->tick_tmap_l2();
-#endif
-#line 277
     this->drain_lmem_rsp();
     this->tick_bg_events();
     this->tick_core_switch();
@@ -513,104 +442,48 @@ public:
     if (lmem_arb_) {
       this->tick_lmem_arb();
     }
-#ifdef VX_CFG_H100_FE_ENABLE
     this->fe_idle_drains();
-#endif
-#line 290
-#else
-#line 241
-#endif
     // 2) Tick workers (smem_wr drain → gmem_req issue).
     for (auto& w : workers_) {
       if (w.state == WState::RUNNING) {
-#ifdef DXA_MBAR_ENABLE
         const uint32_t writes = w.writes_emitted;
-#ifdef VX_CFG_H100_FE_ENABLE
         if (!lmem_arb_ && this->fe_smem_wr(w)) {
         } else
-#endif
-#line 298
         if (!lmem_arb_)
-#else
-#line 244
-#endif
         tick_worker_smem_wr(w);
-#ifdef DXA_MBAR_ENABLE
         // lmem_arb's grant follows the beats here too.
         if (!lmem_arb_ && w.writes_emitted != writes) {
           lmem_rr_ = (w.worker_id + 1) % uint32_t(workers_.size());
         }
-#else
-#line 245
-#endif
         tick_worker_gmem_req(w);
       }
     }
 
     // 3) Dispatch from queue to idle workers.
-#if defined(VX_CFG_H100_SM_ENABLE)
     // One engine per SM: the head waits for its issuing core's worker.
-#ifdef DXA_MBAR_ENABLE
-#ifdef VX_CFG_H100_FE_ENABLE
     this->fe_fronts();
-#endif
-#line 319
     if (this->head_ready()) {
       auto& w = workers_.at(queue_.front().core->id() % kCoresPerSocket);
-#ifdef VX_CFG_H100_FE_ENABLE
       if (w.state == WState::IDLE && this->fe_may_start(w, queue_.front())) {
-#else
-#line 321
-      if (w.state == WState::IDLE) {
-#endif
-#line 322
         const bool fetched = queue_.front().fetched;
         start_worker(w, queue_.front()), queue_.pop_front();
-#ifdef VX_CFG_H100_FE_ENABLE
         this->fe_started(w);
-#endif
-#line 324
         this->head_popped(fetched);
       }
     }
-#line 326
-#else
-#line 263
-    if (!queue_.empty()) {
-      auto& w = workers_.at(queue_.front().core->id() % kCoresPerSocket);
-      if (w.state == WState::IDLE)
-        start_worker(w, queue_.front()), queue_.pop_front();
-    }
-#endif
     // Each SM's requests wait in its own queue; its head enters the shared
     // lookup only when its worker is idle and none of its requests is ahead,
     // so a busy SM never holds another SM's request at the shared head.
     for (uint32_t i = 0; i < kCoresPerSocket && queue_.size() < VX_CFG_DXA_QUEUE_SIZE; ++i) {
       const uint32_t c = (rr_req_ + i) % kCoresPerSocket;
       auto& q = core_q_.at(c);
-#if defined(VX_CFG_H100_FE_ENABLE) && defined(DXA_MBAR_ENABLE)
       if (q.empty() || !this->fe_may_enter(workers_.at(c), q.front()))
-#else
-#ifdef DXA_MBAR_ENABLE
-#line 337
-#else
-#line 274
-#endif
-      if (q.empty() || workers_.at(c).state != WState::IDLE)
-#endif
-#ifdef DXA_MBAR_ENABLE
-#line 338
-#else
-#line 275
-#endif
         continue;
       if (std::any_of(queue_.begin(), queue_.end(),
                       [c](const DxaReq& r) { return r.core->id() % kCoresPerSocket == c; }))
         continue;
       queue_.push_back(q.front()), q.pop_front();
-#ifdef DXA_MBAR_ENABLE
       queue_.back().held = true;
-#endif
       rr_req_ = (c + 1) % kCoresPerSocket;
       break;
     }
@@ -623,47 +496,6 @@ public:
       }
     }
     return;
-#ifdef DXA_MBAR_ENABLE
-#line 344
-#else
-#line 281
-#endif
-#elif defined(DXA_MBAR_ENABLE)
-#line 467
-    // A map operand at the queue head is looked up first; a miss blocks the
-    // head until its map is fetched, and the tensormap ops end there.
-#ifdef VX_CFG_H100_FE_ENABLE
-    this->fe_fronts();
-#endif
-#line 469
-    bool ready = this->head_ready();
-    for (auto& w : workers_) {
-#ifdef VX_CFG_H100_FE_ENABLE
-      if (w.state == WState::IDLE && ready && this->fe_may_start(w, queue_.front())) {
-#else
-#line 471
-      if (w.state == WState::IDLE && ready) {
-#endif
-#line 472
-        const bool fetched = queue_.front().fetched;
-        start_worker(w, queue_.front()), queue_.pop_front();
-#ifdef VX_CFG_H100_FE_ENABLE
-        this->fe_started(w);
-#endif
-#line 474
-        this->head_popped(fetched);
-        // A map operand behind is looked up from the next cycle.
-        ready = !queue_.empty() && !queue_.front().map && !queue_.front().tmop && !queue_.front().held;
-      }
-    }
-#else
-#line 251
-    for (auto& w : workers_) {
-      if (w.state == WState::IDLE && !queue_.empty())
-        start_worker(w, queue_.front()), queue_.pop_front();
-    }
-#line 254
-#endif
 
     // 4) Drain DxaUnit channels → req queue (round-robin).
     drain_req_in();
@@ -782,7 +614,6 @@ private:
       }
     }
 
-#ifdef DXA_MBAR_ENABLE
     w.ptx        = false;
     w.prefetch   = false;
     w.swz_mask   = 0;
@@ -798,9 +629,6 @@ private:
       this->start_bulk(w);
       return;
     }
-#else
-#line 372
-#endif
     uint32_t num_rcv = w.is_multicast ? uint32_t(w.cta_indices.size()) : 1u;
     if (xfer_seq_ == 0 || xfer_seq_ + num_rcv < xfer_seq_) {
       xfer_seq_ = 1;
@@ -818,7 +646,6 @@ private:
 
     w.desc = descriptors_.at(req.desc_slot);
     w.smem_stride = w.desc.smem_stride;
-#ifdef DXA_MBAR_ENABLE
     if (req.map) {
       w.desc = maps_.at(head_entry_).desc;
       w.smem_stride = w.desc.smem_stride;
@@ -844,11 +671,7 @@ private:
                                               [](const LineWork& lw) { return !lw.oob; });
       return;
     }
-#else
-#line 389
-#endif
 
-#ifdef DXA_MBAR_ENABLE
     if (req.mode) {
       w.tx_bytes = this->box_bytes(w);
     }
@@ -859,18 +682,11 @@ private:
                         + " bytes, room " + std::to_string(req.win_room));
       }
     }
-#endif
 
-#ifdef DXA_MBAR_ENABLE
     this->enumerate_ptx(w);
     if (req.mode && w.work_list.empty()) {
       this->dxa_abort(w, "invalid DXA rank: no work for the box");
     }
-#else
-#line 401
-    enumerate_work_list(w);
-#line 406
-#endif
     if (w.work_list.empty()) {
       // No work — same edge case as above.
       release_all_barriers(w);
@@ -883,15 +699,9 @@ private:
     w.work_list.back().last = true;
 
     w.state = WState::RUNNING;
-#ifdef DXA_MBAR_ENABLE
     // Fill tokens read nothing.
     perf_stats_.gmem_reads += std::count_if(w.work_list.begin(), w.work_list.end(),
                                             [](const LineWork& lw) { return !lw.oob; });
-#else
-#line 419
-    perf_stats_.gmem_reads += w.work_list.size();
-#line 419
-#endif
 
     DT(3, simobject_->name() << "[" << w.worker_id << "] start: core="
        << req.core->id() << ", wid=" << req.wid
@@ -1047,20 +857,12 @@ private:
 
   // ── gmem_req: issue MemReqs with available inflight slots ────────────
   void tick_worker_gmem_req(Worker& w) {
-#ifdef DXA_MBAR_ENABLE
     if (w.req.bulk || w.store) {
       return;
     }
-#ifdef VX_CFG_H100_FE_ENABLE
     if (!w.pipe && !drains_.at(w.worker_id).empty()) {
       return;
     }
-#endif
-#ifdef VX_CFG_H100_SM_ENABLE
-#line 767
-#else
-#line 873
-#endif
     if (w.first_line != 0 && SimPlatform::instance().cycles() < w.first_line) {
       return;
     }
@@ -1069,9 +871,6 @@ private:
       ++w.ag_idx;
       return;
     }
-#else
-#line 574
-#endif
     // One AGU step per cycle: advance ag_idx by at most one, issuing at most
     // one GMEM read to this worker's ReqIn port (or one OOB skip). A while-loop
     // here would issue many reads to a single port in one cycle.
@@ -1119,19 +918,9 @@ private:
     mreq.hart_id   = w.req.core->id();
     mreq.uuid  = w.req.uuid;
 
-#ifdef DXA_MBAR_ENABLE
     if (fetch_port_) return;  // the map fetch holds the GMEM port
-#else
-#line 621
-#endif
     auto& ch = gmem_arb_->ReqIn.at(w.worker_id);
-#ifdef DXA_MBAR_ENABLE
     if (!ch.try_send(mreq, kGmemReqDelay)) return; // arb backpressure
-#else
-#line 623
-    if (!ch.try_send(mreq)) return; // arb backpressure
-#endif
-#line 624
 
     w.inflight[slot].allocated   = true;
     w.inflight[slot].rsp_arrived = false;
@@ -1143,14 +932,10 @@ private:
 
   // ── smem_wr: drain ready slots, build LMEM MemReqs ───────────────────
   void tick_worker_smem_wr(Worker& w) {
-#ifdef DXA_MBAR_ENABLE
     if (w.prefetch) {
       this->drain_prefetch(w);
       return;
     }
-#else
-#line 634
-#endif
     if (w.issued_order.empty()) {
       // Nothing in flight — if all addr_gen done, transfer is finished.
       if (w.ag_idx == w.work_list.size()) finish_worker(w);
@@ -1185,14 +970,10 @@ private:
 
     // Determine destination core's LMEM port group.
     uint32_t socket_local_cid = w.req.core->id() % kCoresPerSocket;
-#ifdef DXA_MBAR_ENABLE
     // A beat for the row egress, or one behind a beat still in the socket's
     // stream, queues in that stream; any other goes straight to its core.
     const uint32_t beat_rcv = w.is_multicast ? w.mc_cta_idx : 0u;
     const bool to_stream = w.rcvs.at(beat_rcv).remote || !stream_.empty();
-#else
-#line 664
-#endif
 
     // One drain beat per cycle covers one aligned LMEM row
     // (DxaCore::LMEM_ROW_SIZE bytes — the full banked row the RTL writes in
@@ -1205,7 +986,6 @@ private:
     // never half-written. The row spans LMEM_PORTS_PER_CORE channels that fill
     // independently, so gate the beat on the whole group being ready instead of
     // stranding the half already sent.
-#ifdef DXA_MBAR_ENABLE
     // smem_wr captures a line into its skid register a cycle before the fill
     // buffer takes it, so a line's first beat comes at least two cycles after
     // the previous line's.
@@ -1226,13 +1006,6 @@ private:
       this->emit_cluster_beat(w, socket_local_cid, to_stream);
       return;
     }
-#else
-#line 676
-    for (uint32_t p = 0; p < DxaCore::LMEM_PORTS_PER_CORE; ++p) {
-      if (simobject_->lmem_req_out.at(socket_local_cid * DxaCore::LMEM_PORTS_PER_CORE + p).full())
-        return;
-    }
-#endif
     constexpr uint64_t kRowMask = ~uint64_t(DxaCore::LMEM_ROW_SIZE - 1);
     uint64_t beat_row = UINT64_MAX;
     // The beat's writes go out together, so that each carries whether the
@@ -1263,7 +1036,6 @@ private:
       const uint32_t e0        = w.km_elem_idx;
       const uint32_t wlen      = lw.valid_length;
 
-#ifdef DXA_MBAR_ENABLE
       const auto& rcv_e = w.rcvs.at(w.is_multicast ? w.mc_cta_idx : 0u);
       uint32_t cta_warp_idx = 0;
       uint64_t cta_off = 0;
@@ -1271,15 +1043,6 @@ private:
         cta_warp_idx = w.cta_indices.at(w.mc_cta_idx);
         cta_off = uint64_t(cta_warp_idx) * w.smem_stride;
       }
-#else
-#line 711
-      uint32_t cta_warp_idx = 0;
-      uint64_t cta_off = 0;
-      if (w.is_multicast) {
-        cta_warp_idx = w.cta_indices.at(w.mc_cta_idx);
-        cta_off = uint64_t(cta_warp_idx) * w.smem_stride;
-      }
-#endif
 
       // Per-element SMEM byte destination. K-major: uniform lane stride from a
       // span base. Tiled (Flat/BlockMajor): permuted index from the WGMMA
@@ -1316,7 +1079,6 @@ private:
       uint32_t half = (DxaCore::LMEM_PORTS_PER_CORE > 1)
           ? uint32_t((dword / kLmemWordSize) & (DxaCore::LMEM_PORTS_PER_CORE - 1))
           : 0u;
-#ifdef DXA_MBAR_ENABLE
       // A stream beat takes one entry whole, checked above.
       if (!to_stream) {
         auto& lmem_ch = simobject_->lmem_req_out.at(
@@ -1329,18 +1091,6 @@ private:
           break; // backpressure
         }
       }
-#else
-#line 753
-      auto& lmem_ch = simobject_->lmem_req_out.at(
-          socket_local_cid * DxaCore::LMEM_PORTS_PER_CORE + half);
-      uint32_t port_queued = 0;
-      for (uint32_t k = 0; k < beat_writes; ++k) {
-        port_queued += (beat_port.at(k) == socket_local_cid * DxaCore::LMEM_PORTS_PER_CORE + half);
-      }
-      if (lmem_ch.size() + port_queued >= lmem_ch.capacity()) {
-        break; // backpressure
-      }
-#endif
       // Build LMEM MemReq with TLM payload.
       MemReq req;
       req.addr   = dword;
@@ -1370,16 +1120,9 @@ private:
                       s.rsp_data->data() + lw.cl_byte_offset + ee * wlen,
                       wlen);
         } else {
-#ifdef DXA_MBAR_ENABLE
           // The fill's byte at local-memory offset a is byte a & 3 of the pattern.
           for (uint32_t b = 0; b < wlen; ++b)
             (*blk)[doff + b] = uint8_t((pat >> (((doff + b) & 3) * 8)) & 0xff);
-#else
-#line 792
-          for (uint32_t b = 0; b < wlen; ++b)
-            (*blk)[doff + b] = uint8_t((pat >> ((b & 3) * 8)) & 0xff);
-#line 793
-#endif
         }
       }
       req.byteen = byteen;
@@ -1392,7 +1135,6 @@ private:
       bool is_last_replay = !w.is_multicast || (w.mc_cta_idx + 1 == w.cta_indices.size());
       const uint32_t rcv  = w.is_multicast ? w.mc_cta_idx : 0u;
       req.dxa.xfer = w.xfer_base + rcv;
-#ifdef DXA_MBAR_ENABLE
       req.dxa.mode     = w.req.mode;
       req.dxa.mbar_off = rcv_e.mbar_off;
       req.dxa.tx_bytes = w.tx_bytes;
@@ -1401,9 +1143,6 @@ private:
       req.dxa.remote   = rcv_e.remote;
       req.dxa.src_core = w.req.src_core;
       req.dxa.dst_core = rcv_e.dst_core;
-#else
-#line 813
-#endif
       if (is_last_work && is_last_elem && (w.is_multicast || is_last_replay)) {
         req.flags.dxa_notify_done   = 1;
         req.flags.dxa_notify_bar_id = w.req.bar_id + (w.is_multicast ? cta_warp_idx : 0u);
@@ -1444,7 +1183,6 @@ private:
       }
     } // per-tick row-beat emission loop
 
-#ifdef DXA_MBAR_ENABLE
     if (to_stream && beat_writes != 0) {
       StreamBeat sb;
       sb.remote = w.rcvs.at(beat_rcv).remote;
@@ -1461,9 +1199,6 @@ private:
       stream_.push(sb);
       return;
     }
-#else
-#line 853
-#endif
     if (beat_writes != 0) {
       const uint32_t id = beat_seq_.at(socket_local_cid)++;
       for (uint32_t k = 0; k < beat_writes; ++k) {
@@ -1474,7 +1209,6 @@ private:
     }
   }
 
-#ifdef DXA_MBAR_ENABLE
   [[noreturn]] void dxa_abort(const Worker& w, const std::string& msg) {
     std::cerr << SimPlatform::instance().cycles() << ": *** " << simobject_->name()
               << "[" << w.worker_id << "] " << msg << ": core=" << w.req.core->id()
@@ -1710,14 +1444,8 @@ private:
       }
     }
 
-#ifdef VX_CFG_H100_FE_ENABLE
     const bool copy_end = w.pipe ? (w.ag_idx == w.work_list.size() && w.issued_order.size() == 1 && e == num_elems)
                                  : (lw.last && (e == num_elems));
-#else
-#line 1202
-    const bool copy_end = lw.last && (e == num_elems);
-#endif
-#line 1203
     for (uint32_t k = 0; k < n; ++k) {
       auto& req = beat.at(k);
       req.dxa.xfer     = w.xfer_base + rcv_idx;
@@ -1866,15 +1594,13 @@ private:
   }
 
   // ── The PTX traversal ───────────────────────────────────────────────
-#ifdef VX_CFG_TCU_H100_ENABLE
+#ifdef VX_CFG_EXT_TCU_ENABLE
   // A word wider than 128 bytes holds whole swizzle rows, so a swizzled beat
   // is a whole word, as an unswizzled one.
   static constexpr uint32_t kSwzWord = DxaCore::LMEM_ROW_SIZE;
 #else
-#line 1351
   static constexpr uint32_t kSwzWord = std::min<uint32_t>(DxaCore::LMEM_ROW_SIZE, 128u);
 #endif
-#line 1352
 
   // The descriptor's words, as the golden model decodes them.
   static dxa_ref::Desc ref_desc(const Descriptor& d) {
@@ -2378,13 +2104,7 @@ private:
     const uint32_t n = uint32_t(workers_.size());
     for (uint32_t k = 0; k < n; ++k) {
       auto& w = workers_.at((lmem_rr_ + k) % n);
-#ifdef VX_CFG_H100_FE_ENABLE
       if (w.state != WState::RUNNING && drains_.at(w.worker_id).empty())
-#else
-#line 1855
-      if (w.state != WState::RUNNING)
-#endif
-#line 1856
         continue;
       const uint32_t writes = w.writes_emitted;
       lmem_sent_ = false;
@@ -2393,10 +2113,7 @@ private:
       } else if (w.req.bulk) {
         this->bulk_bus_op(w);
       } else {
-#ifdef VX_CFG_H100_FE_ENABLE
         if (!this->fe_smem_wr(w))
-#endif
-#line 1864
         this->tick_worker_smem_wr(w);
       }
       if (lmem_sent_ || w.writes_emitted != writes) {
@@ -2623,15 +2340,9 @@ private:
     fetch_.addr    = req.map_addr;
     const uint64_t first = req.map_addr & kGmemLineMask;
     fetch_.lines   = uint32_t((req.map_addr + kMapBytes - first + kGmemLineSize - 1) / kGmemLineSize);
-#ifdef DXA_TMAP_L2_ENABLE
     fetch_.send_at = UINT64_MAX;
     fetch_.looked =
     this->l2_send(TmapL2Req::LOOKUP, req.map_addr);
-#else
-#line 2090
-    fetch_.send_at = cycle_ + kFetchFirst;
-#endif
-#line 2091
     fetch_.hart_id = req.core->id();
     fetch_.uuid    = req.uuid;
     DT(3, simobject_->name() << " tmap miss: map=0x" << std::hex << req.map_addr << std::dec << ", lines="
@@ -2658,7 +2369,6 @@ private:
   // The map's bytes of a line; the last response fills the victim entry,
   // unless a launch killed the fetch.
   void fetch_rsp(const MemRsp& rsp) {
-#ifdef DXA_TMAP_L2_ENABLE
     if (uint64_t(rsp.tag) >= kFetchTag + kPreloadOff) {
       const uint32_t slot = uint32_t(uint64_t(rsp.tag) - kFetchTag - kPreloadOff);
       const uint64_t i = pre_idx_.at(slot);
@@ -2671,8 +2381,6 @@ private:
       pre_freed_ |= 1ull << slot;
       return;
     }
-#endif
-#line 2117
     __assert(fetch_.active && rsp.data, simobject_->name() << " DXA map line response without a fetch");
     const uint32_t i = uint32_t(uint64_t(rsp.tag) - kFetchTag);
     const uint64_t line = (fetch_.addr & kGmemLineMask) + uint64_t(i) * kGmemLineSize;
@@ -2684,23 +2392,17 @@ private:
         fetch_.w[off / 4] |= uint32_t(rsp.data->data()[b]) << (8 * (off % 4));
       }
     }
-#ifdef DXA_TMAP_L2_ENABLE
     if (!fetch_.killed) {
       if (!this->l2_send(TmapL2Req::FILL, line, rsp.data->data())) {
         l2_wait_ = true;
         return;
       }
     }
-#endif
-#line 2128
     if (++fetch_.got < fetch_.lines)
       return;
     fetch_.hit_at = cycle_ + kFetchHit;
-#ifdef DXA_TMAP_L2_ENABLE
     this->map_fill(fetch_.w);
     return;
-#endif
-#line 2131
     if (fetch_.killed) {
       DT(3, simobject_->name() << " tmap fill killed: map=0x" << std::hex << fetch_.addr << std::dec << " (#"
          << fetch_.uuid << ")");
@@ -2747,10 +2449,7 @@ private:
           if (e >= 0) {
             maps_[e].valid = false;
           }
-#ifdef DXA_TMAP_L2_ENABLE
           this->l2_send(TmapL2Req::INVAL, h.map_addr);
-#endif
-#line 2175
           DT(3, simobject_->name() << " tmap inval: map=0x" << std::hex << h.map_addr << std::dec << ", entry="
              << e << " (#" << h.uuid << ")");
           this->head_pop();
@@ -2785,10 +2484,7 @@ private:
         this->fetch_start(h);
         return false;
       }
-#ifdef DXA_TMAP_L2_ENABLE
       map_used_[e] = ++map_use_;
-#endif
-#line 2209
       if (h.tmop) {
         DT(3, simobject_->name() << " tmap prefetch: map=0x" << std::hex << h.map_addr << std::dec << ", entry="
            << e << " (#" << h.uuid << ")");
@@ -2800,11 +2496,8 @@ private:
       }
       head_entry_ = uint32_t(e);
       head_hit_   = true;
-#ifdef DXA_TMAP_L2_ENABLE
       DT(3, simobject_->name() << " tmap present: map=0x" << std::hex << h.map_addr << std::dec << " (#" << h.uuid
          << ")");
-#endif
-#line 2220
       return true;
     }
     return false;
@@ -2826,7 +2519,6 @@ private:
       queue_.front().held = true;
     }
   }
-#ifdef DXA_TMAP_L2_ENABLE
 
   // ── Tensor-map level 2 (tmap_l2.h) ───────────────────────────────────
   static constexpr uint64_t kPreloadOff = 4;  // past the map fetch's line tags
@@ -2940,8 +2632,6 @@ private:
     pre_freed_ = 0;
     l2_ready_ = !l2_flush_ && l2_sent_at_ != cycle_ && !simobject_->tmap_l2_req_out.full();
   }
-#endif
-#line 2241
 
   // ── The store family (LMEM → global memory, or a cluster block) ──────
   static MemOp red_memop(uint32_t code) {
@@ -3280,11 +2970,8 @@ private:
       }
       return;
     }
-#ifdef VX_CFG_H100_FE_ENABLE
     if (this->store_fence_fe(w, ch))
       return;
-#endif
-#line 2579
     const bool stores = (st.kind == dxa_ref::ST_BULK || st.kind == dxa_ref::ST_TENSOR);
     if (stores && st.writes != 0 && !st.fence_sent && this->store_drained(w) && cycle_ > st.last_wr) {
       MemReq f;
@@ -3326,7 +3013,6 @@ private:
     }
   }
 
-#ifdef VX_CFG_H100_FE_ENABLE
   // A bulk or tensor store's trailing fence (14 M6: stores drain at the
   // egress rate, so no store waits for the one before to be performed): the
   // worker ends once its fence goes, and the fence's answer, in an entry of
@@ -3362,9 +3048,7 @@ private:
     e.c.write_done = true;
     e.core         = w.req.core->id() % kCoresPerSocket;
     e.uuid         = w.req.uuid;
-#ifdef VX_CFG_H100_SM_ENABLE
     e.acc          = false;
-#endif
     st.end_at = cycle_ + kStEndDelay;
     DT(3, simobject_->name() << "[" << w.worker_id << "] store fence: line=0x" << std::hex << f.addr
        << std::dec << ", entry=" << idx << " (#" << w.req.uuid << ")");
@@ -3375,18 +3059,12 @@ private:
     __assert(idx < kStFences && st_fences_.at(worker_id).at(idx).valid,
              simobject_->name() << " DXA store fence response without its fence: entry=" << idx);
     auto& e = st_fences_.at(worker_id).at(idx);
-#ifdef VX_CFG_H100_SM_ENABLE
     // The writes were done when the SM port took the fence; its answer only
     // frees the entry.
     __assert(e.acc, simobject_->name() << " DXA store fence answered before its port took it: entry=" << idx);
-#else
-    bg_evq_.at(worker_id).push_back({e.c, cycle_ + kBgEvtDelay, e.core});
-    DT(3, simobject_->name() << "[" << worker_id << "] bg-compl " << e.c << " (#" << e.uuid << ")");
-#endif
     e.valid = false;
   }
 
-#ifdef VX_CFG_H100_SM_ENABLE
   // The SM port took one of the engine's requests into its in-order request
   // FIFO. A bulk store's group is written once its trailing fence is taken
   // (its writes went ahead of it on the same path); a reduction's once its
@@ -3411,10 +3089,7 @@ private:
       ++st.amo_acc;
     }
   }
-#endif
 
-#endif
-#line 2620
   // The cycle's end for a store worker: assembly of the oldest landed
   // response, then the operation's completions.
   void store_post(Worker& w) {
@@ -3468,7 +3143,6 @@ private:
       st.wr_done = true;
       st.wr_new  = true;
     }
-#if defined(VX_CFG_H100_SM_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
     // A reduction's writes are reported once the SM port took its last
     // atomic; the worker still ends with the answers.
     bool wr_evt = st.wr_new && !st.wr_evt;
@@ -3488,19 +3162,6 @@ private:
       bg_evq_.at(w.worker_id).push_back({c, cycle_ + kBgEvtDelay, w.req.core->id() % kCoresPerSocket});
       DT(3, simobject_->name() << "[" << w.worker_id << "] bg-compl " << c << " (#" << w.req.uuid << ")");
     }
-#else
-#line 2673
-    if (rd_new || st.wr_new) {
-      DxaBgCompl c;
-      c.wid        = w.req.wid;
-      c.seq        = w.req.bg_seq;
-      c.read_done  = rd_new;
-      c.write_done = st.wr_new;
-      bg_evq_.at(w.worker_id).push_back({c, cycle_ + kBgEvtDelay, w.req.core->id() % kCoresPerSocket});
-      DT(3, simobject_->name() << "[" << w.worker_id << "] bg-compl " << c << " (#" << w.req.uuid << ")");
-    }
-#endif
-#line 2682
     if (st.wr_new) {
       st.end_at = cycle_ + kStEndDelay;
     }
@@ -3623,7 +3284,6 @@ private:
   // the cycle after the condition.
   static constexpr uint64_t kBgEvtDelay = 3;
   static constexpr uint64_t kStEndDelay = 2;
-#ifdef VX_CFG_H100_FE_ENABLE
   // Copy pipelining (14 M7: 16-B copies leave the engine at the intake rate,
   // ~50 in flight per SM). Once the address generator has issued the last
   // line of a G->S copy to its own SM, the worker takes the next request and
@@ -3841,18 +3501,10 @@ private:
     DxaBgCompl c;
     uint32_t   core = 0;
     uint64_t   uuid = 0;
-#ifdef VX_CFG_H100_SM_ENABLE
     bool       acc = false;    // the SM port took the fence
-#endif
-#line 3022
   };
   std::vector<std::vector<StFence>> st_fences_ =
       std::vector<std::vector<StFence>>(VX_CFG_NUM_DXA_CORES, std::vector<StFence>(kStFences));
-#endif
-#line 2804
-#else
-#line 1194
-#endif
 
   // The barriers go raw to the issuing core's completion unit.
   void release_all_barriers(Worker& w) {
@@ -3891,18 +3543,11 @@ private:
   MemArbiter* gmem_arb_;
   std::array<Descriptor, VX_DCR_DXA_DESC_COUNT> descriptors_;
   std::deque<DxaReq>     queue_;
-#if defined(VX_CFG_H100_SM_ENABLE)
   std::vector<std::deque<DxaReq>> core_q_ = std::vector<std::deque<DxaReq>>(kCoresPerSocket);
-#elif defined(DXA_MBAR_ENABLE)
-#line 2842
-#else
-#line 1232
-#endif
   std::vector<Worker>    workers_;
   uint32_t               rr_req_ = 0;
   uint32_t               xfer_seq_ = 1;
   std::vector<uint32_t>  beat_seq_ = std::vector<uint32_t>(kCoresPerSocket, 0);  // per core
-#ifdef DXA_MBAR_ENABLE
   RingQueue<StreamBeat>   stream_{2};
   std::deque<DlmemReqPkt> row_flits_;   // the row egress's flits of its head beat
   // lmem_arb while a bulk copy runs: the worker its scan starts from, whether
@@ -3960,7 +3605,6 @@ private:
   bool  l2_wait_    = false;    // level 2 did not take the fetched line: its response stays on the port
   bool  l2_ready_   = true;     // level 2 can take the head's request this cycle
   bool  fetch_port_ = false;    // the fetch holds the GMEM port this cycle
-#ifdef DXA_TMAP_L2_ENABLE
   // The launch's parameter-window reads into level 2, after the map fetch's.
   struct Preload {
     bool     active = false;
@@ -3981,11 +3625,6 @@ private:
   bool     l2_flush_      = false;  // a launch named its argument: empty level 2, load the window
   uint64_t map_use_       = 0;
   std::array<uint64_t, DXA_TMAP_ENTRIES> map_used_{};
-#endif
-#line 1292
-#else
-#line 935
-#endif
   uint64_t               cycle_;
   DxaCore::PerfStats     perf_stats_;
 };
@@ -3999,24 +3638,14 @@ DxaCore::DxaCore(const SimContext& ctx, const char* name, Socket* socket)
   , dxa_req_in(kCoresPerSocket, this)
   , gmem_req_out(kDxaMemPorts, this)
   , gmem_rsp_in(kDxaMemPorts, this)
-#if defined(VX_CFG_H100_SM_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
   , gmem_acc_in(kCoresPerSocket, this)
-#endif
-#line 949
   , lmem_req_out(kCoresPerSocket * LMEM_PORTS_PER_CORE, this)
   , compl_release_out(kCoresPerSocket, this)
-#ifdef DXA_MBAR_ENABLE
   , row_out(this)
   , lmem_rsp_in(kCoresPerSocket * LMEM_PORTS_PER_CORE, this)
   , BgComplOut(kCoresPerSocket, this)
-#ifdef DXA_TMAP_L2_ENABLE
   , tmap_l2_req_out(this)
   , tmap_l2_rsp_in(this)
-#endif
-#line 1314
-#else
-#line 950
-#endif
 {
   __unused(socket);
 

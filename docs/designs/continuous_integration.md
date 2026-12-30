@@ -1,15 +1,14 @@
 # Continuous Integration — Design
 
 **Scope:** the Vortex test architecture — the declarative test catalog, the
-pytest harness that runs it, the cross-driver and baseline checks
-(`model_parity`, `perf_gate`), the synthesis gates (`fpga_gate`,
+pytest harness that runs it, the cross-driver check
+(`model_parity`), the synthesis gates (`fpga_gate`,
 `asic_gate`), and the GitHub workflows that fan the catalog out. Covers the
 catalog ([`ci/testcases/`](../../ci/testcases/)), the harness
 ([`ci/testcase.py`](../../ci/testcase.py),
 [`ci/conftest.py`](../../ci/conftest.py),
 [`ci/test_runner.py`](../../ci/test_runner.py)), the gates
-([`ci/perf_baseline.py`](../../ci/perf_baseline.py),
-[`ci/synth_gate.py`](../../ci/synth_gate.py)), the golden data
+([`ci/synth_gate.py`](../../ci/synth_gate.py)), the golden data
 ([`ci/baselines/`](../../ci/baselines/)), and the workflows
 ([`.github/workflows/`](../../.github/workflows/)).
 
@@ -65,9 +64,9 @@ lets any one become a filter or a matrix dimension.
 
 | axis | values | role |
 |---|---|---|
-| `category` | `amo`, `cache`, `tensor`, `graphics`, … | what is exercised |
+| `category` | `amo`, `cache`, `dxa`, `tensor_wg`, … | what is exercised |
 | `driver` | `simx`, `rtlsim`, `xrt`, `opae` — selected by the markers `simx`, `rtlsim`, `xrtsim`, `opaesim` | cost |
-| `xlen` | 32, 64 | which build tree |
+| `xlen` | 64 | which build tree; the design is XLEN 64 only |
 | `configs` | `-DVX_CFG_…` | what must be rebuilt |
 | `shape` | cores, warps, threads, L2, L3; `args` | the hardware shape and the workload |
 | `tier` | `smoke`, `full`, `nightly`; `fpga`, `asic` | when it runs |
@@ -75,8 +74,7 @@ lets any one become a filter or a matrix dimension.
 | `touches` | source paths | which changes it covers |
 
 `xlen` is an **outer** dimension. It is a collection-time filter against the
-ambient build tree and is never expanded inside a run: `build32/` and
-`build64/` are separate trees.
+ambient build tree and is never expanded inside a run.
 
 ---
 
@@ -91,7 +89,6 @@ Fields map one to one onto `blackbox.sh` flags.
 category: amo
 defaults:
   configs: "-DVX_CFG_EXT_A_ENABLE"
-  xlen: [32, 64]
   tier: smoke
   touches: [hw/rtl/cache, sim/simx/amo, sim/simx/mem]
 tests:
@@ -113,13 +110,13 @@ tests:
 | `drivers` | the entry expands to one case per driver |
 | `configs` / `configs+` | replace, or append to, the category default |
 | `via` | how the case executes (below) |
-| `check` | a cross-driver or baseline assertion (§3.3, §3.4) |
+| `check` | a cross-driver assertion (§3.3) |
 | `known_issue` | a reason string; the case becomes a tracked expected failure |
 
 | `via` | executes | used by |
 |---|---|---|
 | `blackbox` (default) | `ci/blackbox.sh --driver=… --app=…` | most categories |
-| `make-run` | `make -C <dir> run-<driver>`, with `{driver}` and `{xlen}` substituted | ISA tests, Vulkan, HIP |
+| `make-run` | `make -C <dir> run-<driver>`, with `{driver}` and `{xlen}` substituted | ISA tests, HIP |
 | `script` | an arbitrary command | unit tests, synthesis, the host flows |
 
 **Every knob carries the `VX_CFG_` prefix.** The configuration generator does
@@ -137,8 +134,7 @@ missing dependency is a real failure.
 
 #### Lint rules
 
-`ci/testcase.py lint` runs in every plan. It also keeps `perf_gate` cases at
-xlen 32 (§3.3). Two of its rules exist because of a specific failure:
+`ci/testcase.py lint` runs in every plan. Two of its rules exist because of a specific failure:
 
 | rule | what it prevents |
 |---|---|
@@ -177,7 +173,7 @@ passes `ci` as the path.
 Selection is ordinary pytest:
 
 ```bash
-VX_XLEN=32 pytest ci -m "cache and simx and smoke" --strict-markers
+VX_XLEN=64 pytest ci -m "cache and simx and smoke" --strict-markers
 pytest ci --collect-only -q -m "simx"          # what would run
 ```
 
@@ -196,23 +192,13 @@ not protected while it runs.
 
 A check is an assertion across runs rather than a clean exit.
 
-| | `model_parity` | `perf_gate` |
-|---|---|---|
-| compares | SimX against rtlsim, same case | rtlsim against a checked-in baseline |
-| asserts | instructions equal; cycles within tolerance | cycles within tolerance; instructions equal |
-| tolerance | 5 %, overridable per case or per category | 2 %, one constant |
-| golden data | none | `ci/baselines/perf/<category>.json` |
-| tier | `full` | `full` |
-| pinned to | the rtlsim driver, which elaborates the RTL | the rtlsim driver |
-| xlen | 32; a case may opt in to 64 with its own `xlen` | 32, always |
-
-**Checks run at XLEN 32.** The SimX timing model and the perf baselines are
-validated against RV32 rtlsim, so the planner pins every check case to xlen
-32 whatever its category file's default, and 64-bit coverage cannot creep in
-per file. A `model_parity` case for a feature that exists only on RV64
-(distributed local memory) opts in with an `xlen` on the **entry itself**; a
-file default never un-pins it. `perf_gate` has no opt-in — its baselines are
-RV32 — and `testcase.py lint` rejects an entry-level `xlen` on a perf case.
+| | `model_parity` |
+|---|---|
+| compares | SimX against rtlsim, same case |
+| asserts | instructions equal; cycles within tolerance |
+| tolerance | 5 %, overridable per case or per category |
+| tier | `full` |
+| pinned to | the rtlsim driver, which elaborates the RTL |
 
 **A check is a marker, never a file or a category.** Each check gets its own
 cells — one per suite it has cases in — and every category cell excludes the
@@ -243,30 +229,11 @@ kernel is all boot and dispatch skew, and its gap ratio is noise.
 **Never widen a tolerance to absorb a divergence.** Model the behavior, or
 mark the case `known_issue` while it is investigated.
 
-### 3.4 `perf_gate`
-
-rtlsim cycle counts are deterministic and host-independent, so the threshold
-absorbs only benign micro-changes; there is no noise to handle.
-
-| aspect | rule |
-|---|---|
-| staleness guards | a baseline entry carries a `config_hash` of the case and the workload's instruction count; a mismatch of either is an error asking for regeneration, not a comparison |
-| regression | cycles above the baseline by more than the tolerance — fails |
-| improvement | cycles **below** by more than the tolerance — **also fails**, asking for the baseline to be updated, so that the gain is locked in and a later regression back to the old number is still caught |
-| updating | `pytest ci -m perf_gate --update-baselines`, run by a human, reviewed as a diff |
-
-**CI never passes `--update-baselines`.** An automatically updated baseline
-would absorb every regression. The same discipline applies to image goldens.
-
-The benchmarks reuse the parity workloads. A case carries exactly one check,
-so the parity and perf views of one workload are two cases.
-
 ### 3.5 Synthesis gates
 
 ![Synthesis gates](../assets/img/ci_synth_gate.svg)
 
-`perf_gate` catches a change that costs cycles. The synthesis gates catch one
-that costs **timing closure or area**: they synthesize a catalog of designs
+The synthesis gates catch a change that costs **timing closure or area**: they synthesize a catalog of designs
 and assert the results against golden baselines.
 
 | | `fpga_gate` | `asic_gate` |
@@ -384,12 +351,12 @@ number into a location. They are never gated.
 |---|---|
 | `plan` | applies the event policy and the escalations, runs `testcase.py matrix` and `lint`, emits the cells |
 | `setup` | warms the toolchain and third-party caches once; a no-op on a cache hit |
-| `build` | one build tree per XLEN, uploaded as an artifact |
+| `build` | the build tree, uploaded as an artifact |
 | `tests` | one job per cell: `pytest ci -m "<expression>"`, JUnit out |
 | `complete` | the single required check |
 
 `setup` exists so that a cold cache prepares the toolchain once, not once per
-XLEN.
+job.
 
 | event | drivers | tiers |
 |---|---|---|

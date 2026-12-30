@@ -327,8 +327,6 @@ int main(int argc, char** argv) {
     req_w = 1;
     copies = 1;
     size = kNegSize;
-    if (neg == NEG_RCCLU)
-      spread = false;
   }
   if (mode == MODE_RACE) {
     copies = 1;

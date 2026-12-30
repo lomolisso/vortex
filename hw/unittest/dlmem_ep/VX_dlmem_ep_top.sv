@@ -50,14 +50,14 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     input  wire [NP-1:0][NL-1:0]            lsu_req_amo_unsigned,
     input  wire [NP-1:0][NL-1:0][XW-1:0]    lsu_req_amo_cmp,
     input  wire [NP-1:0][NL-1:0][31:0]      lsu_req_hart_id,
-    input  wire [NP-1:0][7:0]               lsu_req_tag,
+    input  wire [NP-1:0][15:0]              lsu_req_tag,
     output wire [NP-1:0]                    lsu_req_ready,
 
     // LSU responses: one lane per beat
     output wire [NP-1:0]                    lsu_rsp_valid,
     output wire [NP-1:0][NL-1:0]            lsu_rsp_mask,
     output wire [NP-1:0][NL-1:0][XW-1:0]    lsu_rsp_data,
-    output wire [NP-1:0][7:0]               lsu_rsp_tag,
+    output wire [NP-1:0][15:0]              lsu_rsp_tag,
     input  wire [NP-1:0]                    lsu_rsp_ready,
 
     // Local-memory port of each core's ingress (word address within the core)
@@ -72,13 +72,13 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     output wire [NCC-1:0]                   lmem_req_amo_unsigned,
     output wire [NCC-1:0][XW-1:0]           lmem_req_amo_cmp,
     output wire [NCC-1:0][31:0]             lmem_req_hart_id,
-    output wire [NCC-1:0][7:0]              lmem_req_tag,
+    output wire [NCC-1:0][15:0]             lmem_req_tag,
     input  wire [NCC-1:0]                   lmem_req_ready,
 
     // Every read, AMO and store gets one response, the store's after it committed
     input  wire [NCC-1:0]                   lmem_rsp_valid,
     input  wire [NCC-1:0][XW-1:0]           lmem_rsp_data,
-    input  wire [NCC-1:0][7:0]              lmem_rsp_tag,
+    input  wire [NCC-1:0][15:0]             lmem_rsp_tag,
     output wire [NCC-1:0]                   lmem_rsp_ready,
 
     // Store tracker: increments as the translation stage would issue them
@@ -106,7 +106,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     output wire [NCC-1:0]                   rsp_ej_ack,
     output wire [NCC-1:0]                   rsp_ej_ready
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     ,
     // Posted row flits of each socket's DXA egress, as packet fields: a data
     // word, or with row_compl the copy's complete_tx.
@@ -131,7 +131,6 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     output wire [NCC-1:0]                   dma_last,
     input  wire [NCC-1:0]                   dma_ready
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     ,
     // The translated encoding of an st.async/red.async lane, and its atomics.
     output wire [7:0]                       cfg_async_bit,
@@ -147,14 +146,12 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     output wire [7:0]                       cfg_amo_dec,
 `endif
     output wire [31:0]                      cfg_amo_complete_tx
-`endif
 );
-`ifndef DXA_MBAR_ENABLE
+`ifndef VX_CFG_EXT_DXA_ENABLE
     `UNUSED_PARAM (NS)
     `UNUSED_PARAM (DMA_DW)
     `UNUSED_PARAM (DMA_BW)
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     assign cfg_async_bit    = 8'(DLMEM_ASYNC_BIT);
     assign cfg_async_mb_lsb = 8'(DLMEM_ASYNC_MB_LSB);
     assign cfg_amo_add      = 8'(AMO_OP_ADD);
@@ -168,14 +165,16 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     assign cfg_amo_dec      = 8'(AMO_OP_DEC);
 `endif
     assign cfg_amo_complete_tx = 32'(AMO_OP_MBAR_COMPLETE_TX);
-`endif
     localparam TAGV_W = LSU_TAG_WIDTH - UUID_WIDTH;
     localparam CNT_W  = `CLOG2(NL + 1);
+    localparam ING_WORDS = LMEM_INGRESS_DATA_SIZE / LSU_WORD_SIZE;
+    localparam ING_OFF_W = `CLOG2(ING_WORDS);
 
+    `STATIC_ASSERT (ING_WORDS > 1, ("dlmem_ep_top: the ingress slot must hold several words"))
     `STATIC_ASSERT (XW == 64, ("dlmem_ep_top: DLMEM is RV64 only"))
     `STATIC_ASSERT (LSU_ADDR_WIDTH <= 64, ("dlmem_ep_top: address container too small"))
     `STATIC_ASSERT (HART_ID_WIDTH <= 32, ("dlmem_ep_top: hart id container too small"))
-    `STATIC_ASSERT (TAGV_W <= 8, ("dlmem_ep_top: tag container too small"))
+    `STATIC_ASSERT (TAGV_W <= 16, ("dlmem_ep_top: tag container too small"))
     `STATIC_ASSERT (NW_WIDTH <= 8 && CNT_W <= 8, ("dlmem_ep_top: wid/count container too small"))
     `STATIC_ASSERT (DLMEM_LMEM_AW <= 32, ("dlmem_ep_top: local address container too small"))
     `STATIC_ASSERT (DLMEM_CORE_W <= 8, ("dlmem_ep_top: dst container too small"))
@@ -196,7 +195,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire [NCC-1:0][DLMEM_RSP_DATAW-1:0]  rspn_out_data;
     wire [NCC-1:0][DLMEM_CORE_W-1:0]     rspn_out_dst;
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     `STATIC_ASSERT (DXA_CTA_GEN_W <= 8 && NW_WIDTH <= 8, ("dlmem_ep_top: slot container too small"))
 
     wire [NS-1:0][DLMEM_REQ_DATAW-1:0] row_pkt_data;
@@ -233,7 +232,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         .in_data   (reqn_in_data),
         .in_dst    (reqn_in_dst),
         .in_ready  (reqn_in_ready),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .row_valid (row_valid),
         .row_data  (row_pkt_data),
         .row_dst   (row_pkt_dst),
@@ -255,7 +254,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         .in_data   (rspn_in_data),
         .in_dst    (rspn_in_dst),
         .in_ready  (rspn_in_ready),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .row_valid ('0),
         .row_data  ('0),
         .row_dst   ('0),
@@ -313,7 +312,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             assign lsu_rsp_valid[p] = lsu_if[b].rsp_valid;
             assign lsu_rsp_mask[p]  = lsu_if[b].rsp_data.mask;
             assign lsu_rsp_data[p]  = lsu_if[b].rsp_data.data;
-            assign lsu_rsp_tag[p]   = 8'(lsu_if[b].rsp_data.tag.value);
+            assign lsu_rsp_tag[p]   = 16'(lsu_if[b].rsp_data.tag.value);
             assign lsu_if[b].rsp_ready = lsu_rsp_ready[p];
             `UNUSED_VAR (lsu_if[b].rsp_data.tag.uuid)
         end
@@ -387,12 +386,12 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         );
 
         VX_mem_bus_if #(
-            .DATA_SIZE  (WS),
+            .DATA_SIZE  (LMEM_INGRESS_DATA_SIZE),
             .TAG_WIDTH  (LSU_TAG_WIDTH),
-            .ADDR_WIDTH (DLMEM_LMEM_AW)
+            .ADDR_WIDTH (DLMEM_LMEM_AW - ING_OFF_W)
         ) lmem_bus_if();
 
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         VX_mem_bus_if #(
             .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
             .TAG_WIDTH  (LMEM_DMA_IN_TAG_MAX),
@@ -427,21 +426,50 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .req_in_if   (req_in_if),
             .lmem_bus_if (lmem_bus_if),
             .rsp_out_if  (rsp_out_if),
-        `ifdef DXA_MBAR_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             .slot_valid  (slot_valid[c]),
             .dma_out_if  (dma_if),
         `endif
             .empty       (ingress_empty[c])
         );
 
+        // The port carries one 8-B word in a 32-B slot; the bench sees the word.
+        wire [ING_OFF_W-1:0] req_word;
+        wire [ING_WORDS-1:0] req_word_be;
+        for (genvar w = 0; w < ING_WORDS; ++w) begin : g_word_be
+            assign req_word_be[w] = (lmem_bus_if.req_data.byteen[w * WS +: WS] != 0);
+        end
+        VX_onehot_encoder #(
+            .N (ING_WORDS)
+        ) word_enc (
+            .data_in   (req_word_be),
+            .data_out  (req_word),
+            `UNUSED_PIN (valid_out)
+        );
+        `RUNTIME_ASSERT (~lmem_bus_if.req_valid || $onehot(req_word_be),
+            ("%t: dlmem_ep_top: core %0d's ingress slot carries %0d words", $time, c, $countones(req_word_be)))
+
+        // A response holds its word only at the request's place in the slot.
+        reg [(1 << TAGV_W)-1:0][ING_OFF_W-1:0] rsp_word_r;
+        always @(posedge clk) begin
+            if (lmem_bus_if.req_valid && lmem_bus_if.req_ready) begin
+                rsp_word_r[lmem_bus_if.req_data.tag.value] <= req_word;
+            end
+        end
+        reg [LMEM_INGRESS_DATA_SIZE*8-1:0] rsp_slot;
+        always @(*) begin
+            rsp_slot = {ING_WORDS{64'hbaadf00dbaadf00d}};
+            rsp_slot[rsp_word_r[TAGV_W'(lmem_rsp_tag[c])] * XW +: XW] = lmem_rsp_data[c];
+        end
+
         mem_bus_attr_t lmem_attr;
         assign lmem_attr = mem_bus_attr_t'(lmem_bus_if.req_data.attr);
 
         assign lmem_req_valid[c]        = lmem_bus_if.req_valid;
         assign lmem_req_rw[c]           = lmem_bus_if.req_data.rw;
-        assign lmem_req_addr[c]         = 32'(lmem_bus_if.req_data.addr);
-        assign lmem_req_data[c]         = lmem_bus_if.req_data.data;
-        assign lmem_req_byteen[c]       = lmem_bus_if.req_data.byteen;
+        assign lmem_req_addr[c]         = 32'({lmem_bus_if.req_data.addr, req_word});
+        assign lmem_req_data[c]         = lmem_bus_if.req_data.data[req_word * XW +: XW];
+        assign lmem_req_byteen[c]       = lmem_bus_if.req_data.byteen[req_word * WS +: WS];
         assign lmem_req_local[c]        = lmem_attr.is_addr_local;
         assign lmem_req_amo[c]          = lmem_attr.amo.amo_valid;
         assign lmem_req_amo_op[c]       = lmem_attr.amo.amo_op;
@@ -452,13 +480,13 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         assign lmem_req_amo_cmp[c]      = '0;
     `endif
         assign lmem_req_hart_id[c]      = 32'(lmem_attr.amo.hart_id);
-        assign lmem_req_tag[c]          = 8'(lmem_bus_if.req_data.tag.value);
+        assign lmem_req_tag[c]          = 16'(lmem_bus_if.req_data.tag.value);
         assign lmem_bus_if.req_ready    = lmem_req_ready[c];
         `UNUSED_VAR (lmem_attr)
         `UNUSED_VAR (lmem_bus_if.req_data.tag.uuid)
 
         assign lmem_bus_if.rsp_valid          = lmem_rsp_valid[c];
-        assign lmem_bus_if.rsp_data.data      = lmem_rsp_data[c];
+        assign lmem_bus_if.rsp_data.data      = rsp_slot;
         assign lmem_bus_if.rsp_data.tag       = {UUID_WIDTH'(0), TAGV_W'(lmem_rsp_tag[c])};
         assign lmem_rsp_ready[c] = lmem_bus_if.rsp_ready;
         `UNUSED_VAR (lmem_rsp_tag[c])
@@ -486,6 +514,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .inc_cnt   (inc_cnt_w),
             .dec_valid (ack_valid_w),
             .dec_wid   (ack_wid_w),
+            .dec_cnt   (CNT_W'(1)),
             .drained   (drained[c]),
             .empty     (wtrack_empty[c])
         );

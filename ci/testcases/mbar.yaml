@@ -1,20 +1,18 @@
 # mbarriers: 64-bit synchronization objects in a block's local memory, which
 # the local memory banks update in their atomic unit (custom-2 arrive,
-# arrive_tx, expect_tx, complete_tx, test_wait, try_wait). RV64, on a DLMEM
-# device with the A extension. try_wait suspends the warp in the core's
+# arrive_tx, expect_tx, complete_tx, test_wait, try_wait). try_wait suspends the warp in the core's
 # waiter table until the phase completes or the time limit passes. The
 # arrive and tx ops also reach a peer block's object through the DLMEM
 # window, as remote atomics. The apps check every final object word against
 # the golden model sw/common/mbar_ref.h. See docs/proposals/dlmem_proposal.md.
 category: mbar
 defaults:
-  xlen: [64]
-  configs: "-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
+  configs: "-DVX_CFG_EXT_A_ENABLE"
   tier: smoke
-  touches: [hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, hw/rtl/mem/VX_local_mem.sv,
+  touches: [hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, hw/rtl/mem/VX_sm_sram.sv,
             hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
             hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
-            sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/mem/local_mem,
+            sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/mem/sm_sram,
             sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core, sim/simx/processor.cpp,
             sw/common/mbar_ref.h, sw/kernel/include/vx_mbar.h, tests/regression/mbar_local,
             VX_config.toml, hw/rtl/cache/VX_cache_amo.sv, hw/rtl/core/VX_wctl_unit.sv,
@@ -48,7 +46,7 @@ defaults:
             sim/simx/dxa/dxa_core.cpp, sim/simx/dxa/dxa_core.h, sim/simx/dxa/dxa_unit.cpp,
             sim/simx/dxa/dxa_unit.h, sim/simx/sfu_unit]
 tests:
-  # One block of 4 warps x 4 threads. basic: every thread arrives with 1 and
+  # One block of 4 warps x 32 threads. basic: every thread arrives with 1 and
   # waits on its token for 32 phases; the stores before each arrive must be
   # visible after the wait. count: lane 0 of each warp arrives for its warp,
   # odd warps in two arrives. pc: two producer and two consumer warps over a
@@ -79,26 +77,26 @@ tests:
     drivers: [xrt]
     args: "-m pc -r 16"
 
-  # Wider shapes: 8 warps of 8 threads (64 arrivals per phase on one word, four
-  # producer and four consumer warps), and SIMD 2 with issue width 2, where a
+  # Wider shapes: 8 warps of 16 threads (128 arrivals per phase on one word, four
+  # producer and four consumer warps), and 16 LSU lanes with issue width 2, where a
   # warp's lanes reach the banks as two packets.
-  - id: mbar_local-w8t8
+  - id: mbar_local-w8t16
     app: mbar_local
     drivers: [simx, rtlsim]
     tier: nightly
-    shape: {warps: 8, threads: 8}
+    shape: {warps: 8, threads: 16}
     args: "-m basic -r 32"
-  - id: mbar_local-pc-w8t8
+  - id: mbar_local-pc-w8t16
     app: mbar_local
     drivers: [simx, rtlsim]
     tier: nightly
-    shape: {warps: 8, threads: 8}
+    shape: {warps: 8, threads: 16}
     args: "-m pc -r 64"
-  - id: mbar_local-tx-simd2
+  - id: mbar_local-tx-lanes16
     app: mbar_local
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SIMD_WIDTH=2 -DVX_CFG_ISSUE_WIDTH=2"
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16 -DVX_CFG_ISSUE_WIDTH=2"
     shape: {warps: 8}
     args: "-m tx -r 32"
   # Two warps stream DXA copies into their own tiles, so DMA beats win the
@@ -114,7 +112,7 @@ tests:
     app: mbar_local
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_LSU_LANES=16"
     shape: {warps: 8}
     args: "-m pc -r 64 -D 2"
   - id: mbar_local-count-dxa
@@ -132,12 +130,10 @@ tests:
   - id: parity-mbar-local
     check: model_parity
     app: mbar_local
-    xlen: [64]
     args: "-m pc -r 32 -p"
   - id: parity-mbar-tx
     check: model_parity
     app: mbar_local
-    xlen: [64]
     args: "-m tx -r 16 -p"
 
   # --- releases of global memory and tensor-core loads ---
@@ -155,12 +151,12 @@ tests:
     app: mbar_local
     drivers: [xrt]
     args: "-m glob -r 16"
-  - id: mbar_local-glob-w8t8
+  - id: mbar_local-glob-w8t16
     app: mbar_local
     drivers: [simx, rtlsim]
     tier: nightly
     configs+: "-DVX_CFG_ISSUE_WIDTH=4"
-    shape: {warps: 8, threads: 8}
+    shape: {warps: 8, threads: 16}
     args: "-m glob -r 64 -b 8"
   # lmem_bar_order with a global X released by an mbarrier arrive; dlmem.yaml
   # has the barrier and .rl forms. Every lane's stores miss on X's L1 bank, so
@@ -170,64 +166,6 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=2"
     args: "-m mbar -o gst -d 1 -r 200 -b 8 -w 0 -e 768 -s 1"
-  # MX metadata staged in local memory by a producer warp: the consumer's
-  # EMPTY arrive follows its TCU_LDs of the buffer, which the producer then
-  # overwrites; the arrive must wait for the TCU_LD writeback. Each K block
-  # has its own magnitude, so wrong scales fail the GEMM check.
-  - id: sgemm_tcu_mx_mbar
-    app: sgemm_tcu_mx_mbar
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_NUM_THREADS=4 -DITYPE=mxfp8 -DOTYPE=fp32"
-    args: "-k 256"
-
-  # --- wgmma groups ---
-  # A CUTLASS-style multi-stage mainloop: a DXA producer warp fills S stages
-  # of slabs behind FULL/EMPTY mbarriers; the WGMMA group (one consumer warp
-  # per issue slot) runs wgmma, commit_group, wait_group<1> and arrives on
-  # the previous stage's EMPTY. The GEMM is checked against the CPU; lat
-  # ends with wait_group<0> and prints the cycles from the last wgmma to it.
-  - id: sgemm_tcu_wg_mbar
-    app: sgemm_tcu_wg_mbar
-    drivers: [simx, rtlsim]
-    configs+: &wg_mbar "-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8"
-    args: "-m wait -s 3"
-  - id: sgemm_tcu_wg_mbar-lat
-    app: sgemm_tcu_wg_mbar
-    drivers: [simx, rtlsim]
-    configs+: *wg_mbar
-    args: "-m lat -s 3"
-  # k-tile 0 waits on a one-wgmma group at once, then on a 48-wgmma group,
-  # whose retires carry `done` far past the first, waited boundary (a 6-bit
-  # compare must not see that boundary again), then wait_group<2> on three
-  # groups sharing one boundary. The consumers drift apart in the large group,
-  # so the B buffer serves two different wgmmas at once.
-  - id: sgemm_tcu_wg_mbar-groups
-    app: sgemm_tcu_wg_mbar
-    drivers: [simx, rtlsim]
-    configs+: *wg_mbar
-    args: "-m groups -s 3"
-  # One stage refilled in place between wgmmas with the same descriptors, while
-  # the consumers' wgmmas on a zeroed slab overlap the refill.
-  - id: sgemm_tcu_wg_mbar-refill
-    app: sgemm_tcu_wg_mbar
-    drivers: [simx, rtlsim]
-    tier: nightly
-    configs+: *wg_mbar
-    args: "-m refill -s 1 -e 16 -k 128"
-  # Memory-sourced A with 16 accumulator registers, and the widest group
-  # (issue width 4, 16 threads) over four stages.
-  - id: sgemm_tcu_wg_mbar-ss16
-    app: sgemm_tcu_wg_mbar
-    drivers: [simx, rtlsim]
-    tier: nightly
-    configs+: "-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=16 -DWGMMA_SS"
-    args: "-m wait -s 2 -M 64 -n 64 -k 128"
-  - id: sgemm_tcu_wg_mbar-iw4
-    app: sgemm_tcu_wg_mbar
-    drivers: [simx, rtlsim]
-    tier: nightly
-    configs+: "-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8"
-    args: "-m wait -s 4 -M 64 -n 64 -k 128"
 
   # Parity of the new releases at XLEN 64, with no spin: the global double
   # buffer (the CTA fence's drain at the L1), and the wgmma mainloop (the
@@ -235,33 +173,11 @@ tests:
   - id: parity-mbar-glob
     check: model_parity
     app: mbar_local
-    xlen: [64]
     configs+: "-DVX_CFG_ISSUE_WIDTH=2"
     args: "-m glob -r 16 -p"
-  # The wgmma cell runs at 4 warps, one block per core. At 8 warps it differs
-  # by 5.6% (simx 242227, rtlsim 256638, with wgmmas no longer holding fetch
-  # in SimX), and the gap is there without the groups: -m nowait -p at 8 warps
-  # 5.1% (215528 / 227135), and 4.9% (204679 / 215310) before the CTA fence
-  # existed. 8-warp cores already differ without the feature (see the
-  # proposal's open items).
-  - id: parity-wgmma-mbar
-    check: model_parity
-    app: sgemm_tcu_wg_mbar
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=4 -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8"
-    args: "-m wait -p -s 3"
-  # The same mainloop with waits that block: -m refill waits with
-  # wait_group<0> right after each commit, so every release comes from the
-  # wgmma's retire (the -m wait waits all find their groups complete).
-  - id: parity-wgmma-wait0
-    check: model_parity
-    app: sgemm_tcu_wg_mbar
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=4 -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8"
-    args: "-m refill -p -s 3"
 
   # --- try_wait ---
-  # One block of 4 warps x 4 threads; worker warp 0 arrives, the others wait
+  # One block of 4 warps x 32 threads; worker warp 0 arrives, the others wait
   # with try_wait. late: the arrive comes after the time limit, so every wait
   # times out at least once, then succeeds. sleep: the producer sleeps
   # through 100 time limits on an object nobody arrives on, so the whole core
@@ -270,7 +186,7 @@ tests:
   # one object, on one object per warp, and on one per lane (a warp is woken
   # by its last waiting lane's object or the time limit). mixed: the arrive
   # lands among a waiter warp's lanes, so its first poll splits the warp; it
-  # runs 8 threads per warp, whose lanes reach the bank in two packets (with
+  # runs 16 LSU lanes, so a warp's lanes reach the bank in two packets (with
   # one packet per warp the arrive almost never falls inside one). A try_wait
   # on one object returns false only after the time limit, every run must
   # suspend a warp, and a time-out while every arrive was answered 64 cycles
@@ -296,10 +212,14 @@ tests:
     app: mbar_wait
     drivers: [simx, rtlsim]
     args: "-m many -o 4 -L -r 8"
+  # An arrive lands between the two packets of a warp's poll only when it comes
+  # from another LSU block: one block sends its packets in order. Hence 16 lanes
+  # for 32 threads, and an issue width of 4.
   - id: mbar_wait-mixed
     app: mbar_wait
     drivers: [simx, rtlsim]
-    shape: {threads: 8}
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16 -DVX_CFG_ISSUE_WIDTH=4"
+    shape: {warps: 8, threads: 32}
     args: "-m mixed -r 96"
   # try_wait against the test_wait spin on the same late arrives: the run that
   # sleeps must retire fewer instructions.
@@ -342,7 +262,7 @@ tests:
     env: {DRIVER: rtlsim, ARGS: "-m late -r 8"}
     run: *spin_cmp_run
 
-  # Wider shapes and bank pressure: 8 warps of 8 threads; SIMD 2 with issue
+  # Wider shapes and bank pressure: 8 warps of 16 threads; 16 LSU lanes with issue
   # width 2, where a warp's lanes reach the banks as two packets and only the
   # last response ends the wait (its lanes wait on different objects, so the
   # packets insert different ones); two warps streaming DXA copies, so DMA
@@ -350,26 +270,26 @@ tests:
   # mixed runs share the issue slots with up to seven waiter warps' nops and
   # the DMA beats, so an arrive is answered up to ~1800 cycles after the
   # meeting: they run a 4096-cycle time limit to keep it well within (the
-  # lost-wake-up check needs that), and 8 warps of 8 threads arrive 16 idle
+  # lost-wake-up check needs that), and 8 warps of 32 threads arrive 16 idle
   # iterations late so that SimX's waiters still poll before the arrive.
-  - id: mbar_wait-many-w8t8
+  - id: mbar_wait-many-w8t16
     app: mbar_wait
     drivers: [simx, rtlsim]
     tier: nightly
-    shape: {warps: 8, threads: 8}
+    shape: {warps: 8, threads: 16}
     args: "-m many -o 8 -L -r 8"
-  - id: mbar_wait-mixed-w8t8
+  - id: mbar_wait-mixed-w8t32
     app: mbar_wait
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
-    shape: {warps: 8, threads: 8}
+    configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096 -DVX_CFG_NUM_LSU_LANES=16 -DVX_CFG_ISSUE_WIDTH=4"
+    shape: {warps: 8, threads: 32}
     args: "-m mixed -r 96 -d 16"
-  - id: mbar_wait-many-lanes-simd2
+  - id: mbar_wait-many-lanes-lanes16
     app: mbar_wait
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SIMD_WIDTH=2 -DVX_CFG_ISSUE_WIDTH=2"
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16 -DVX_CFG_ISSUE_WIDTH=2"
     shape: {warps: 8}
     args: "-m many -o 4 -L -r 8"
   - id: mbar_wait-dxa
@@ -383,7 +303,7 @@ tests:
     app: mbar_wait
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096 -DVX_CFG_NUM_LSU_LANES=16 -DVX_CFG_ISSUE_WIDTH=4"
     shape: {warps: 8}
     args: "-m mixed -r 96 -D 2"
 
@@ -394,7 +314,6 @@ tests:
   - id: parity-mbar-wait
     check: model_parity
     app: mbar_wait
-    xlen: [64]
     args: "-m late -r 16 -p"
 
   # --- remote ops ---
@@ -433,11 +352,6 @@ tests:
     drivers: [simx, rtlsim]
     shape: {cores: 2, l2cache: true}
     args: "-m tx"
-  - id: mbar_remote-self
-    app: mbar_remote
-    drivers: [simx, rtlsim]
-    shape: {cores: 2, l2cache: true}
-    args: "-m self"
   - id: mbar_remote-relaxed
     app: mbar_remote
     drivers: [simx, rtlsim]
@@ -447,42 +361,42 @@ tests:
   # Four cores of 8 warps in two sockets, clusters of 4 blocks of 2 warps: the
   # ops of a phase cross both levels of the network and contend at each bank.
   # A late rank arrives on four objects, one after another, from a core whose
-  # eight warps share the issue slots, so its last arrive lands up to ~2000
-  # cycles after the waiters slept: the cells run a 4096-cycle time limit to
-  # keep each wait within one suspension (the wake-up check needs that).
+  # eight warps share the issue slots, so with 32 threads its last arrive lands
+  # about 4096 cycles after the waiters slept. The wake-up check needs each wait
+  # within one suspension, which the default time limit (7762 cycles) leaves.
   - id: mbar_remote-4c
     app: mbar_remote
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-m all -k 4 -n 4 -w 2"
   - id: mbar_remote-data-4c
     app: mbar_remote
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-m data -k 4 -n 4 -w 2 -r 32"
   - id: mbar_remote-global-4c
     app: mbar_remote
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-m global -k 4 -n 4 -w 2"
   - id: mbar_remote-tx-4c
     app: mbar_remote
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-m tx -k 4 -n 4 -w 2 -r 32"
   - id: mbar_remote-relaxed-4c
     app: mbar_remote
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-m all -k 4 -n 4 -w 2 -R"
 
@@ -496,7 +410,6 @@ tests:
   - id: parity-mbar-remote
     check: model_parity
     app: mbar_remote
-    xlen: [64]
     configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=2048"
     shape: {cores: 2, l2cache: true}
     args: "-m data -p -r 16 -e 16"
@@ -506,7 +419,6 @@ tests:
   - id: parity-mbar-remote-relaxed
     check: model_parity
     app: mbar_remote
-    xlen: [64]
     configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=2048"
     shape: {cores: 2, l2cache: true}
     args: "-m data -p -R -r 16 -e 16"
@@ -533,10 +445,10 @@ tests:
               hw/rtl/core/VX_lsu_scheduler.sv, hw/rtl/core/VX_uop_sequencer.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_issue.sv, hw/rtl/core/VX_operands.sv,
               hw/rtl/core/VX_core.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/interfaces,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/cache/VX_amo_alu.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/cache/VX_amo_alu.sv,
               hw/rtl/cache/VX_amo_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_cluster.sv,
               sim/simx/dlmem, sim/simx/decode.cpp, sim/simx/instr.h, sim/simx/operands,
-              sim/simx/lsu_unit, sim/simx/core, sim/simx/types.h, sim/simx/mem/local_mem,
+              sim/simx/lsu_unit, sim/simx/core, sim/simx/types.h, sim/simx/mem/sm_sram,
               sim/simx/amo, sim/simx/socket, sim/simx/cluster, sim/simx/mbar_waiters,
               sim/simx/sequencer, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dlmem.h,
               sw/common/mbar_ref.h, sw/common/dlmem_ref.h, sw/common/amo_ref.h, VX_config.toml,
@@ -568,19 +480,13 @@ tests:
     touches: *st_async_touches
     shape: {cores: 2, l2cache: true}
     args: "-k 2 -n 2 -o 0x1ff8c"
-  - id: dlmem_st_async-samecore
+  # Every op but inc/dec.
+  - id: dlmem_st_async-all
     app: dlmem_st_async
     drivers: [simx, rtlsim]
     touches: *st_async_touches
     shape: {cores: 2, l2cache: true}
-    args: "-p single-core -k 2 -n 2"
-  # Every op but inc/dec between two blocks of one core (different slots).
-  - id: dlmem_st_async-samecore-all
-    app: dlmem_st_async
-    drivers: [simx, rtlsim]
-    touches: *st_async_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-p single-core -k 2 -n 2 -o 0x7fff"
+    args: "-k 2 -n 2 -o 0x7fff"
   # Four cores in two sockets: the ring and the reductions cross the cluster crossbar.
   - id: dlmem_st_async-4c-s2
     app: dlmem_st_async
@@ -620,7 +526,6 @@ tests:
   - id: parity-dlmem-st-async
     check: model_parity
     app: dlmem_st_async
-    xlen: [64]
     configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *st_async_touches
     shape: {cores: 4, warps: 8, l2cache: true}
@@ -630,7 +535,6 @@ tests:
   - id: parity-dlmem-st-async-e3
     check: model_parity
     app: dlmem_st_async
-    xlen: [64]
     configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *st_async_touches
     shape: {cores: 4, warps: 8, l2cache: true}
@@ -651,12 +555,12 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_mbar_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv,
               hw/rtl/dlmem/VX_mbar_waiters.sv, hw/rtl/dlmem/VX_dlmem_row_egress.sv,
-              hw/rtl/interfaces, sim/simx/mem/local_mem,
+              hw/rtl/interfaces, sim/simx/mem/sm_sram,
               sim/simx/core, sim/simx/socket, sim/simx/cta_dispatcher, sim/simx/types.h,
               sim/simx/mbar_waiters, sim/simx/amo, sim/simx/scheduler, sim/simx/barrier_unit,
               sim/simx/sfu_unit, sim/simx/Makefile, hw/rtl/core/VX_scheduler.sv,
@@ -675,18 +579,6 @@ tests:
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mbar_touches
     args: "-l -r 8"
-  - id: dxa_mbar-rows
-    app: dxa_mbar
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_NUM_BANKS=16"
-    touches: *dxa_mbar_touches
-    args: "-r 8"
-  - id: dxa_mbar-rows-legacy
-    app: dxa_mbar
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_NUM_BANKS=16"
-    touches: *dxa_mbar_touches
-    args: "-l -r 8"
   # The completion queue full: both waiter warps issue 12 copies of 1 KB back
   # to back on four DXA workers fed from the L2, all completing on the one
   # mbarrier, while the other warps hammer its bank. The copies' beats win the
@@ -696,7 +588,7 @@ tests:
   - id: dxa_mbar-queue
     app: dxa_mbar
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_DXA_CORES=4"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     shape: {l2cache: true}
     touches: *dxa_mbar_touches
     args: "-q -e 256 -r 2"
@@ -749,11 +641,11 @@ tests:
     touches: *dxa_mbar_touches
     args: "-m -o -c -d5"
   # One elected thread issues while the DXA operands cross two packets.
-  - id: dxa_copy-mbar-elect-simd2
+  - id: dxa_copy-mbar-elect
     app: dxa_copy
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mbar_touches
     args: "-m -e -c -d3"
   - id: dxa_kmajor_check-mbar
@@ -773,14 +665,12 @@ tests:
   - id: parity-dxa-copy-mbar
     check: model_parity
     app: dxa_copy
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mbar_touches
     args: "-m -d1"
   - id: parity-dxa-mbar
     check: model_parity
     app: dxa_mbar
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_mbar_touches
     args: "-p -r 8"
@@ -789,8 +679,7 @@ tests:
   - id: parity-dxa-mbar-queue
     check: model_parity
     app: dxa_mbar
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_DXA_CORES=4"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     shape: {l2cache: true}
     touches: *dxa_mbar_touches
     args: "-q -p -e 256 -r 2"
@@ -1058,15 +947,11 @@ tests:
     touches: *st_async_touches
     env: {DRIVER: rtlsim, APP: dlmem_st_async, ARGS: "-x oddpair", EXPECT: "st.async 16-byte data needs an even register pair"}
     run: *expect_fail_run
-
-  # The knob without its prerequisites must stop the build, in SimX (the
-  # processor object) and in the RTL (a Verilator lint of the processor), each
-  # with the exact message. Tagged simx only for cell placement.
-  - id: reject-nodlmem
+  - id: reject-noa
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
-    env: {EXPECT: "mbarriers require DLMEM"}
+    configs: "-DVX_CFG_EXT_A_DISABLE"
+    env: {EXPECT: "mbarriers require the A extension"}
     run: &reject_run |
       set -u
       read -r vh vl xl <<< "$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME) $(VERILATOR_PATH) $(XLEN)\n' | make -s -f -)"
@@ -1093,12 +978,6 @@ tests:
       done
       rm -rf "$tmp"
       exit $fail
-  - id: reject-noa
-    via: script
-    driver: simx
-    configs: "-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
-    env: {EXPECT: "mbarriers require the A extension"}
-    run: *reject_run
 
   # --- arrive_drop, noComplete, pending_count, relaxed waits, try_wait hints (mbar_ops) ---
   # The mbarrier scripts of the H100 semantics probe, one
@@ -1110,9 +989,7 @@ tests:
   # value the H100 recorded. remote: rank 1 issues every arrive and drop on
   # rank 0's object through the window, the blocks meeting in a cluster sync
   # after each step, in one socket and across two. relaxed: the relaxed
-  # arrives, drops and waits. hint: try_wait with a suspend-time hint, then a
-  # phase that never completes: every hinted try_wait times out like the
-  # unhinted one, as on the H100.
+  # arrives, drops and waits. hint: try_wait with a suspend-time hint.
   - id: mbar_ops
     app: mbar_ops
     drivers: [simx, rtlsim]
@@ -1120,13 +997,13 @@ tests:
               tests/regression/mbar_init_fence, sw/common/mbar_ref.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_cp_async.h, sw/kernel/include/vx_dlmem.h, hw/rtl/core/VX_cpa_unit.sv,
               sim/simx/cpa_unit, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/dlmem, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/dlmem, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/VX_trace_pkg.sv, hw/rtl/core/VX_decode.sv,
               hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_scheduler.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/interfaces, hw/rtl/VX_socket.sv, hw/rtl/VX_cluster.sv,
               hw/rtl/cache, sim/simx/types.h, sim/simx/decode.cpp, sim/simx/instr.h, sim/simx/sequencer,
-              sim/simx/lsu_unit, sim/simx/scheduler, sim/simx/core, sim/simx/amo, sim/simx/mem/local_mem,
+              sim/simx/lsu_unit, sim/simx/scheduler, sim/simx/core, sim/simx/amo, sim/simx/mem/sm_sram,
               sim/simx/dlmem, sim/simx/mbar_waiters, sim/simx/socket, sim/simx/cluster, sim/simx/Makefile,
               sw/kernel/include/vx_spawn2.h, VX_config.toml, VX_types.toml, sim/simx/mem/lsu_mem_adapter,
               hw/rtl/mem/VX_lsu_adapter.sv, hw/rtl/libs/VX_stream_xbar.sv,
@@ -1155,22 +1032,12 @@ tests:
     drivers: [simx, rtlsim]
     touches: *e4_touches
     args: "-m hint"
-  # With an L2 a first-use instruction fetch is a DRAM trip; the probe's
-  # warm-up pass keeps it out of every timed window.
-  - id: mbar_ops-hint-sm
-    app: mbar_ops
-    drivers: [simx]
-    touches: *e4_touches
-    configs+: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
-    shape: {threads: 16}
-    args: "-m hint"
   # Parity of the remote scripts: a cluster sync after every step and no
   # spin, so the instruction count is exact; the remote ops, the network and
   # the cluster barrier set the cycles.
   - id: parity-mbar-ops
     check: model_parity
     app: mbar_ops
-    xlen: [64]
     configs+: "-DVX_CFG_SOCKET_SIZE=2"
     touches: *e4_touches
     shape: {cores: 2, l2cache: true}
@@ -1200,16 +1067,18 @@ tests:
     drivers: [simx, rtlsim]
     touches: *e4_touches
     args: "-m zfill"
+    shape: {l2cache: true}
   - id: cp_async-groups
     app: cp_async
     drivers: [simx, rtlsim]
     touches: *e4_touches
     args: "-m groups"
+    shape: {l2cache: true}
   - id: cp_async-bar
     app: cp_async
     drivers: [simx, rtlsim]
     touches: *e4_touches
-    shape: {warps: 8}
+    shape: {warps: 8, l2cache: true}
     args: "-m bar"
   - id: cp_async-stream
     app: cp_async
@@ -1222,6 +1091,7 @@ tests:
     drivers: [simx, rtlsim]
     touches: *e4_touches
     args: "-m pipe -r 16"
+    shape: {l2cache: true}
   # Parity: no prefetch; per row every warp waits for its copies (wait_all),
   # the block meets, then one try_wait and one test_wait, both unconditional,
   # so the instruction count does not depend on when the copies land. The
@@ -1230,7 +1100,6 @@ tests:
   - id: parity-cp-async
     check: model_parity
     app: cp_async
-    xlen: [64]
     configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *e4_touches
     shape: {cores: 2, l2cache: true}
@@ -1240,10 +1109,9 @@ tests:
   - id: parity-cp-async-pids
     check: model_parity
     app: cp_async
-    xlen: [64]
-    configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096 -DVX_CFG_NUM_LSU_LANES=4"
+    configs+: "-DVX_CFG_MBAR_SUSPEND_CYCLES=4096 -DVX_CFG_NUM_LSU_LANES=16"
     touches: *e4_touches
-    shape: {cores: 2, l2cache: true, threads: 8}
+    shape: {cores: 2, l2cache: true, threads: 32}
     args: "-m stream -p -r 8"
   # mix: copies and global loads in flight together, so the reads of both
   # share, and fill, the LSU's pending table.
@@ -1252,12 +1120,13 @@ tests:
     drivers: [simx, rtlsim]
     touches: *e4_touches
     args: "-m mix -r 8"
+    shape: {l2cache: true}
   - id: parity-cp-async-mix
     check: model_parity
     app: cp_async
-    xlen: [64]
     touches: *e4_touches
     args: "-m mix -r 8"
+    shape: {l2cache: true}
   # orphan: each block exits with copies and an arrive in flight over its local
   # memory; the next block on the core marks the same bytes and mbarrier and
   # must find them unchanged, as on the H100, which keeps a block's shared
@@ -1267,13 +1136,14 @@ tests:
     drivers: [simx, rtlsim]
     touches: *e4_touches
     args: "-m orphan"
+    shape: {l2cache: true}
   # The same modes on the H100 SM memory path at the H100 organisation's 16
   # threads: 127 copy slots per LSU block, and a sectored L1 that returns only
   # the bytes a read enables.
   - id: h100sm-cp_async
     app: cp_async
     drivers: [simx, rtlsim]
-    configs+: &cpa_h100_configs "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE"
+    configs+: &cpa_h100_configs "-DVX_CFG_L2_ENABLE"
     shape: {threads: 16}
     touches: &cpa_h100_touches [tests/regression/cp_async, sw/kernel/include/vx_cp_async.h,
               sw/common/mbar_ref.h, VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv,
@@ -1345,9 +1215,7 @@ tests:
 
   # Each must stop the simulation with the exact message: a noComplete arrive
   # that completes the phase; an arrive_drop of the whole expected count; a
-  # test_wait on the object of another block on the same core (a SINGLE_CORE
-  # cluster of two one-warp blocks, on a 2-core device so that clusters of 2
-  # exist); cp.async into a peer block of such a cluster (window address) or
+  # test_wait on the object of the other block of a cluster of two; cp.async into the peer block of such a cluster (window address) or
   # into global memory; an 8-byte copy to a 4-byte aligned
   # destination; src-size 17 on a 16-byte copy; cp.async.mbarrier.arrive on a
   # peer's object; a source in local memory; and the reserved funct3 7.
@@ -1375,19 +1243,19 @@ tests:
     touches: *e4_touches
     env: {DRIVER: rtlsim, APP: mbar_ops, ARGS: "-x dropzero", EXPECT: "mbarrier.arrive_drop would leave no expected arrivals"}
     run: *expect_fail_run
-  - id: mbar_ops-x-samecore-wait
+  - id: mbar_ops-x-remote-wait
     via: script
     driver: simx
     configs+: "-DVX_CFG_NUM_CORES=2 -DVX_CFG_L2_ENABLE"
     touches: *e4_touches
-    env: {DRIVER: simx, APP: mbar_ops, ARGS: "-x samecore-wait", EXPECT: "remote mbarrier wait is not supported"}
+    env: {DRIVER: simx, APP: mbar_ops, ARGS: "-x remote-wait", EXPECT: "remote mbarrier wait is not supported"}
     run: *expect_fail_run
-  - id: mbar_ops-x-samecore-wait
+  - id: mbar_ops-x-remote-wait
     via: script
     driver: rtlsim
     configs+: "-DVX_CFG_NUM_CORES=2 -DVX_CFG_L2_ENABLE"
     touches: *e4_touches
-    env: {DRIVER: rtlsim, APP: mbar_ops, ARGS: "-x samecore-wait", EXPECT: "remote mbarrier wait is not supported"}
+    env: {DRIVER: rtlsim, APP: mbar_ops, ARGS: "-x remote-wait", EXPECT: "remote mbarrier wait is not supported"}
     run: *expect_fail_run
   - id: cp_async-x-remote-dst
     via: script
@@ -1469,13 +1337,13 @@ tests:
     via: script
     driver: simx
     touches: *e4_touches
-    env: {DRIVER: simx, APP: cp_async, ARGS: "-x encoding", EXPECT: "invalid cp.async encoding"}
+    env: {DRIVER: simx, APP: cp_async, ARGS: "-x encoding", EXPECT: "invalid st.async/red.async encoding"}
     run: *expect_fail_run
   - id: cp_async-x-encoding
     via: script
     driver: rtlsim
     touches: *e4_touches
-    env: {DRIVER: rtlsim, APP: cp_async, ARGS: "-x encoding", EXPECT: "invalid cp.async encoding"}
+    env: {DRIVER: rtlsim, APP: cp_async, ARGS: "-x encoding", EXPECT: "invalid st.async/red.async encoding"}
     run: *expect_fail_run
 
   # --- PTX tensor loads (dxa_load, funct3 = 2) ---
@@ -1493,12 +1361,12 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_load_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv,
               hw/rtl/dlmem, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/VX_kmu.sv,
-              hw/rtl/VX_cluster.sv, hw/rtl/interfaces, sim/simx/mem/local_mem,
+              hw/rtl/VX_cluster.sv, hw/rtl/interfaces, sim/simx/mem/sm_sram,
               sim/simx/core, sim/simx/socket, sim/simx/cta_dispatcher, sim/simx/types.h,
               sim/simx/mbar_waiters, sim/simx/amo, sim/simx/scheduler, sim/simx/barrier_unit,
               sim/simx/sfu_unit, sim/simx/Makefile, sim/simx/dlmem, sim/simx/kmu,
@@ -1606,13 +1474,6 @@ tests:
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_load_touches
     args: "-m pf"
-  # 16 banks: 128-byte local-memory words, so one swizzle row is one word.
-  - id: dxa_load-b16
-    app: dxa_load
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_NUM_BANKS=16"
-    touches: *dxa_load_touches
-    args: "-m swz -s 128"
   # A SPREAD cluster of 2 on 2 cores: a multicast with 128B swizzle into both
   # ranks and one without the issuer; a window destination with a raw window
   # mbarrier on the peer (both directions, one swizzled); each block into
@@ -1646,28 +1507,24 @@ tests:
   - id: parity-dxa-load-swz
     check: model_parity
     app: dxa_load
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_load_touches
     args: "-m swz-oob -p"
   - id: parity-dxa-load-i2c
     check: model_parity
     app: dxa_load
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_load_touches
     args: "-m i2c4 -p"
   - id: parity-dxa-load-oob
     check: model_parity
     app: dxa_load
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_load_touches
     args: "-m oob5 -p"
   - id: parity-dxa-load-gather
     check: model_parity
     app: dxa_load
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_load_touches
     args: "-m il32 -p"
@@ -1772,7 +1629,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_store_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache, hw/rtl/dlmem, hw/rtl/mem/VX_lmem_switch.sv,
@@ -1791,7 +1648,7 @@ tests:
   - id: dxa_store-bst-64k
     app: dxa_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_LOG_SIZE=17"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_store_touches
     args: "-m bst -z 65536"
   # 1D-5D tile stores in bounds; boxes past the end of every dimension (not written).
@@ -1978,13 +1835,13 @@ tests:
   - id: dxa_store-exit
     app: dxa_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_LOG_SIZE=17"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_store_touches
     args: "-m exit"
   - id: dxa_store-exit-l2l3
     app: dxa_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_LOG_SIZE=17"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_store_touches
     shape: {l2cache: true, l3cache: true}
     args: "-m exit"
@@ -1996,14 +1853,12 @@ tests:
   - id: parity-dxa-store-swz
     check: model_parity
     app: dxa_store
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_store_touches
     args: "-m swz-oob -p"
   - id: parity-dxa-red-g-f32
     check: model_parity
     app: dxa_store
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_store_touches
     shape: {l2cache: true}
@@ -2011,7 +1866,6 @@ tests:
   - id: parity-dxa-red-g-u32
     check: model_parity
     app: dxa_store
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_store_touches
     shape: {l2cache: true}
@@ -2019,7 +1873,6 @@ tests:
   - id: parity-dxa-red-t
     check: model_parity
     app: dxa_store
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_store_touches
     shape: {l2cache: true}
@@ -2150,7 +2003,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_tmap_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache, hw/rtl/dlmem, hw/rtl/mem/VX_lmem_switch.sv,
@@ -2245,19 +2098,6 @@ tests:
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_tmap_touches
     args: "-m replace-partial"
-  # Two DXA workers: the descriptor fetch shares the GMEM port behind the worker arbiter.
-  - id: dxa_tmap-param-dxa2
-    app: dxa_tmap
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_DXA_CORES=2"
-    touches: *dxa_tmap_touches
-    args: "-m param"
-  - id: dxa_tmap-evict-dxa2
-    app: dxa_tmap
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_DXA_CORES=2"
-    touches: *dxa_tmap_touches
-    args: "-m evict"
   # Parity at XLEN 64, perf mode (no canaries, no dump): a first batch caches
   # 8 maps, then 48 prefetch.tensormap back to back, each through a map not
   # yet cached (the descriptor fetches at the queue head bound the run) or
@@ -2266,14 +2106,12 @@ tests:
   - id: parity-dxa-tmap-miss
     check: model_parity
     app: dxa_tmap
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_tmap_touches
     args: "-p miss"
   - id: parity-dxa-tmap-hit
     check: model_parity
     app: dxa_tmap
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_tmap_touches
     args: "-p hit"
@@ -2369,7 +2207,7 @@ tests:
               sw/kernel/include/vx_print.h, sw/runtime/include/vortex2.h, sw/runtime/include/dxa.h,
               sw/runtime/common, sw/common/dxa_tmap.h, sw/common/dxa_meta.h, sw/common/dlmem_ref.h,
               hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_alu_int.sv, sim/simx/alu_unit.cpp,
-              hw/rtl/core/VX_mem_unit.sv, hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_cta_dispatch.sv,
+              hw/rtl/core/VX_mem_unit.sv, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv,
               hw/rtl/core/VX_core.sv, hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv,
               hw/rtl/core/VX_wctl_unit.sv, hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/cache, hw/rtl/dlmem,
@@ -2528,7 +2366,6 @@ tests:
   - id: parity-cuda-warp
     check: model_parity
     app: cuda_api
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: *cuda_api_touches
@@ -2570,7 +2407,7 @@ tests:
     touches: &dsmem_coll_touches [tests/regression/dsmem_collectives, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
               sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, sim/simx/types.h,
               sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core,
@@ -3439,7 +3276,7 @@ tests:
     touches: &credit_touches [tests/regression/credit_reduction, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, sim/simx/types.h,
               sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core,
@@ -3518,7 +3355,7 @@ tests:
     touches: &cf_rmsnorm_touches [tests/regression/cf_rmsnorm, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, sim/simx/types.h,
               sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core,
@@ -3563,7 +3400,7 @@ tests:
     touches: &lamport_touches [tests/regression/hpcops_rmsnorm_lamport,
               tests/regression/dsmem_collectives, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
-              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_local_mem.sv,
+              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv,
               hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
@@ -3676,7 +3513,7 @@ tests:
     touches: &cf_decoder_touches [tests/regression/cf_decoder, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
               hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
               sim/simx/core, sim/simx/processor.cpp, sw/common/mbar_ref.h, tests/regression/mbar_local,
@@ -3731,7 +3568,7 @@ tests:
     shape: &hpcops_topk_shape {cores: 8, warps: 32, threads: 32, l2cache: true}
     touches: &hpcops_topk_touches [tests/regression/hpcops_topk, tests/regression/dsmem_collectives, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
-              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_local_mem.sv,
+              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv,
               hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
@@ -3779,7 +3616,7 @@ tests:
     touches: &fa4_ds_exchange_touches [tests/regression/fa4_ds_exchange, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
               hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
               sim/simx/core, sim/simx/processor.cpp, sw/common/mbar_ref.h, tests/regression/mbar_local,
@@ -3837,7 +3674,7 @@ tests:
   - id: dxa_load-swz128-h100
     app: dxa_load
     drivers: [simx, rtlsim]
-    configs+: &dxa_h100_cfg "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_RS -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: &dxa_h100_cfg "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_RS -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_load_touches
     shape: {warps: 4, threads: 32}
     args: "-m swz -s 128"
@@ -3874,7 +3711,6 @@ tests:
   - id: parity-dxa-load-swz-h100
     check: model_parity
     app: dxa_load
-    xlen: [64]
     configs+: *dxa_h100_cfg
     touches: *dxa_load_touches
     shape: {warps: 4, threads: 32}
@@ -3882,7 +3718,6 @@ tests:
   - id: parity-dxa-store-swz-h100
     check: model_parity
     app: dxa_store
-    xlen: [64]
     configs+: *dxa_h100_cfg
     touches: *dxa_store_touches
     shape: {warps: 4, threads: 32}
@@ -3900,11 +3735,11 @@ tests:
   - id: dak_gemv_multicast
     app: dak_gemv_multicast
     drivers: [simx]
-    configs+: &e9d_h100_cfg "-DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_NUM_BARRIERS=16 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS"
+    configs+: &e9d_h100_cfg "-DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_NUM_BARRIERS=16 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS"
     shape: &e9d_shape {cores: 2, warps: 32, threads: 32, l2cache: true}
     touches: &dak_gemv_multicast_touches [tests/regression/dak_gemv_multicast, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
-              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_local_mem.sv,
+              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv,
               hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
@@ -3960,7 +3795,7 @@ tests:
     env: {DG_SHAPE_N: "384", DG_SHAPE_K: "1024", DG_NUM_GROUPS: "2", DG_NUM_SMS: "2"}
     touches: &deepgemm_touches [tests/regression/deepgemm_fp8_1d2d, sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h,
               sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h,
-              sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv,
               hw/rtl/core/VX_core.sv, sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit,
               sim/simx/dlmem, sim/simx/core, sim/simx/processor.cpp, sw/common/mbar_ref.h,
@@ -4000,13 +3835,12 @@ tests:
     touches: *deepgemm_touches
     args: "-m 384"
 
-  # E12: the H100 SM path (VX_CFG_H100_SM_ENABLE); expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
+  # The SM's memory path; expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
   - id: org-mbar_remote
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: mbar_remote
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -4022,9 +3856,8 @@ tests:
   - id: mbar_cost-lat
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: mbar_cost
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32}
     touches: &mbar_cost_touches
       [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem, hw/rtl/libs/VX_level_arbiter.sv,
@@ -4033,33 +3866,29 @@ tests:
   - id: mbar_cost-issue
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: mbar_cost
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32}
     touches: *mbar_cost_touches
     args: "-m issue,bulk"
   - id: mbar_cost-update
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: mbar_cost
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 1, warps: 32, threads: 32}
     touches: *mbar_cost_touches
     args: "-m update"
   - id: model_parity-mbar-cost
     check: model_parity
-    xlen: [64]
     app: mbar_cost
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32}
     touches: *mbar_cost_touches
     args: "-m lat,issue"
   # cp.async landing in the H100 SM array's fill class, cycle for cycle on both models.
   - id: model_parity-h100sm-cp_async
     check: model_parity
-    xlen: [64]
     app: cp_async
     configs+: *cpa_h100_configs
     shape: *cpa_h100_bar_shape

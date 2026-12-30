@@ -12,9 +12,7 @@
 // limitations under the License.
 
 `include "VX_define.vh"
-`ifdef VX_CFG_H100_SM_ENABLE
 `include "VX_cache_define.vh"
-`endif
 
 module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `ifdef VX_CFG_EXT_DXA_ENABLE
@@ -45,11 +43,7 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     VX_tlb_bus_if.master    cluster_tlb_bus_if,
 `endif
 
-`ifdef VX_CFG_EXT_OM_ENABLE
-`endif
 
-`ifdef VX_CFG_EXT_RASTER_ENABLE
-`endif
 
 `ifdef EXT_GFX_ANY_ENABLE
     VX_dcr_flush_if.master  cluster_flush_if,
@@ -61,18 +55,15 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     // Global barrier
     VX_gbar_bus_if.master   gbar_bus_if,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // DLMEM networks: uplinks to the cluster crossbar
     VX_dlmem_bus_if.master  dlmem_req_up_if,
     VX_dlmem_bus_if.slave   dlmem_req_down_if,
     VX_dlmem_bus_if.master  dlmem_rsp_up_if,
     VX_dlmem_bus_if.slave   dlmem_rsp_down_if,
-`endif
-`ifdef DXA_TMAP_L2_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // The cluster's level-2 tensor-map cache.
     VX_tmap_l2_bus_if.master tmap_l2_bus_if,
 `endif
-`line 71 "VX_socket.sv" 0
 
     // Status
     output wire             busy
@@ -190,7 +181,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
     ///////////////////////////////////////////////////////////////////////////
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // The SM's L1 is in the core: its bus carries the L1's line requests,
     // write-throughs, atomics and fences out and the refills back, straight
     // to the SM's port (below).
@@ -198,84 +188,10 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .DATA_SIZE (DCACHE_MEM_DATA_SIZE),
         .TAG_WIDTH (SM_L1_MEM_TAG_WIDTH)
     ) per_core_dcache_bus_if[`VX_CFG_SOCKET_SIZE]();
-`else
-    // Core-side (virtual under VM) and cache-side (physical) dcache buses. The
-    // socket dMMU translates between them; without VM they pass straight through.
-    VX_mem_bus_if #(
-        .DATA_SIZE (DCACHE_WORD_SIZE),
-        .TAG_WIDTH (DCACHE_TAG_WIDTH)
-    ) per_core_dcache_bus_if[`VX_CFG_SOCKET_SIZE * DCACHE_NUM_REQS]();
 
-    VX_mem_bus_if #(
-        .DATA_SIZE (DCACHE_WORD_SIZE),
-        .TAG_WIDTH (DCACHE_TAG_WIDTH)
-    ) dcache_phys_bus_if[`VX_CFG_SOCKET_SIZE * DCACHE_NUM_REQS]();
-
-    VX_mem_bus_if #(
-        .DATA_SIZE (DCACHE_SECTOR_SIZE),
-        .TAG_WIDTH (DCACHE_MEM_TAG_WIDTH)
-    ) dcache_mem_bus_if[L1_MEM_PORTS]();
-`endif
-
-`ifdef VX_CFG_H100_SM_ENABLE
 `ifdef PERF_ENABLE
     cache_perf_t sm_dcache_perf [`VX_CFG_SOCKET_SIZE];
     `PERF_CACHE_ADD (dcache_perf, sm_dcache_perf, `VX_CFG_SOCKET_SIZE)
-`endif
-`else
-    // The dcache is the device's shared level, where a fence drains, only when
-    // no other cache or memory port could hold or read data behind it: no L2
-    // or L3, one socket with one dcache, and no unit with a memory port below
-    // it. Otherwise a fence walks it.
-    localparam DCACHE_SHARED_LEVEL = (`VX_CFG_DCACHE_ENABLED != 0)
-                                  && (`VX_CFG_L2_ENABLED == 0) && (`VX_CFG_L3_ENABLED == 0)
-                                  && (`VX_CFG_NUM_CLUSTERS == 1) && (NUM_SOCKETS == 1)
-                                  && (`VX_CFG_NUM_DCACHES == 1)
-                                  && (`VX_CFG_EXT_DXA_ENABLED == 0) && (`VX_CFG_EXT_TEX_ENABLED == 0)
-                                  && (`VX_CFG_EXT_RTU_ENABLED == 0) && (`VX_CFG_EXT_RASTER_ENABLED == 0)
-                                  && (`VX_CFG_EXT_OM_ENABLED == 0);
-
-    VX_cache_cluster #(
-        .INSTANCE_ID    (`SFORMATF(("%s-dcache", INSTANCE_ID))),
-        .NUM_UNITS      (`VX_CFG_NUM_DCACHES),
-        .NUM_INPUTS     (`VX_CFG_SOCKET_SIZE),
-        .TAG_SEL_IDX    (0),
-        .CACHE_SIZE     (`VX_CFG_DCACHE_SIZE),
-        .LINE_SIZE      (DCACHE_LINE_SIZE),
-        .SECTOR_SIZE    (DCACHE_SECTOR_SIZE),
-        .NUM_BANKS      (DCACHE_NUM_BANKS),
-        .NUM_WAYS       (`VX_CFG_DCACHE_NUM_WAYS),
-        .WORD_SIZE      (DCACHE_WORD_SIZE),
-        .NUM_REQS       (DCACHE_NUM_REQS),
-        .MEM_PORTS      (L1_MEM_PORTS),
-        .CRSQ_SIZE      (`VX_CFG_DCACHE_CRSQ_SIZE),
-        .MSHR_SIZE      (`VX_CFG_DCACHE_MSHR_SIZE),
-        .MRSQ_SIZE      (`VX_CFG_DCACHE_MRSQ_SIZE),
-        .MREQ_SIZE      (`VX_CFG_DCACHE_MREQ_SIZE),
-        .LATENCY        (`VX_CFG_DCACHE_LATENCY),
-        .TAG_WIDTH      (DCACHE_TAG_WIDTH),
-        .WRITE_ENABLE   (1),
-        .WRITEBACK      (`VX_CFG_DCACHE_WRITEBACK),
-        .DIRTY_BYTES    (`VX_CFG_DCACHE_DIRTYBYTES),
-        .REPL_POLICY    (`VX_CFG_DCACHE_REPL_POLICY),
-        .NC_ENABLE      (1),
-        .CORE_OUT_BUF   (3),
-        .MEM_OUT_BUF    (3),
-        .IS_LLC         (DCACHE_IS_LLC),
-        .SHARED_LEVEL   (DCACHE_SHARED_LEVEL),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
-        .CTA_FENCE      (1),
-    `endif
-        .AMO_ENABLE     (`VX_CFG_EXT_A_ENABLED)
-    ) dcache (
-    `ifdef PERF_ENABLE
-        .cache_perf     (dcache_perf),
-    `endif
-        .clk            (clk),
-        .reset          (reset),
-        .core_bus_if    (dcache_phys_bus_if),
-        .mem_bus_if     (dcache_mem_bus_if)
-    );
 `endif
 
     ///////////////////////////////////////////////////////////////////////////
@@ -397,11 +313,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
 `else
     // No-VM passthrough: cache-side buses mirror the core-side buses.
-`ifndef VX_CFG_H100_SM_ENABLE
-    for (genvar i = 0; i < `VX_CFG_SOCKET_SIZE * DCACHE_NUM_REQS; ++i) begin : g_dcache_phys_passthru
-        `ASSIGN_VX_MEM_BUS_IF (dcache_phys_bus_if[i], per_core_dcache_bus_if[i]);
-    end
-`endif
     for (genvar i = 0; i < `VX_CFG_SOCKET_SIZE; ++i) begin : g_icache_phys_passthru
         `ASSIGN_VX_MEM_BUS_IF (icache_phys_bus_if[i], per_core_icache_bus_if[i]);
     end
@@ -712,17 +623,10 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `ifdef VX_CFG_EXT_DXA_ENABLE
     VX_dxa_req_bus_if per_core_dxa_req_bus_if[`VX_CFG_SOCKET_SIZE]();
 
-`ifdef VX_CFG_H100_SM_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE (DXA_GMEM_LINE_SIZE),
         .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
     ) dxa_gmem_bus_if[1]();
-`else
-    VX_mem_bus_if #(
-        .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
-    ) dxa_gmem_bus_if[1]();
-`endif
 
     VX_mem_bus_if #(
         .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
@@ -740,7 +644,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     assign per_core_dcr_bus_if[SOCKET_DCR_DXA_IDX].rsp_valid = dxa_dcr_bus_if.rsp_valid;
     assign per_core_dcr_bus_if[SOCKET_DCR_DXA_IDX].rsp_data  = dxa_dcr_bus_if.rsp_data;
 
-`ifdef DXA_MBAR_ENABLE
     // Each core's slot stride, for the engine's cluster multicasts.
     wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] per_core_slot_stride;
     // The engine's rows into other cores' blocks, an input of the DLMEM request switch.
@@ -751,16 +654,10 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     // Bulk-group completion events, per core.
     wire [`VX_CFG_SOCKET_SIZE-1:0] per_core_bg_compl_valid;
     dxa_bg_compl_t [`VX_CFG_SOCKET_SIZE-1:0] per_core_bg_compl;
-`endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
-`ifdef VX_CFG_H100_FE_ENABLE
     // The engine requests each SM's port took.
     wire [`VX_CFG_SOCKET_SIZE-1:0] dxa_acc_valid, dxa_acc_amo;
     wire [`VX_CFG_SOCKET_SIZE-1:0][SOCKET_MEM_TAG_WIDTH-UUID_WIDTH-1:0] dxa_acc_tag;
-`endif
-`endif
-`line 751 "VX_socket.sv" 0
     VX_dxa_core #(
         .INSTANCE_ID    (`SFORMATF(("%s-dxa", INSTANCE_ID))),
         .NUM_REQS       (`VX_CFG_SOCKET_SIZE),
@@ -775,24 +672,14 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .req_bus_if       (per_core_dxa_req_bus_if),
         .smem_bus_if      (dxa_lmem_bus_if),
         .gmem_bus_if      (dxa_gmem_bus_if),
-    `ifdef DXA_MBAR_ENABLE
         .row_out_if       (dxa_row_if),
         .slot_stride      (per_core_slot_stride),
         .bg_compl_valid   (per_core_bg_compl_valid),
         .bg_compl         (per_core_bg_compl),
-    `ifdef VX_CFG_H100_SM_ENABLE
-    `ifdef VX_CFG_H100_FE_ENABLE
         .gmem_acc_valid   (dxa_acc_valid),
         .gmem_acc_amo     (dxa_acc_amo),
         .gmem_acc_tag     (dxa_acc_tag),
-    `endif
-    `endif
-`line 770 "VX_socket.sv" 0
-    `ifdef DXA_TMAP_L2_ENABLE
         .tmap_l2_bus_if   (tmap_l2_bus_if),
-    `endif
-`line 819 "VX_socket.sv" 0
-    `endif
         `UNUSED_PIN (busy)
     );
 
@@ -834,7 +721,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
     ///////////////////////////////////////////////////////////////////////////
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // One port per SM (VX_sm_port): its L1's line requests, its TMA engine's
     // and its SM-to-SM packets in one in-order FIFO, its L2 side split into
     // memory blocks. Instruction fetch and the texture caches are not L1TEX
@@ -881,7 +767,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     );
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Each SM's SM-to-SM traffic between its core and the socket switches.
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
@@ -892,7 +777,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),
         .DST_W (DLMEM_CORE_W)
     ) sm_dlmem_rsp_out_if[`VX_CFG_SOCKET_SIZE](), sm_dlmem_rsp_in_if[`VX_CFG_SOCKET_SIZE]();
-`endif
 
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
@@ -949,65 +833,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
             `ASSIGN_VX_MEM_BUS_IF_EX (mem_bus_if[i], sm_mem_bus_if[i], SOCKET_MEM_ARB_TAG_WIDTH, SM_MEM_TAG_W, UUID_WIDTH);
         end
     end
-`else
-    // L2-facing memory ports. Port 0 arbitrates icache and dcache with the
-    // socket-resident units' memory ports (tcache, rtcache, DXA gmem) as
-    // peers; priority order keeps icache first and DXA bulk traffic last so
-    // it cannot starve core fetch/load traffic. Ports 1.. carry the extra
-    // dcache banks straight through.
-    for (genvar i = 0; i < L1_MEM_PORTS; ++i) begin : g_mem_bus_if
-        if (i == 0) begin : g_i0
-            VX_mem_bus_if #(
-                .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-                .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
-            ) socket_arb_in_if[SOCKET_MEM_ARB_REQS]();
-
-            VX_mem_bus_if #(
-                .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-                .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
-            ) socket_arb_out_if[1]();
-
-            `ASSIGN_VX_MEM_BUS_IF_EX (socket_arb_in_if[ICACHE_MEM_ARB_IDX], icache_mem_bus_if[0], SOCKET_MEM_TAG_WIDTH, ICACHE_MEM_TAG_WIDTH, UUID_WIDTH);
-            `ASSIGN_VX_MEM_BUS_IF_EX (socket_arb_in_if[DCACHE_MEM_ARB_IDX], dcache_mem_bus_if[0], SOCKET_MEM_TAG_WIDTH, DCACHE_MEM_TAG_WIDTH, UUID_WIDTH);
-        `ifdef VX_CFG_EXT_TEX_ENABLE
-            `ASSIGN_VX_MEM_BUS_IF_EX (socket_arb_in_if[TCACHE_MEM_ARB_IDX], tcache_mem_bus_tmp_if[0], SOCKET_MEM_TAG_WIDTH, TCACHE_MEM_TAG_WIDTH, UUID_WIDTH);
-        `endif
-        `ifdef VX_CFG_EXT_RTU_ENABLE
-            `ASSIGN_VX_MEM_BUS_IF_EX (socket_arb_in_if[RTCACHE_MEM_ARB_IDX], rtcache_mem_bus_tmp_if[0], SOCKET_MEM_TAG_WIDTH, RTCACHE_MEM_TAG_WIDTH, UUID_WIDTH);
-        `endif
-        `ifdef VX_CFG_EXT_DXA_ENABLE
-            `ASSIGN_VX_MEM_BUS_IF (socket_arb_in_if[DXA_MEM_ARB_IDX], dxa_gmem_bus_if[0]);
-        `endif
-
-            VX_mem_bus_arb #(
-                .NUM_INPUTS (SOCKET_MEM_ARB_REQS),
-                .NUM_OUTPUTS(1),
-                .DATA_SIZE  (`VX_CFG_L1_LINE_SIZE),
-                .TAG_WIDTH  (SOCKET_MEM_TAG_WIDTH),
-                .TAG_SEL_IDX(0),
-                .ARBITER    ("P"), // icache first, DXA last
-                .REQ_OUT_BUF(3),
-                .RSP_OUT_BUF(3)
-            ) mem_arb (
-                .clk        (clk),
-                .reset      (reset),
-                .bus_in_if  (socket_arb_in_if),
-                .bus_out_if (socket_arb_out_if)
-            );
-
-            `ASSIGN_VX_MEM_BUS_IF (mem_bus_if[0], socket_arb_out_if[0]);
-        end else begin : g_i
-            VX_mem_bus_if #(
-                .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-                .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
-            ) l1_mem_arb_bus_if();
-
-            `ASSIGN_VX_MEM_BUS_IF_EX (l1_mem_arb_bus_if, dcache_mem_bus_if[i], SOCKET_MEM_ARB_TAG_WIDTH, DCACHE_MEM_TAG_WIDTH, UUID_WIDTH);
-            `ASSIGN_VX_MEM_BUS_IF (mem_bus_if[i], l1_mem_arb_bus_if);
-        end
-    end
-
-`endif
 
     ///////////////////////////////////////////////////////////////////////////
 
@@ -1042,7 +867,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     end
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // One switch per DLMEM network; requests and responses never share one.
 
     VX_dlmem_bus_if #(
@@ -1061,28 +885,23 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .SOCKET_IDX  (SOCKET_ID % NUM_SOCKETS),
         .DATAW       (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W       (DLMEM_CORE_W),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .ROW_IN      (1),
     `endif
         .OUT_BUF     (3)
     ) dlmem_req_switch (
         .clk           (clk),
         .reset         (reset),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .core_in_if    (sm_dlmem_req_out_if),
         .core_out_if   (sm_dlmem_req_in_if),
-    `else
-        .core_in_if    (per_core_dlmem_req_out_if),
-        .core_out_if   (per_core_dlmem_req_in_if),
-    `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .row_in_if     (dxa_row_if),
     `endif
         .uplink_in_if  (dlmem_req_down_if),
         .uplink_out_if (dlmem_req_up_if)
     );
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // Responses have no row input.
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),
@@ -1104,22 +923,15 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     ) dlmem_rsp_switch (
         .clk           (clk),
         .reset         (reset),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .core_in_if    (sm_dlmem_rsp_out_if),
         .core_out_if   (sm_dlmem_rsp_in_if),
-    `else
-        .core_in_if    (per_core_dlmem_rsp_out_if),
-        .core_out_if   (per_core_dlmem_rsp_in_if),
-    `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .row_in_if     (dlmem_rsp_no_row_if),
     `endif
         .uplink_in_if  (dlmem_rsp_down_if),
         .uplink_out_if (dlmem_rsp_up_if)
     );
-`endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
     wire [`VX_CFG_SOCKET_SIZE-1:0] sm_port_empty;
 
     for (genvar c = 0; c < `VX_CFG_SOCKET_SIZE; ++c) begin : g_sm_port
@@ -1139,7 +951,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     `endif
 
         wire port_empty, adapter_empty;
-    `ifdef VX_CFG_H100_FE_ENABLE
         wire                          tma_acc_valid, tma_acc_amo;
         wire [SM_SRC_TAG_W-UUID_WIDTH-1:0] tma_acc_tag;
     `ifdef VX_CFG_EXT_DXA_ENABLE
@@ -1148,8 +959,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         assign dxa_acc_tag[c]   = (SOCKET_MEM_TAG_WIDTH-UUID_WIDTH)'(tma_acc_tag);
     `endif
         `UNUSED_VAR ({tma_acc_valid, tma_acc_amo, tma_acc_tag})
-    `endif
-`line 1166 "VX_socket.sv" 0
 
         VX_sm_port #(
             .INSTANCE_ID   (`SFORMATF(("%s-smport%0d", INSTANCE_ID, c))),
@@ -1161,7 +970,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
             .reset          (reset),
             .src_bus_if     (src_bus_if),
             .mem_bus_if     (line_bus_if),
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .dsm_req_in_if  (per_core_dlmem_req_out_if[c]),
             .dsm_req_out_if (sm_dlmem_req_out_if[c]),
             .dsm_rsp_in_if  (per_core_dlmem_rsp_out_if[c]),
@@ -1170,13 +978,9 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
             .arr_req_out_if (per_core_dlmem_req_in_if[c]),
             .arr_rsp_in_if  (sm_dlmem_rsp_in_if[c]),
             .arr_rsp_out_if (per_core_dlmem_rsp_in_if[c]),
-        `endif
-        `ifdef VX_CFG_H100_FE_ENABLE
             .tma_acc_valid  (tma_acc_valid),
             .tma_acc_amo    (tma_acc_amo),
             .tma_acc_tag    (tma_acc_tag),
-        `endif
-`line 1187 "VX_socket.sv" 0
             .empty          (port_empty)
         );
 
@@ -1196,8 +1000,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
         assign sm_port_empty[c] = port_empty && adapter_empty;
     end
-
-`endif
 
     // Generate all cores
     for (genvar core_id = 0; core_id < `VX_CFG_SOCKET_SIZE; ++core_id) begin : g_cores
@@ -1228,13 +1030,9 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             .dcr_bus_if     (per_core_dcr_bus_if[core_id]),
 
-        `ifdef VX_CFG_H100_SM_ENABLE
             .dcache_bus_if  (per_core_dcache_bus_if[core_id +: 1]),
         `ifdef PERF_ENABLE
             .dcache_perf    (sm_dcache_perf[core_id]),
-        `endif
-        `else
-            .dcache_bus_if  (per_core_dcache_bus_if[core_id * DCACHE_NUM_REQS +: DCACHE_NUM_REQS]),
         `endif
 
             .icache_bus_if  (per_core_icache_bus_if[core_id]),
@@ -1243,7 +1041,7 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
             .dxa_req_bus_if (per_core_dxa_req_bus_if[core_id]),
             .dxa_lmem_bus_if(per_core_dxa_lmem_bus_if[core_id]),
         `endif
-        `ifdef DXA_MBAR_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             .dxa_slot_stride(per_core_slot_stride[core_id]),
             .dxa_bg_compl_valid (per_core_bg_compl_valid[core_id]),
             .dxa_bg_compl   (per_core_bg_compl[core_id]),
@@ -1253,11 +1051,7 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
             .tex_bus_if     (per_core_tex_bus_if[core_id]),
         `endif
 
-        `ifdef VX_CFG_EXT_OM_ENABLE
-        `endif
 
-        `ifdef VX_CFG_EXT_RASTER_ENABLE
-        `endif
 
         `ifdef VX_CFG_EXT_RTU_ENABLE
             .rtu_bus_if     (per_core_rtu_bus_if[core_id]),
@@ -1275,12 +1069,10 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             .gbar_bus_if    (per_core_gbar_bus_if[core_id]),
 
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .dlmem_req_out_if (per_core_dlmem_req_out_if[core_id]),
             .dlmem_req_in_if  (per_core_dlmem_req_in_if[core_id]),
             .dlmem_rsp_out_if (per_core_dlmem_rsp_out_if[core_id]),
             .dlmem_rsp_in_if  (per_core_dlmem_rsp_in_if[core_id]),
-        `endif
 
             .busy           (per_core_busy[core_id])
         );
@@ -1296,10 +1088,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     end
     wire busy_r;
     `BUFFER_EX(busy_r, dcr_bus_if.req_valid | (|per_core_busy), 1'b1, 1, (`VX_CFG_SOCKET_SIZE > 1));
-`ifdef VX_CFG_H100_SM_ENABLE
     assign busy = busy_r | dcr_bus_if.req_valid | kmu_bus_if[0].valid | (|per_core_kmu_valid) | ~(&sm_port_empty);
-`else
-    assign busy = busy_r | dcr_bus_if.req_valid | kmu_bus_if[0].valid | (|per_core_kmu_valid);
-`endif
 
 endmodule

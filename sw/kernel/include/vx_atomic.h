@@ -45,9 +45,7 @@
 
 #include <vx_intrinsics.h>
 #include <stdint.h>
-#if VX_CFG_EXT_DLMEM_ENABLED
 #include <vx_dlmem.h>
-#endif
 
 // The NaN results of amo_ref.h's loop site: canonical for the 16-bit and f32
 // adds and for an invalid f64 add; a NaN f64 input comes back quieted.
@@ -98,11 +96,7 @@ extern "C" {
     __c; })
 
 __VX_ATOM_INL void __vx_atom_fence_cta(void) {
-#if VX_CFG_EXT_DLMEM_ENABLED
   vx_fence_cta();
-#else
-  vx_fence();
-#endif
 }
 #define __VX_ATOM_FENCE_cta     __vx_atom_fence_cta
 #define __VX_ATOM_FENCE_cluster vx_fence_cluster
@@ -113,10 +107,8 @@ __VX_ATOM_INL int __vx_atom_is_global(const void* p) {
   const uintptr_t a = (uintptr_t)p;
   if (a - (uintptr_t)VX_MEM_LMEM_BASE_ADDR < ((uintptr_t)1 << VX_CFG_LMEM_LOG_SIZE))
     return 0;
-#if VX_CFG_EXT_DLMEM_ENABLED
   if (a - (uintptr_t)VX_MEM_DLMEM_BASE_ADDR < (uintptr_t)vx_dlmem_window_size())
     return 0;
-#endif
   return 1;
 }
 

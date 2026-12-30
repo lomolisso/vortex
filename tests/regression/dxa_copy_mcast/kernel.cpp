@@ -57,7 +57,6 @@ __kernel void kernel_main(kernel_arg_t* arg) {
 
 // The checked modes exist only on an mbarrier device, so every other build
 // keeps the kernel binary above unchanged.
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <vx_dlmem.h>
 #include <vx_mbar.h>
 
@@ -291,4 +290,3 @@ __kernel void neg_k(mc_arg_t* __UNIFORM__ arg) {
   idle_cycles(arg->linger);
   finish(arg, 0, 0);
 }
-#endif // VX_CFG_EXT_MBAR_ENABLE

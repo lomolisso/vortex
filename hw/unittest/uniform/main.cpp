@@ -21,10 +21,6 @@
 #include <string>
 #include <vector>
 
-#ifndef VX_CFG_H100_FE_ENABLE
-#error "the uniform datapath needs the H100 front end"
-#endif
-
 namespace us = uniform_script;
 
 static constexpr uint32_t NT = VX_CFG_NUM_THREADS;

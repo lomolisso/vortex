@@ -95,8 +95,6 @@ private:
     std::vector<uint32_t> cnt;
     std::vector<uint32_t> epoch;
     std::vector<dlmem_ref::Peer> members;
-    uint32_t rr = 0;
-    uint32_t start = 0;
     bool     out = false;
   };
 
@@ -138,8 +136,7 @@ public:
   std::vector<SimChannel<GangRelPend>> relp_in;
   std::vector<SimChannel<GangAlloc>>   alloc_out;
 
-  // direct: a GPC of one core, whose lane is the core's own registered stage
-  AdmitUnit(const SimContext& ctx, const char* name, const dlmem_ref::Cfg& cfg, bool direct);
+  AdmitUnit(const SimContext& ctx, const char* name, const dlmem_ref::Cfg& cfg);
 
   bool busy() const;
 
@@ -149,7 +146,6 @@ protected:
 
 private:
   dlmem_ref::Cfg cfg_;
-  bool           direct_;
   CtaAdmit       admit_;
   LaunchTree     out_;
   std::vector<std::deque<GangEvent>> evt_q_;

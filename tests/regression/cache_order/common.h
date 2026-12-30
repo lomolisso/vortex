@@ -50,9 +50,14 @@ static inline uint32_t war_side(uint32_t ln)   { return 0x50000000u | ln; }
 // raw: the store whose value the following load must return.
 static inline uint32_t raw_value(uint32_t ln)  { return 0xC0000000u | ln; }
 
-// store_amo/store_lr: one warp; thread t stores to dcache word t of a fresh
+// store_amo/store_lr: one warp; each thread stores to its own word of a fresh
 // line after two loads of another word, then issues the atomic on its word.
 #define STORE_AMO_BASE 0x5a000000u
+// Distance of two threads' words: a dcache word each while the line has enough
+// of them, else an equal share of the line.
+static inline uint32_t store_amo_step(uint32_t threads, uint32_t line, uint32_t word) {
+  return (threads * word <= line) ? word : (line / threads);
+}
 
 // amo_store: slot i is the first word of its own 256-byte block, so it sits
 // alone in its line at every cache level (L1 64 B, L2/L3 128 B lines).

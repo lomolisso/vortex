@@ -24,10 +24,6 @@
 namespace vortex {
 namespace dlmem_ref {
 
-// In-GPC placement policies (VX_CFG_CLUSTER_PLACEMENT).
-constexpr uint32_t PLACE_SPREAD = 0;  // round-robin from the core after the last placed one
-constexpr uint32_t PLACE_H100   = 1;  // least-occupied core first, then the lowest in-GPC index
-
 struct Cfg {
   uint32_t ncc;          // cores of one hardware cluster (NUM_SOCKETS * SOCKET_SIZE)
   uint32_t nw;           // warps per core
@@ -43,7 +39,6 @@ struct Cfg {
   uint32_t nslots = 0;            // CTA slots per core (VX_CFG_MAX_CTAS_PER_SM)
   uint32_t max_cluster_ctas = 0;  // cluster CTAs per core (VX_CFG_MAX_CTAS_PER_SM_CLUSTER)
   uint32_t num_gpcs = 1;          // hardware clusters of the chip (VX_CFG_NUM_CLUSTERS)
-  uint32_t policy = PLACE_SPREAD; // VX_CFG_CLUSTER_PLACEMENT
   uint32_t gpc_start = 0;         // VX_CFG_CLUSTER_GPC_START
 };
 
@@ -114,7 +109,6 @@ inline uint32_t kmu_dest(const Cfg& cfg, uint32_t cluster_id, uint32_t core) {
 struct Mirror {
   std::vector<uint64_t> free;  // free[c] bit s: slot s of core c is free
   std::vector<uint32_t> used;  // used[c]: warps reserved on core c
-  uint32_t rr;
 };
 
 // Placed CTAs on core c: every one of them is a cluster CTA.
@@ -125,66 +119,22 @@ inline uint32_t resident(const Cfg& cfg, const Mirror& m, uint32_t c) {
 inline void reset(const Cfg& cfg, Mirror& m) {
   m.free.assign(cfg.ncc, low_mask(slots(cfg)));
   m.used.assign(cfg.ncc, 0);
-  m.rr = 0;
 }
 
-// All-or-nothing, one member per core, as on the H100: a gang that finds fewer
-// than K capable cores waits rather than doubling up. On failure m is unchanged.
-inline bool place(const Cfg& cfg, Mirror& m, uint32_t K, uint32_t W, uint32_t U, std::vector<Peer>& out) {
-  check(K >= 1, "place: empty gang");
-  Mirror s = m;
-  std::vector<bool> visited(cfg.ncc, false);
-  uint32_t start = m.rr;
-  uint64_t umask = low_mask(U);
-  out.clear();
-  for (uint32_t r = 0; r < K; ++r) {
-    std::vector<bool> cand(cfg.ncc, false);
-    bool any_cand = false;
-    for (uint32_t c = 0; c < cfg.ncc; ++c) {
-      check(s.used[c] <= cfg.nw, "place: core over-reserved");
-      const bool capable = ((s.free[c] & umask) != 0) && (cfg.nw - s.used[c] >= W)
-                        && (resident(cfg, s, c) < cluster_cap(cfg));
-      cand[c] = capable && !visited[c];
-      any_cand = any_cand || cand[c];
-    }
-    if (!any_cand) {
-      out.clear();
-      return false;
-    }
-    uint32_t c = 0;
-    for (uint32_t i = 0; i < cfg.ncc; ++i) {
-      c = (start + i) % cfg.ncc;
-      if (cand[c])
-        break;
-    }
-    uint64_t avail = s.free[c] & umask;
-    uint32_t sl = 0;
-    while (((avail >> sl) & 1) == 0) {
-      ++sl;
-    }
-    out.push_back({c, sl});
-    s.free[c] &= ~(uint64_t(1) << sl);
-    s.used[c] += W;
-    visited[c] = true;
-  }
-  s.rr = (out[K - 1].core + 1) % cfg.ncc;
-  m = s;
-  return true;
-}
-
-// The H100 policy: the K capable cores of least resident CTAs, ties to the
+// The K capable cores of least resident CTAs, one member per core, ties to the
 // lowest in-GPC index (the lowest free SM ids, a TPC at a time, on an idle
 // GPC; 03/spec.md §4); rank r on the r-th, each on its lowest free usable
-// slot. All or nothing; on failure m is unchanged. m.rr is not used.
-inline bool place_h100(const Cfg& cfg, Mirror& m, uint32_t K, uint32_t W, uint32_t U, std::vector<Peer>& out) {
-  check(K >= 1, "place_h100: empty gang");
+// slot. All or nothing: a gang that finds fewer than K capable cores waits
+// rather than doubling up, and m is unchanged.
+inline bool place(const Cfg& cfg, Mirror& m, uint32_t K, uint32_t W, uint32_t U, std::vector<Peer>& out) {
+  check(K >= 1, "place: empty gang");
   uint64_t umask = low_mask(U);
   std::vector<bool> taken(cfg.ncc, false);
   out.clear();
   for (uint32_t r = 0; r < K; ++r) {
     int best = -1;
     for (uint32_t c = 0; c < cfg.ncc; ++c) {
-      check(m.used[c] <= cfg.nw, "place_h100: core over-reserved");
+      check(m.used[c] <= cfg.nw, "place: core over-reserved");
       const bool capable = !taken[c] && ((m.free[c] & umask) != 0) && (cfg.nw - m.used[c] >= W)
                         && (resident(cfg, m, c) < cluster_cap(cfg));
       if (capable && (best < 0 || resident(cfg, m, c) < resident(cfg, m, uint32_t(best))))
@@ -207,11 +157,6 @@ inline bool place_h100(const Cfg& cfg, Mirror& m, uint32_t K, uint32_t W, uint32
     m.used[p.core] += W;
   }
   return true;
-}
-
-// The configured in-GPC policy.
-inline bool place_gpc(const Cfg& cfg, Mirror& m, uint32_t K, uint32_t W, uint32_t U, std::vector<Peer>& out) {
-  return (cfg.policy == PLACE_H100) ? place_h100(cfg, m, K, W, U, out) : place(cfg, m, K, W, U, out);
 }
 
 inline void release(Mirror& m, uint32_t core, uint32_t slot, uint32_t W) {
@@ -287,7 +232,7 @@ inline int cbar_pop(GangIds& g) {
   return -1;
 }
 
-// A launch starts with nothing in flight, so rr and the epochs restart.
+// A launch starts with nothing in flight, so the epochs restart.
 inline void new_launch(const Cfg& cfg, Mirror& m, GangIds& g) {
   for (uint32_t c = 0; c < cfg.ncc; ++c) {
     check(m.free.at(c) == low_mask(slots(cfg)) && m.used.at(c) == 0, "new_launch: mirror not empty");
@@ -298,7 +243,6 @@ inline void new_launch(const Cfg& cfg, Mirror& m, GangIds& g) {
   for (bool r : g.rel_pend) {
     check(!r, "new_launch: cluster-barrier release still pending");
   }
-  m.rr = 0;
   g.epoch.assign(g.epoch.size(), 0);
 }
 
@@ -358,7 +302,7 @@ inline bool place_chip(const Cfg& cfg, Chip& chip, const Msg& msg, Placed& out) 
       if (!id_free)
         continue;
     }
-    if (!place_gpc(cfg, chip.gpc[g], msg.K, msg.W, msg.U, out.peers))
+    if (!place(cfg, chip.gpc[g], msg.K, msg.W, msg.U, out.peers))
       continue;
     out.gpc  = g;
     out.gang = (msg.K > 1) ? alloc(chip.gangs[g], msg.K) : -1;

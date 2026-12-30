@@ -12,12 +12,8 @@
 // limitations under the License.
 
 #include "dlmem_ingress.h"
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <cstring>
 #include "mem_block_pool.h"
-#else
-#line 14
-#endif
 
 using namespace vortex;
 
@@ -27,13 +23,13 @@ DlmemIngress::DlmemIngress(const SimContext& ctx, const char* name, const Config
   , LmemReqOut(this)
   , LmemRspIn(this)
   , NetRspOut(this)
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   , LmemDmaOut(this)
   , SlotIn(this, 4 * VX_CFG_NUM_WARPS + 8)
 #endif
   , config_(config)
   , slots_(config.num_slots)
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   , slot_valid_(VX_CFG_NUM_WARPS, false)
 #endif
 {
@@ -45,7 +41,7 @@ void DlmemIngress::on_reset() {
     s = Slot();
   }
   done_.clear();
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   std::fill(slot_valid_.begin(), slot_valid_.end(), false);
 #endif
 }
@@ -61,13 +57,13 @@ uint32_t DlmemIngress::busy_slots() const {
 bool DlmemIngress::empty() const {
   return this->busy_slots() == 0
       && LmemReqOut.size() == 0
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       && LmemDmaOut.size() == 0
 #endif
       && NetRspOut.size() == 0;
 }
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 void DlmemIngress::check_slot(const DlmemReqPkt& pkt) const {
   if (pkt.tag < slot_valid_.size() && slot_valid_.at(pkt.tag))
     return;
@@ -127,7 +123,7 @@ void DlmemIngress::on_tick() {
   // All three stages read the state registered at the start of the cycle: a
   // slot freed by the injection is reusable next cycle, and a completion
   // pushed by the local-memory response is injected next cycle.
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   while (!SlotIn.empty()) {
     const auto& e = SlotIn.peek();
     if (e.kind == CtaSlotEvt::ADMIT) {
@@ -143,13 +139,10 @@ void DlmemIngress::on_tick() {
     }
   } else
 #endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // The head completion's complete_tx takes the request buffer first.
   if (this->cx_valid()) {
     // a new request waits
   } else
-#endif
-#line 141
   // Accept a request into the lowest free slot, its response space reserved.
   if (!NetReqIn.empty() && !LmemReqOut.full()) {
     int32_t s = -1;
@@ -168,7 +161,6 @@ void DlmemIngress::on_tick() {
       slot.ack  = (pkt.op == MemOp::ST);
       slot.data = nullptr;
       slot.uuid = pkt.uuid;
-    #line 158
       MemReq req(pkt.op, config_.lmem_base + pkt.lmem_addr, pkt.data, pkt.byteen,
                  uint32_t(s), pkt.hart_id, pkt.uuid);
       req.amo_cmp = pkt.amo_cmp;
@@ -176,7 +168,6 @@ void DlmemIngress::on_tick() {
       req.flags.local = 1;
       // The store's response is its bank-commit ack.
       req.flags.strsp = slot.ack;
-    #ifdef VX_CFG_EXT_MBAR_ENABLE
       if (pkt.mbar_valid) {
         slot.mbar      = true;
         slot.mbar_addr = pkt.mbar_addr;
@@ -185,9 +176,6 @@ void DlmemIngress::on_tick() {
         slot.ack       = true;
         req.flags.strsp = (pkt.op == MemOp::ST);
       }
-    #else
-    #line 165
-    #endif
       LmemReqOut.send(req, 1);
       DT(4, this->name() << " accept slot" << s << ": " << pkt);
       NetReqIn.pop();
@@ -195,7 +183,6 @@ void DlmemIngress::on_tick() {
   }
 
   // Inject the oldest completion; its slot frees with the push.
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // An async slot sends its complete_tx, then its ack, which may leave in
   // the same cycle.
   bool cx_ok = true;
@@ -210,8 +197,7 @@ void DlmemIngress::on_tick() {
       cx_ok = true;
     }
   }
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // A COMPL's complete_tx sends nothing: its slot frees in turn.
   if (!done_.empty() && slots_.at(done_.front()).posted && (!slots_.at(done_.front()).mbar || cx_ok)) {
     DT(4, this->name() << " retire posted slot" << done_.front());
@@ -219,12 +205,7 @@ void DlmemIngress::on_tick() {
     done_.pop_front();
   } else
 #endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   if (cx_ok && !done_.empty() && !NetRspOut.full()) {
-#else
-#line 181
-  if (!done_.empty() && !NetRspOut.full()) {
-#endif
     uint32_t s = done_.front();
     auto& slot = slots_.at(s);
     DlmemRspPkt rsp;
@@ -233,16 +214,7 @@ void DlmemIngress::on_tick() {
     rsp.tag  = slot.tag;
     rsp.data = slot.ack ? nullptr : slot.data;
     rsp.uuid = slot.uuid;
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     rsp.mbar = slot.mbar;
-  #else
-  #line 189
-  #endif
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
-  #line 225
-  #else
-  #line 189
-  #endif
     NetRspOut.send(rsp, 1);
     DT(4, this->name() << " inject slot" << s << ": " << rsp);
     slot = Slot();
@@ -253,16 +225,12 @@ void DlmemIngress::on_tick() {
   if (!LmemRspIn.empty()) {
     auto& rsp = LmemRspIn.peek();
     uint32_t s = uint32_t(rsp.tag);
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     // An async access's complete_tx answers too, past the slot tags; it is dropped.
     if (s >= slots_.size()) {
       LmemRspIn.pop();
       __assert(LmemRspIn.empty(), "ingress: two local-memory responses in one cycle");
       return;
     }
-  #else
-  #line 199
-  #endif
     __assert(s < slots_.size() && slots_[s].busy, "ingress: response for a free slot");
     slots_[s].data = rsp.data;
     done_.push_back(s);
@@ -271,7 +239,7 @@ void DlmemIngress::on_tick() {
     __assert(LmemRspIn.empty(), "ingress: two local-memory responses in one cycle");
   }
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   if (SlotIn.size() != 0 || LmemDmaOut.size() != 0) {
     return;
   }
@@ -281,7 +249,6 @@ void DlmemIngress::on_tick() {
   }
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // The completion FIFO's head is an async access whose complete_tx has not left.
 bool DlmemIngress::cx_valid() const {
   if (done_.empty())
@@ -303,8 +270,7 @@ MemReq DlmemIngress::complete_tx(uint32_t s) const {
   req.flags.local = 1;
   return req;
 }
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 // A cluster reduction's element: its atomic, then its complete_tx, then the
 // slot frees as posted, with no response.
 bool DlmemIngress::accept_dxa_red(const DlmemReqPkt& pkt) {

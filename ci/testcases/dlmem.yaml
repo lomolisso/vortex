@@ -1,11 +1,9 @@
 # Distributed local memory (DLMEM): the blocks of a thread-block cluster
-# address each other's local memory through one window. RV64 only, so the
-# category runs in the xlen-64 tree; its one xlen-32 case checks the rejection.
+# address each other's local memory through one window.
 # See docs/proposals/dlmem_proposal.md.
 category: dlmem
 defaults:
-  xlen: [64]
-  configs: "-DVX_CFG_EXT_DLMEM_ENABLE"
+  configs: ""
   tier: smoke
   touches: [hw/rtl/dlmem, hw/rtl/VX_kmu.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
             hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, hw/rtl/interfaces/VX_kmu_bus_if.sv,
@@ -16,14 +14,14 @@ defaults:
             hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv,
             hw/rtl/interfaces/VX_sched_unlock_if.sv, sim/simx/decode.cpp,
             hw/rtl/core/VX_mem_unit.sv, hw/rtl/cp/VX_cp_axil_regfile.sv,
-            hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/mem/VX_local_mem.sv, hw/rtl/VX_socket.sv,
+            hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/VX_socket.sv,
             sim/simx/kmu, sim/simx/cta_dispatcher, sim/simx/scheduler, sim/simx/csr_unit.cpp,
             sim/simx/cluster, sim/simx/barrier_unit, sim/simx/processor.cpp,
             hw/rtl/core/VX_wctl_unit.sv, hw/rtl/core/VX_core.sv,
             hw/rtl/interfaces/VX_warp_ctl_if.sv,
             sim/common/cmd_processor.cpp, sw/common/dlmem_ref.h,
             sim/simx/wctl_unit.cpp, sim/simx/sfu_unit.cpp, sim/simx/lsu_unit,
-            sim/simx/core, sim/simx/dlmem, sim/simx/socket, sim/simx/mem/local_mem,
+            sim/simx/core, sim/simx/dlmem, sim/simx/socket, sim/simx/mem/sm_sram,
             sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_spawn2.h,
             sw/runtime/common/caps.h, sw/runtime/common/queue.cpp,
             sw/runtime/common/runtime_helpers.cpp, sw/runtime/common/vortex2_internal.h,
@@ -48,9 +46,10 @@ tests:
   # The cluster-rank CSR over three launches (K = 1, 2 as 1x2x1, 4 as 2x1x2),
   # each CTA's rank against its intra-cluster index, and the rank address map
   # against DLMEM_BASE + rank * local-memory size + offset.
-  - id: cluster_rank-1c
+  - id: cluster_rank-4c
     app: cluster_rank
     drivers: [simx, rtlsim]
+    shape: {cores: 4, l2cache: true}
     args: "-m"
   # Clusters round-robin across two cores behind an L2. The xrt leg wraps the
   # same RTL in the AFU shell and host stack, so it stands in for rtlsim here.
@@ -59,24 +58,22 @@ tests:
     drivers: [simx, xrt]
     shape: {cores: 2, l2cache: true}
     args: "-m"
-  # K = NUM_WARPS = 8: the widest same-core cluster, every rank bit set.
+  # The largest portable cluster on 8 cores of 8 warps, every rank bit set.
   - id: cluster_rank-w8
     app: cluster_rank
     drivers: [simx, rtlsim]
-    shape: {warps: 8}
+    shape: {cores: 8, warps: 8, l2cache: true}
     args: "-k 8 -m"
-  # A 256 KB local memory, the largest DLMEM allows: one CTA per core fills and
-  # checks it whole, right below the window, and the rank map strides by it.
+  # 228 KB, the largest shared memory of an SM: one CTA per core fills and
+  # checks it whole, and the rank map strides by the 256-KB window.
   - id: cluster_rank-lmem18
     app: cluster_rank
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_LMEM_LOG_SIZE=18"
-    args: "-l 262144"
+    args: "-l 233472"
   - id: cluster_rank-lmem17
     app: cluster_rank
     drivers: [rtlsim]
-    configs+: "-DVX_CFG_LMEM_LOG_SIZE=17"
-    args: "-m -l 131072"
+    args: "-m -l 233472"
   # Every PTX cluster identity register (%cluster_ctaid, %cluster_nctaid,
   # %clusterid, %nclusterid, %is_explicit_cluster, the shared-memory sizes) and
   # address op (cvta, mapa, getctarank, isspacep, cluster_group queries)
@@ -90,23 +87,22 @@ tests:
   - id: cluster_rank-ids-dxa
     app: cluster_rank
     drivers: [simx]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_NUM_BANKS=16"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-x ids"
 
-  # SimX<->rtlsim parity at XLEN 64, which the entry's own xlen opts into. The
+  # SimX<->rtlsim parity. The
   # rank launches alone are all dispatch, so -l adds a fill of each core's whole
   # 16 KB local memory to let steady state dominate the gap. The 2-core and
   # 8-warp shapes are left out: their gaps predate DLMEM (see the proposal).
   - id: parity-cluster-rank
     check: model_parity
     app: cluster_rank
-    xlen: [64]
+    shape: {cores: 4, l2cache: true}
     args: "-m -l 16384"
   - id: parity-cluster-rank-ids
     check: model_parity
     app: cluster_rank
-    xlen: [64]
     shape: {cores: 4, l2cache: true}
     args: "-x ids"
 
@@ -119,12 +115,13 @@ tests:
   # machine, puts rank r on core r. The A extension adds an atomic rendezvous
   # per cluster that only completes if its blocks are co-resident; it needs one
   # shared last-level cache, hence the L2 or L3 on these shapes.
-  # One core: SPREAD of the largest K (1 here), SPREAD K=1, then single-core
-  # clusters of 2, in one process, so each launch restarts the placement.
-  - id: cta_gang-1c
+  # SPREAD of the largest K, K=1, then K=2 in one process, so each launch
+  # restarts the placement.
+  - id: cta_gang-default
     app: cta_gang
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
+    shape: {cores: 2, l2cache: true}
   - id: cta_gang-2c
     app: cta_gang
     drivers: [simx, rtlsim]
@@ -151,7 +148,7 @@ tests:
     app: cta_gang
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SOCKET_SIZE=4"
-    shape: {cores: 4}
+    shape: {cores: 4, l2cache: true}
     args: "-k 2 -n 12"
   # Two hardware clusters, each with its own gang unit and mirror.
   - id: cta_gang-2cl
@@ -180,30 +177,23 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, l2cache: true}
-    args: "-k 4 -l 16384"
-  # The runtime refuses SPREAD and DEFAULT past VX_CAPS_DLMEM_MAX_CLUSTER, a
-  # single-core cluster past what the rank counter or one core holds, policy 3,
-  # an unknown cluster flag and a struct_size below version 1, on both the
+    args: "-k 4 -l 233472"
+  # The runtime refuses SPREAD and DEFAULT past VX_CAPS_DLMEM_MAX_CLUSTER,
+  # SINGLE_CORE, policy 3, an unknown cluster flag and a struct_size below version 1, on both the
   # single-launch and the batch path; it runs a version-1-sized descriptor as
   # DEFAULT, ignores the tail of a version-2-sized one, and a SPREAD batch
   # launch spreads.
   - id: cta_gang-reject
     app: cta_gang
     drivers: [simx]
-    shape: {cores: 2}
+    shape: {cores: 2, l2cache: true}
     args: "-r"
-  # Without DLMEM, SPREAD is VX_ERR_NOT_SUPPORTED and no policy register is written.
-  - id: cta_gang-reject-nodlmem
-    app: cta_gang
-    drivers: [simx]
-    configs: ""
-    shape: {cores: 2}
-    args: "-r"
-  # Sixteen-warp cores: SINGLE_CORE past 8 blocks needs VX_CLUSTER_FLAG_NON_PORTABLE too.
+  # The same with sixteen warps per core. Here the gang entries run out together
+  # with the per-core block limit; hier:m1-micro-w16 fails if the limit is wrong.
   - id: cta_gang-reject-w16
     app: cta_gang
     drivers: [simx]
-    shape: {cores: 2, warps: 16}
+    shape: {cores: 2, warps: 16, l2cache: true}
     args: "-r"
   # DEFAULT is the device's placement, as on the H100: K > 1 lands SPREAD (one
   # block per core) on a DLMEM device, by single launch, batch and a version-1
@@ -214,20 +204,6 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-x default-spread"
-  - id: cta_gang-x-default-spread-nodlmem
-    app: cta_gang
-    drivers: [simx]
-    configs: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {cores: 2, l2cache: true}
-    args: "-x default-spread"
-  # VX_CLUSTER_POLICY_SINGLE_CORE keeps a cluster on one core, also a cluster of
-  # 3 that no 2-core hardware cluster can spread and DEFAULT must refuse.
-  - id: cta_gang-x-single-core
-    app: cta_gang
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {cores: 2, l2cache: true}
-    args: "-x single-core"
   # Clusters of 4 on 4 cores whose last rank outlives the others: once cores
   # 0-2 drain, a cluster finds 3 capable cores and must wait for core 3, since
   # a cluster waits for free cores and never shares one.
@@ -249,15 +225,14 @@ tests:
   # XLEN 64. Fixed ALU work and no rendezvous keep the instruction count exact.
   # Most of the ~4.6% cycle gap is not the gang: on this shape the RTL's socket
   # 1 finishes each wave's record stores ~500 cycles after socket 0 (SimX has no
-  # such skew; single-core clusters already show 4.2%), so later gangs are
+  # such skew), so later gangs are
   # placed on other cores in rtlsim.
   # The done events reach the gang in the same order, one per cycle, in both.
   - id: parity-cta-gang
     check: model_parity
     app: cta_gang
-    xlen: [64]
     configs+: "-DVX_CFG_SOCKET_SIZE=2"
-    shape: {cores: 4}
+    shape: {cores: 4, l2cache: true}
     args: "-p -k 4 -n 16"
 
   # Programs whose extra warps start with vx_wspawn and exit on their own, on a
@@ -269,7 +244,7 @@ tests:
   - id: wspawn-vecadd_v1
     app: vecadd_v1
     drivers: [simx, rtlsim]
-    shape: {cores: 2}
+    shape: {cores: 2, l2cache: true}
     args: "-n64"
   - id: wspawn-sgemm_v1
     app: sgemm_v1
@@ -281,14 +256,13 @@ tests:
   # every warp adds itself to an atomic counter of its cluster before arriving
   # and must read the whole cluster back after the release; the arrive tokens
   # must follow the phase. A late rank per phase makes an early release show.
-  # One core: single-core clusters of 4 two-warp blocks, then SPREAD K=1 and the
-  # largest K, in one process, so each launch's slot admissions reset the
-  # barrier state.
-  - id: cluster_sync-1c
+  # Clusters of 4 two-warp blocks, then K=1 and the largest K in one process, so
+  # each launch's slot admissions reset the barrier state.
+  - id: cluster_sync-default
     app: cluster_sync
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {warps: 8}
+    shape: {cores: 4, warps: 8, l2cache: true}
   - id: cluster_sync-2c
     app: cluster_sync
     drivers: [simx, rtlsim]
@@ -327,14 +301,14 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-s -k 2 -w 1 -n 64 -m exit"
-  # Same-core clusters complete inside the core; a __syncthreads() and a block
-  # barrier sit between each arrive and its wait.
-  - id: cluster_sync-legacy
+  # Two-warp blocks; a __syncthreads() and a block barrier sit between each
+  # arrive and its wait.
+  - id: cluster_sync-mixed-w2
     app: cluster_sync
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {cores: 2, warps: 8, l2cache: true}
-    args: "-c -k 4 -w 2 -m mixed"
+    shape: {cores: 4, warps: 8, l2cache: true}
+    args: "-s -k 4 -w 2 -m mixed"
   # Split-barrier handoff of global data across cores (handoff_k): each phase
   # every warp stores a word, arrives and waits, then loads the word of the
   # same warp of the next rank, on another core under SPREAD, whose line its
@@ -386,13 +360,13 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=2 -DVX_CFG_L2_ENABLE"
     env: {DRIVER: rtlsim, APP: cluster_sync, ARGS: "-s -k 2 -n 4 -i 8 -m handoff -r", EXPECT: "stale handoff reads in a warp"}
     run: *stale_run
-  # Four two-warp blocks cannot share one 4-warp core, so their first cluster
-  # barrier would never complete: the runtime must refuse the launch.
+  # A cluster of four needs four cores, so on one core its first cluster barrier
+  # would never complete: the runtime must refuse the launch.
   - id: cluster_sync-reject-default
     app: cluster_sync
     drivers: [simx, rtlsim]
     shape: {cores: 1}
-    args: "-c -k 4 -w 2 -x reject"
+    args: "-k 4 -w 2 -x reject"
 
   # PTX barrier.cluster waits for the non-exited threads of the cluster: a warp
   # (-x exit) or a whole block (-x blockexit) that exits without arriving stops
@@ -400,43 +374,25 @@ tests:
   # and exits without waiting (-x arrive-exit) counts in that phase only.
   # Lanes of a warp that return early (-x partial) leave the warp counting
   # once. Every phase checks the arrival counters. DEFAULT clusters spread
-  # over the cores; -c keeps them on one core.
+  # over the cores.
   - id: cluster_sync-x-exit
     app: cluster_sync
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-x exit -k 4 -w 2 -n 4"
-  - id: cluster_sync-x-exit-1c
-    app: cluster_sync
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {warps: 8}
-    args: "-x exit -c -k 2 -w 2 -n 4"
   - id: cluster_sync-x-blockexit
     app: cluster_sync
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-x blockexit -k 4 -w 2 -n 4"
-  - id: cluster_sync-x-blockexit-1c
-    app: cluster_sync
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {warps: 8}
-    args: "-x blockexit -c -k 4 -w 2 -n 2"
   - id: cluster_sync-x-arrive-exit
     app: cluster_sync
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-x arrive-exit -k 4 -w 2 -n 4"
-  - id: cluster_sync-x-arrive-exit-1c
-    app: cluster_sync
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {warps: 8}
-    args: "-x arrive-exit -c -k 2 -w 2 -n 2"
   - id: cluster_sync-x-arrive-exit-2cl
     app: cluster_sync
     drivers: [simx, rtlsim]
@@ -449,12 +405,6 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-x partial -k 4 -w 2 -n 4"
-  - id: cluster_sync-x-partial-1c
-    app: cluster_sync
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE"
-    shape: {warps: 8}
-    args: "-x partial -c -k 2 -w 2 -n 2"
   # Clusters of 16 on 16 cores: refused without VX_CLUSTER_FLAG_NON_PORTABLE,
   # then run with it.
   - id: cluster_sync-k16
@@ -472,23 +422,13 @@ tests:
   - id: parity-cluster-sync
     check: model_parity
     app: cluster_sync
-    xlen: [64]
     configs+: "-DVX_CFG_SOCKET_SIZE=2"
-    shape: {cores: 4}
+    shape: {cores: 4, l2cache: true}
     args: "-p -r -s -k 4 -w 1 -n 4"
-  # The same-core barrier, which never leaves the core: one cluster of four
-  # blocks fills the core. It runs at 4 warps because 8-warp cores already
-  # differ by ~16% without any cluster barrier (see the proposal's open items).
-  - id: parity-cluster-sync-1c
-    check: model_parity
-    app: cluster_sync
-    xlen: [64]
-    args: "-p -c -k 4 -w 1"
   # A warp per block exits before the barrier, so the exits complete phases.
   - id: parity-cluster-sync-exit
     check: model_parity
     app: cluster_sync
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-x exit -k 4 -w 2 -n 2"
@@ -508,7 +448,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
   # SPREAD K=1 with 1 KB, then DEFAULT clusters of 2 with 64 B and of 4 with a
-  # quarter of the local memory, each cluster on one core. The xrt leg
+  # quarter of the local memory, each rank on its own core. The xrt leg
   # wraps the same RTL in the AFU shell and host stack, so it stands in for
   # rtlsim here.
   - id: dlmem_local-4c
@@ -533,7 +473,7 @@ tests:
   - id: dlmem_local-lmem16
     app: dlmem_local
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_LMEM_LOG_SIZE=16"
+    configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-d -k 4 -l 16384"
   - id: dlmem_local-lmem18
@@ -556,10 +496,10 @@ tests:
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-d -k 2 -w 4"
   # Two packets per warp: each carries its own lanes and hart ids.
-  - id: dlmem_local-simd2
+  - id: dlmem_local-lanes16
     app: dlmem_local
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_LSU_LANES=16"
     shape: {cores: 4, l2cache: true}
     args: "-d -k 4"
   # One-thread blocks, each keeping eight one-lane loads in flight: more
@@ -568,7 +508,7 @@ tests:
   - id: dlmem_local-burst
     app: dlmem_local
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_LSU_LANES=16"
     shape: {cores: 4, l2cache: true}
     args: "-b"
   # Two LSU blocks, each with its own translation stage and peer-table port.
@@ -623,7 +563,7 @@ tests:
   - id: dlmem_local-oob
     via: script
     driver: simx
-    configs+: "-DVX_CFG_NUM_CORES=4"
+    configs+: "-DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE"
     env: {DRIVER: simx, APP: dlmem_local, ARGS: "-x oob", EXPECT: "DLMEM access out of bounds"}
     run: &expect_fail_run |
       set -u
@@ -651,7 +591,7 @@ tests:
   - id: dlmem_local-oob
     via: script
     driver: rtlsim
-    configs+: "-DVX_CFG_NUM_CORES=4"
+    configs+: "-DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE"
     env: {DRIVER: rtlsim, APP: dlmem_local, ARGS: "-x oob", EXPECT: "DLMEM access out of bounds"}
     run: *expect_fail_run
   # Without independent thread scheduling a warp is one arrival per phase: its
@@ -676,13 +616,11 @@ tests:
   - id: parity-dlmem-local
     check: model_parity
     app: dlmem_local
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     args: "-p"
   - id: parity-dlmem-local-4c
     check: model_parity
     app: dlmem_local
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-p -k 4"
@@ -734,10 +672,10 @@ tests:
     shape: {clusters: 2, cores: 2, l3cache: true}
     args: "-k 2 -l 1024 -n 3"
   # Two packets per warp: each carries its own lanes.
-  - id: dlmem_store-simd2
+  - id: dlmem_store-lanes16
     app: dlmem_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -l 1024 -n 2"
   # Two-warp blocks on 8-warp cores: the ring's warps meet at a block barrier.
@@ -810,19 +748,19 @@ tests:
   - id: dlmem_dxa-2c
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: &dlmem_dxa_touches [hw/rtl/dxa, hw/rtl/dlmem, hw/rtl/VX_socket.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_cta_dispatch.sv,
               hw/rtl/core/VX_wctl_unit.sv, hw/rtl/core/VX_bar_unit.sv,
               hw/rtl/core/VX_scheduler.sv, hw/rtl/core/VX_lsu_slice.sv,
-              hw/rtl/mem/VX_local_mem.sv, hw/rtl/mem/VX_lmem_switch.sv,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv,
               hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, hw/rtl/interfaces,
               hw/rtl/VX_kmu.sv, hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv,
               sim/simx/dxa, sim/simx/dlmem, sim/simx/core, sim/simx/socket,
               sim/simx/cluster, sim/simx/processor.cpp, sim/simx/cta_dispatcher,
-              sim/simx/kmu, sim/simx/mem/local_mem, sim/simx/types.h, sim/simx/mbar_waiters,
+              sim/simx/kmu, sim/simx/mem/sm_sram, sim/simx/types.h, sim/simx/mbar_waiters,
               sim/simx/amo, sim/simx/sfu_unit, sim/simx/scheduler, sim/simx/barrier_unit,
               sim/simx/lsu_unit, sim/simx/Makefile, sw/kernel/include/vx_dxa.h, sw/common/dxa_tmap.h,
               sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dlmem.h,
@@ -836,7 +774,7 @@ tests:
   - id: dlmem_dxa-4c
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 2"
@@ -845,33 +783,24 @@ tests:
   - id: dlmem_dxa-4c-s2
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 2"
   - id: dlmem_dxa-4c-s2-k2
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 2 -n 4"
-  # DEFAULT clusters: both blocks on one core, so each copy goes to the other
-  # slot of the issuer's core.
-  - id: dlmem_dxa-samecore
-    app: dlmem_dxa
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dlmem_dxa_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-p single-core -k 2 -n 2"
   # Many to one: every rank issues three copies back to back into rank 0
   # (rank 0 into itself through its own window address), whose one phase
   # expects all twelve.
   - id: dlmem_dxa-many
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-m many -k 4 -c 3 -n 1"
@@ -879,59 +808,51 @@ tests:
   - id: dlmem_dxa-d2
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-d 2 -k 2 -n 2"
   - id: dlmem_dxa-d3
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-d 3 -k 2 -n 2"
   - id: dlmem_dxa-d4
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-d 4 -k 2 -n 2"
   - id: dlmem_dxa-d5
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-d 5 -k 2 -n 2"
   - id: dlmem_dxa-b1-d2
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-b 1 -d 2 -k 2 -n 2"
   - id: dlmem_dxa-b2-d4
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-b 2 -d 4 -k 2 -n 2"
-  # 16 banks: a 128-byte row, written by the remote path as up to 16 word flits.
-  - id: dlmem_dxa-banks16
-    app: dlmem_dxa
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_NUM_BANKS=16"
-    touches: *dlmem_dxa_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-k 2 -n 2"
   # The control: each block copies into its own local memory through local
   # pointers, the single-block path, with the same checks.
   - id: dlmem_dxa-self
     app: dlmem_dxa
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 2, l2cache: true}
     args: "-m self -k 2 -n 2"
@@ -939,7 +860,7 @@ tests:
     app: dlmem_dxa
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {clusters: 2, cores: 2, l3cache: true}
     args: "-k 2 -n 4"
@@ -949,7 +870,7 @@ tests:
   - id: dlmem_stress-dxa-remote
     app: dlmem_stress
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 2 -i 6 -s 16 -d -r 5"
@@ -957,7 +878,7 @@ tests:
     app: dlmem_stress
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 2 -n 4 -i 8 -s 16 -d -r 7"
@@ -969,8 +890,7 @@ tests:
   - id: parity-dlmem-dxa
     check: model_parity
     app: dlmem_dxa
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dlmem_dxa_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 1 -c 2"
@@ -984,7 +904,7 @@ tests:
   - id: dlmem_dxa-x-rank
     via: script
     driver: simx
-    configs+: &dlmem_dxa_neg "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE"
+    configs+: &dlmem_dxa_neg "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE"
     touches: *dlmem_dxa_touches
     env: {DRIVER: simx, APP: dlmem_dxa, ARGS: "-x rank", EXPECT: "DXA destination rank outside the cluster"}
     run: *expect_fail_run
@@ -1085,7 +1005,7 @@ tests:
   - id: dlmem_bulk-2c
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: &dlmem_bulk_touches [hw/rtl/dxa, hw/rtl/dlmem, hw/rtl/VX_socket.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/VX_trace_pkg.sv,
               hw/rtl/core/VX_core.sv, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_execute.sv,
@@ -1093,12 +1013,12 @@ tests:
               hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/core/VX_scheduler.sv,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv,
-              hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/mem/VX_local_mem.sv,
+              hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/mem/VX_sm_sram.sv,
               hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/cache/VX_amo_alu.sv,
               hw/rtl/cache/VX_amo_unit.sv, hw/rtl/interfaces, hw/rtl/VX_kmu.sv,
               hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, sim/simx/dxa, sim/simx/dlmem,
               sim/simx/core, sim/simx/socket, sim/simx/cluster, sim/simx/processor.cpp,
-              sim/simx/cta_dispatcher, sim/simx/kmu, sim/simx/mem/local_mem,
+              sim/simx/cta_dispatcher, sim/simx/kmu, sim/simx/mem/sm_sram,
               sim/simx/types.h, sim/simx/instr.h, sim/simx/decode.cpp,
               sim/simx/sequencer, sim/simx/mbar_waiters, sim/simx/amo, sim/simx/sfu_unit,
               sim/simx/scheduler, sim/simx/barrier_unit, sim/simx/lsu_unit,
@@ -1116,32 +1036,24 @@ tests:
   - id: dlmem_bulk-4c-s2
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_bulk_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 2"
   - id: dlmem_bulk-4c-s2-k2
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_bulk_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 2 -n 4"
-  # DEFAULT clusters: each copy goes to the other slot of the issuer's core.
-  - id: dlmem_bulk-samecore
-    app: dlmem_bulk
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dlmem_bulk_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-p single-core -k 2 -n 2"
   # Many to one: ranks 1-3 issue two copies each back to back into rank 0,
   # whose one phase expects all six, from three engines across both sockets;
   # rank 0's two go to rank 1 (a copy into the issuer's own block is an error).
   - id: dlmem_bulk-many
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_bulk_touches
     shape: {cores: 4, l2cache: true}
     args: "-m many -k 4 -c 2 -n 1"
@@ -1149,7 +1061,7 @@ tests:
   - id: dlmem_bulk-16b
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {cores: 2, l2cache: true}
     args: "-k 2 -n 2 -c 8 -s 16"
@@ -1158,14 +1070,14 @@ tests:
   - id: dlmem_bulk-tile
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {cores: 2, l2cache: true}
     args: "-k 2 -n 1 -c 2 -s 2048"
   - id: dlmem_bulk-tile-s2
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dlmem_bulk_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 1 -c 1 -s 4096 -o 3"
@@ -1174,19 +1086,10 @@ tests:
   - id: dlmem_bulk-aligned
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {cores: 2, l2cache: true}
     args: "-k 2 -n 2 -o 0 -O 0"
-  # 16 banks: a 128-byte row, wider than the 64-byte line the engine reads,
-  # written by the remote path as up to 16 word flits.
-  - id: dlmem_bulk-banks16
-    app: dlmem_bulk
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_NUM_BANKS=16"
-    touches: *dlmem_bulk_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-k 2 -n 2"
   # The mbarriers one doubleword into their blocks, in bank 1: every
   # complete_tx's atomic owns that bank while the engine reads the next
   # copy's source, and a DMA read waits for an atomic on any bank and holds
@@ -1194,20 +1097,19 @@ tests:
   - id: dlmem_bulk-mbar-bank
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {cores: 2, l2cache: true}
-    args: "-p single-core -k 2 -n 2 -c 4 -b 1"
-  # Two engine workers per socket: both blocks of a DEFAULT cluster copy at
-  # once, and their reads and beats share the engine's local-memory port one
-  # a cycle, in round-robin order.
+    args: "-k 2 -n 2 -c 4 -b 1"
+  # Both blocks of a cluster copy at once: each core serves one engine's source
+  # reads and the other engine's beats, which share its local memory.
   - id: dlmem_bulk-2dxa
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_DXA_CORES=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {cores: 2, l2cache: true}
-    args: "-p single-core -k 2 -n 2 -c 2 -s 256"
+    args: "-k 2 -n 2 -c 2 -s 256"
   # The proxy fence: per round warp 0 stores the round's words into its source,
   # calls vx_fence_proxy_async() and copies the source into the next rank's
   # local memory at once, while three other warps load and store their own
@@ -1217,7 +1119,7 @@ tests:
   - id: dlmem_bulk-race-fence
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {cores: 2, warps: 8, l2cache: true}
     args: "-m race -f -k 2 -n 2 -w 4 -r 8"
@@ -1225,7 +1127,7 @@ tests:
     app: dlmem_bulk
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_touches
     shape: {clusters: 2, cores: 2, l3cache: true}
     args: "-k 2 -n 4"
@@ -1239,8 +1141,7 @@ tests:
   - id: parity-dlmem-bulk
     check: model_parity
     app: dlmem_bulk
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dlmem_bulk_touches
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 1 -c 4 -b 1"
@@ -1253,7 +1154,7 @@ tests:
   - id: dlmem_bulk-g
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: &dlmem_bulk_g_touches [hw/rtl/dxa, hw/rtl/dlmem, hw/rtl/VX_socket.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/VX_trace_pkg.sv,
               hw/rtl/core/VX_core.sv, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_execute.sv,
@@ -1261,7 +1162,7 @@ tests:
               hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/core/VX_scheduler.sv,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv,
-              hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/mem/VX_local_mem.sv,
+              hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/mem/VX_sm_sram.sv,
               hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/cache, hw/rtl/interfaces, hw/rtl/VX_kmu.sv,
               hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, sim/simx/dxa, sim/simx/dlmem,
               sim/simx/core, sim/simx/socket, sim/simx/cluster, sim/simx/processor.cpp,
@@ -1277,35 +1178,35 @@ tests:
   - id: dlmem_bulk-g-64k
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_LMEM_LOG_SIZE=17"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g cta -k 2 -n 1 -c 1 -s 65536"
   - id: dlmem_bulk-g-win
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g win -k 2 -n 2"
   - id: dlmem_bulk-g-mc
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 4, l2cache: true}
     args: "-g mc -k 4 -n 1 -M 0x3"
   - id: dlmem_bulk-g-mc-sparse
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 4, l2cache: true}
     args: "-g mc -k 4 -n 1 -M 0xA"
   - id: dlmem_bulk-g-pf
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g pf -k 2 -n 2"
@@ -1314,7 +1215,7 @@ tests:
   - id: dlmem_bulk-g-pf-big
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g pf -P -k 2 -n 2"
@@ -1323,54 +1224,37 @@ tests:
   # per op x type pair into the same pair's destination of rank (r + 1) % K
   # through the window; each element is one DLMEM atomic in the destination's
   # banks and applies complete_tx(element bytes) to its mbarrier. Every pair
-  # (inc and dec with FPAMO), a cluster of 2 on 2 cores and of 4 on 4 cores,
-  # and a window destination on the issuer's own core (rcwin). The host checks
+  # (inc and dec with FPAMO), a cluster of 2 on 2 cores and of 4 on 4 cores.
+  # The host checks
   # every block byte for byte and every mbarrier word.
   - id: dlmem_bulk-g-rc
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g rc -k 2 -n 2"
   - id: dlmem_bulk-g-rc-fpamo
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g rc -k 2 -n 2"
   - id: dlmem_bulk-g-rc-4c
     app: dlmem_bulk
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 4, l2cache: true}
     args: "-g rc -k 4 -n 1"
-  - id: dlmem_bulk-g-rcwin
-    app: dlmem_bulk
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
-    touches: *dlmem_bulk_g_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-g rcwin -k 2 -n 2 -s 48"
-  # rcwin by local pointers: rank r addresses the next rank's block on the
-  # same core, and its mbarrier, at its own base plus the slots' distance.
-  - id: dlmem_bulk-g-rcloc
-    app: dlmem_bulk
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
-    touches: *dlmem_bulk_g_touches
-    shape: {cores: 2, l2cache: true}
-    args: "-g rcloc -k 2 -n 2 -s 48"
   # Parity of the cluster reduction at XLEN 64: timed rounds of a 4 KB
   # add.u32 between two blocks of a SPREAD cluster on two cores, one packet
   # per element, with no fill or dump around them.
   - id: parity-dlmem-bulk-rc
     check: model_parity
     app: dlmem_bulk
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 2, l2cache: true}
     args: "-g rcp -k 2 -n 1"
@@ -1380,8 +1264,7 @@ tests:
   - id: parity-dlmem-bulk-g-mc
     check: model_parity
     app: dlmem_bulk
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dlmem_bulk_g_touches
     shape: {cores: 4, l2cache: true}
     args: "-g mc -k 4 -n 1 -M 0xA"
@@ -1577,15 +1460,15 @@ tests:
   - id: dxa_copy_mcast-cluster
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_mcast_touches [hw/rtl/dxa, hw/rtl/dlmem, hw/rtl/VX_socket.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_cta_dispatch.sv,
-              hw/rtl/core/VX_bar_unit.sv, hw/rtl/mem/VX_local_mem.sv,
+              hw/rtl/core/VX_bar_unit.sv, hw/rtl/mem/VX_sm_sram.sv,
               hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/interfaces, hw/rtl/VX_kmu.sv,
               hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, sim/simx/dxa, sim/simx/dlmem,
               sim/simx/core, sim/simx/socket, sim/simx/cluster, sim/simx/processor.cpp,
-              sim/simx/cta_dispatcher, sim/simx/kmu, sim/simx/mem/local_mem, sim/simx/types.h,
+              sim/simx/cta_dispatcher, sim/simx/kmu, sim/simx/mem/sm_sram, sim/simx/types.h,
               sim/simx/mbar_waiters, sim/simx/amo, sim/simx/barrier_unit, sim/simx/Makefile,
               sw/kernel/include/vx_dxa.h, sw/common/dxa_tmap.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_barrier.h,
@@ -1602,7 +1485,7 @@ tests:
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0x5 -s 4 -d 3"
@@ -1610,14 +1493,14 @@ tests:
   - id: dxa_copy_mcast-cluster-sparseA
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0xA -s 4 -n 2 -d 1"
   - id: dxa_copy_mcast-cluster-noissuer
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0x6 -s 4 -i 3 -d 4 -b 2"
@@ -1625,7 +1508,7 @@ tests:
   - id: dxa_copy_mcast-cluster-one
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0x4 -s 4 -i 1 -b 1"
@@ -1634,7 +1517,7 @@ tests:
   - id: dxa_copy_mcast-cluster-s2
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0xF -s 4 -g 2 -d 5"
@@ -1642,7 +1525,7 @@ tests:
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0x9 -s 4 -i 1 -d 2 -b 8"
@@ -1650,44 +1533,10 @@ tests:
   - id: dxa_copy_mcast-cluster-helper
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0xF -s 4 -H -n 2"
-  # A DEFAULT cluster: every receiver is another slot of the issuer's core.
-  - id: dxa_copy_mcast-cluster-samecore
-    app: dxa_copy_mcast
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dxa_mcast_touches
-    shape: {cores: 4, l2cache: true}
-    args: "-M 0xD -s 4 -p single-core -d 2"
-  # Legacy barrier multicast with a sparse mask: bit j selects the slot
-  # issuer + j, for the data as for the barrier, in a DEFAULT cluster of four
-  # single-warp blocks on one core; non-receivers stay untouched. The dense
-  # mask is the control.
-  - id: dxa_copy_mcast-legacy-sparse5
-    app: dxa_copy_mcast
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dxa_mcast_touches
-    shape: {cores: 4, l2cache: true}
-    args: "-m 0x5"
-  - id: dxa_copy_mcast-legacy-sparseA
-    app: dxa_copy_mcast
-    drivers: [simx, rtlsim]
-    tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dxa_mcast_touches
-    shape: {cores: 4, l2cache: true}
-    args: "-m 0xA -g 2 -d 1"
-  - id: dxa_copy_mcast-legacy-dense
-    app: dxa_copy_mcast
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dxa_mcast_touches
-    shape: {cores: 4, l2cache: true}
-    args: "-m 0xF -d 3"
   # Sixteen threads make a 128-byte DMA word, more than a memory block: the
   # slots start on DMA words, so the block of 448 bytes takes a 512-byte slot,
   # and both multicasts reach each receiver's data and mbarrier or barrier at
@@ -1695,17 +1544,10 @@ tests:
   - id: dxa_copy_mcast-cluster-t16
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mcast_touches
     shape: {cores: 2, threads: 16, l2cache: true}
-    args: "-M 0x3 -s 2 -p single-core -d 2"
-  - id: dxa_copy_mcast-legacy-t16
-    app: dxa_copy_mcast
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-    touches: *dxa_mcast_touches
-    shape: {cores: 2, threads: 16, l2cache: true}
-    args: "-m 0x5 -d 2"
+    args: "-M 0x3 -s 2 -d 2"
   # Parity of the cluster multicast at XLEN 64: one SPREAD cluster of four
   # blocks on four cores, two multicasts into every rank. Every wait is one
   # try_wait, which the receiver's complete_tx wakes: the replay of each beat
@@ -1714,22 +1556,30 @@ tests:
   - id: parity-dxa-mcast-cluster
     check: model_parity
     app: dxa_copy_mcast
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_MBAR_SUSPEND_CYCLES=4096"
     touches: *dxa_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-M 0xF -s 4 -n 2"
+  # Four clusters of two on two hardware clusters, so each engine's multicast
+  # stays inside its own one.
+  - id: dxa_copy_mcast-cluster-2cl
+    app: dxa_copy_mcast
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    touches: *dxa_mcast_touches
+    shape: {clusters: 2, cores: 2, l2cache: true, l3cache: true}
+    args: "-M 0x3 -s 2 -g 4"
   # sgemm2_dxa_mcast on SPREAD clusters: the B column block multicast by rank
   # mask across the cores with vortex::dxa_multicast_cluster_2d.
   - id: sgemm2_dxa_mcast-spread
     app: sgemm2_dxa_mcast
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     touches: &sgemm2_mcast_touches [tests/regression/sgemm2_dxa_mcast, hw/rtl/dxa, hw/rtl/dlmem,
               hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/mem/VX_local_mem.sv, hw/rtl/VX_kmu.sv,
+              hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/VX_kmu.sv,
               hw/rtl/VX_cluster.sv, sim/simx/dxa, sim/simx/dlmem, sim/simx/core, sim/simx/socket,
-              sim/simx/cluster, sim/simx/cta_dispatcher, sim/simx/kmu, sim/simx/mem/local_mem,
+              sim/simx/cluster, sim/simx/cta_dispatcher, sim/simx/kmu, sim/simx/mem/sm_sram,
               sim/simx/types.h, sw/kernel/include/vx_dxa.h, sw/common/dxa_tmap.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dlmem.h, VX_config.toml,
               sw/common/dxa_ref.h, sw/common/dxa_meta.h,
@@ -1744,10 +1594,18 @@ tests:
     app: sgemm2_dxa_mcast
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     touches: *sgemm2_mcast_touches
     shape: {cores: 4, l2cache: true}
     args: "-n32 -t4 -s 2"
+  - id: parity-sgemm2-dxa-mcast
+    check: model_parity
+    app: sgemm2_dxa_mcast
+    tier: nightly
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    touches: *sgemm2_mcast_touches
+    shape: {cores: 4, l2cache: true}
+    args: "-n128 -t4 -s 4"
   # Cluster multicasts that must stop the simulation with the exact message,
   # on a SPREAD cluster of two blocks on four cores: a mask bit past the
   # cluster; a legacy barrier multicast from a SPREAD block; a box that runs
@@ -1845,10 +1703,10 @@ tests:
     drivers: [simx, rtlsim]
     shape: {clusters: 2, cores: 2, l3cache: true}
     args: "-k 2 -l 1024 -n 3"
-  - id: dlmem_load-simd2
+  - id: dlmem_load-lanes16
     app: dlmem_load
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -l 1024 -n 2"
   - id: dlmem_load-w8
@@ -1897,10 +1755,10 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {clusters: 2, cores: 2, l3cache: true}
     args: "-k 2 -n 3"
-  - id: dlmem_atomic-simd2
+  - id: dlmem_atomic-lanes16
     app: dlmem_atomic
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SIMD_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_LSU_LANES=16"
     shape: {cores: 4, l2cache: true}
     args: "-k 4 -n 2"
   - id: dlmem_atomic-w8
@@ -1997,10 +1855,10 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-m wide -n 20"
-  - id: dlmem_amo_order-wide-simd2
+  - id: dlmem_amo_order-wide-lanes16
     app: dlmem_amo_order
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SIMD_WIDTH=2 -DVX_CFG_ISSUE_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_LSU_LANES=16 -DVX_CFG_ISSUE_WIDTH=2"
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-m wide -n 20"
 
@@ -2010,25 +1868,23 @@ tests:
   # barriers. Four clusters of four one-warp blocks fill the four cores at once,
   # so the placement does not depend on the done-event timing. The stores run
   # on two sockets (the crossbar), the loads on four, the atomics on one socket.
-  # Eight lanes per store outrun the store credits and the ingress slots, so
-  # the store cell is bound by the network and holds its fences.
+  # Sixteen lanes per store outrun the store credits and the ingress slots, so
+  # the store cell is bound by the network and holds its fences. 512 bytes per
+  # block give each of the 16 threads the eight words the parity loop needs.
   - id: parity-dlmem-store
     check: model_parity
     app: dlmem_store
-    xlen: [64]
     configs+: "-DVX_CFG_SOCKET_SIZE=2"
-    shape: {cores: 4, threads: 8, l2cache: true}
-    args: "-p -k 4 -n 4"
+    shape: {cores: 4, threads: 16, l2cache: true}
+    args: "-p -k 4 -n 4 -l 512"
   - id: parity-dlmem-load
     check: model_parity
     app: dlmem_load
-    xlen: [64]
     shape: {cores: 4, l2cache: true}
     args: "-p -k 4 -n 4"
   - id: parity-dlmem-atomic
     check: model_parity
     app: dlmem_atomic
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SOCKET_SIZE=4"
     shape: {cores: 4, l2cache: true}
     args: "-p -k 4 -n 4"
@@ -2040,9 +1896,8 @@ tests:
   - id: parity-dlmem-atomic-fence
     check: model_parity
     app: dlmem_atomic
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SOCKET_SIZE=4"
-    shape: {cores: 4}
+    shape: {cores: 4, l2cache: true}
     args: "-p -f -k 4 -n 4"
 
   # The AMO latency probes: fixed loops, no spin, the warp held by .aq and the
@@ -2050,18 +1905,17 @@ tests:
   - id: parity-dlmem-amo-order
     check: model_parity
     app: dlmem_amo_order
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-m lat"
   # amo's .aqrl counter with two LSU lanes: each AMO is split into packets, and
   # the last packet's answer releases the warp.
-  - id: parity-dlmem-amo-aqrl-lanes2
+  - id: parity-dlmem-amo-aqrl-lanes16
     check: model_parity
     app: amo
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_LSU_LANES=2"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_LSU_LANES=16"
     args: "-tamoadd_aqrl"
+    shape: {l2cache: true}
 
   # --- local-access ordering ---
   # A producer lane stores a word into its block's local memory, then releases
@@ -2086,13 +1940,6 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     args: "-m fencebar -d 1 -r 200 -b 8 -w 0 -e 768 -s 1"
-  # Two-lane packets: a release arrives in several packets while DXA beats
-  # hold the banks.
-  - id: lmem_bar_order-simd2
-    app: lmem_bar_order
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SIMD_WIDTH=2"
-    args: "-m bar -d 1 -r 200 -b 8 -w 0 -e 768 -s 1"
   - id: lmem_bar_order-w8
     app: lmem_bar_order
     drivers: [simx, rtlsim]
@@ -2104,14 +1951,14 @@ tests:
     app: lmem_bar_order
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_WARPS=32 -DVX_CFG_NUM_THREADS=8"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_WARPS=32 -DVX_CFG_NUM_THREADS=16"
     shape: {l2cache: true}
     args: "-m bar -d 1 -r 2000 -e 3072 -b 2 -w 0"
   - id: lmem_bar_order-stress-fence
     app: lmem_bar_order
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_WARPS=32 -DVX_CFG_NUM_THREADS=8"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_WARPS=32 -DVX_CFG_NUM_THREADS=16"
     shape: {l2cache: true}
     args: "-m fence -d 1 -r 2000 -e 3072 -b 2 -w 0"
   # The release must also wait for the producer's earlier local atomics and
@@ -2188,7 +2035,7 @@ tests:
   - id: lmem_bar_order-gst-mbar-elect
     app: lmem_bar_order
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_ISSUE_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_ISSUE_WIDTH=2"
     args: "-m mbar -o gst -L -d 1 -r 200 -b 8 -w 0 -e 768 -s 1"
   # Global load buffering (-o gld): the producer's X load is still in flight
   # at its release, which must hold until it is answered (the CTA fence's
@@ -2202,20 +2049,18 @@ tests:
   - id: lmem_bar_order-gld-mbar
     app: lmem_bar_order
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_ISSUE_WIDTH=2"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_ISSUE_WIDTH=2"
     args: "-m mbar -o gld -d 1 -r 200 -b 8 -w 0 -e 768 -s 1"
   # Without DXA the instruction count does not depend on timing; fencebar has
   # no flag polling.
   - id: parity-lmem-bar-order
     check: model_parity
     app: lmem_bar_order
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     args: "-m bar -d 0 -r 100 -b 8 -w 0"
   - id: parity-lmem-bar-order-fence
     check: model_parity
     app: lmem_bar_order
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     args: "-m fencebar -d 0 -r 100 -b 8 -w 0"
   # The producer's X update is an amoswap.d: three bank cycles per lane, and a
@@ -2223,7 +2068,6 @@ tests:
   - id: parity-lmem-bar-order-amo
     check: model_parity
     app: lmem_bar_order
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE"
     args: "-m bar -o amo -d 0 -r 100 -b 8 -w 0"
   # The barrier's CTA fence waits for the producer's global X load (gld), and
@@ -2232,25 +2076,18 @@ tests:
   - id: parity-lmem-bar-order-gld
     check: model_parity
     app: lmem_bar_order
-    xlen: [64]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     args: "-m bar -o gld -d 0 -r 100 -b 8 -w 0"
   - id: parity-lmem-bar-order-gld-fpu
     check: model_parity
     app: lmem_bar_order
-    xlen: [64]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     args: "-m bar -o gld -f -d 0 -r 100 -b 8 -w 0"
-
-  # Illegal knob combinations must stop the build, in SimX (the processor
-  # object) and in the RTL (a Verilator lint of the processor), each with the
-  # exact message. Tagged simx only for cell placement: a driverless case would
-  # open a host cell, whose `-m dlmem` selects every case of the category.
-  - id: reject-rv32
+  - id: reject-maxcluster
     via: script
     driver: simx
-    xlen: [32]
-    env: {EXPECT: "DLMEM requires XLEN 64"}
+    configs+: "-DVX_CFG_NUM_CORES=2 -DVX_CFG_L2_ENABLE -DVX_CFG_DLMEM_MAX_CLUSTER=4"
+    env: {EXPECT: "DLMEM_MAX_CLUSTER must be between 1 and the cores of a cluster"}
     run: &reject_run |
       set -u
       read -r vh vl xl <<< "$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME) $(VERILATOR_PATH) $(XLEN)\n' | make -s -f -)"
@@ -2277,32 +2114,31 @@ tests:
       done
       rm -rf "$tmp"
       exit $fail
-  - id: reject-maxcluster
-    via: script
-    driver: simx
-    configs+: "-DVX_CFG_NUM_CORES=2 -DVX_CFG_DLMEM_MAX_CLUSTER=4"
-    env: {EXPECT: "DLMEM_MAX_CLUSTER must be between 1 and the cores of a cluster"}
-    run: *reject_run
   - id: reject-lmem19
     via: script
     driver: simx
     configs+: "-DVX_CFG_LMEM_LOG_SIZE=19"
-    env: {EXPECT: "DLMEM requires a local memory of at most 256 KB"}
+    env: {EXPECT: "the shared memory is 256 KB per SM: VX_CFG_LMEM_LOG_SIZE must be 18"}
+    run: *reject_run
+  - id: reject-lmem17
+    via: script
+    driver: simx
+    configs+: "-DVX_CFG_LMEM_LOG_SIZE=17"
+    env: {EXPECT: "the shared memory is 256 KB per SM: VX_CFG_LMEM_LOG_SIZE must be 18"}
     run: *reject_run
   - id: reject-socketmult
     via: script
     driver: simx
-    configs+: "-DVX_CFG_NUM_CORES=3 -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_NUM_CORES=3 -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     env: {EXPECT: "DLMEM requires NUM_CORES to be a multiple of SOCKET_SIZE"}
     run: *reject_run
 
-  # E12: the H100 SM path (VX_CFG_H100_SM_ENABLE); expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
+  # The SM's memory path; expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
   - id: sm_port-inject
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 32, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2312,9 +2148,8 @@ tests:
   - id: sm_port-eject
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, warps: 32, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2324,9 +2159,8 @@ tests:
   - id: sm_port-pkt1s
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 32, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2336,9 +2170,8 @@ tests:
   - id: sm_port-ld
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 32, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2348,9 +2181,8 @@ tests:
   - id: sm_port-atom
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 32, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2360,9 +2192,8 @@ tests:
   - id: sm_port-mix
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 32, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2371,9 +2202,8 @@ tests:
     args: "-m 9"
   - id: model_parity-sm-egress
     check: model_parity
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 4, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2382,9 +2212,8 @@ tests:
     args: "-m 0,1,4"
   - id: model_parity-sm-ld-atom
     check: model_parity
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 4, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2394,9 +2223,8 @@ tests:
   # The serialiser's mask flit and SM-to-SM messages beside global lines on one link.
   - id: model_parity-sm-flit
     check: model_parity
-    xlen: [64]
     app: sm_port
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 4, threads: 32}
     touches: [VX_config.toml, hw/rtl/mem/VX_sm_port.sv, hw/rtl/mem/VX_sm_ingress.sv, hw/rtl/dlmem, sim/simx/mem/sm_port.h,
             sim/simx/dlmem, sw/common/sm_port_ref.h, tests/regression/sm_port]
@@ -2406,9 +2234,8 @@ tests:
   - id: sm_hol
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: sm_hol
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_DLMEM_ENABLE"
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 2, warps: 4, threads: 32}
     touches: [VX_config.toml, hw/rtl/mem/VX_sm_port.sv, hw/rtl/mem/VX_sm_l1.sv, sim/simx/mem/sm_port.h,
             sim/simx/mem/sm_l1.cpp, sim/simx/lsu_unit.cpp, tests/regression/sm_hol]
@@ -2416,9 +2243,8 @@ tests:
   - id: org-dlmem_store
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: dlmem_store
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE"
+    configs: ""
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2428,9 +2254,8 @@ tests:
   - id: org-dlmem_load
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: dlmem_load
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE"
+    configs: ""
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2440,9 +2265,8 @@ tests:
   - id: org-dlmem_atomic
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: dlmem_atomic
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2452,9 +2276,8 @@ tests:
   - id: org-dlmem_bulk
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: dlmem_bulk
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2464,9 +2287,8 @@ tests:
   - id: org-dlmem_st_async
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: dlmem_st_async
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -2476,9 +2298,8 @@ tests:
   - id: org-dlmem_stress-w32
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: dlmem_stress
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_SOCKET_SIZE=2"
     shape: {cores: 2, warps: 32, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,

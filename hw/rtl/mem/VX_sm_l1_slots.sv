@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // The L1's slot pool on the unified array, cycle for cycle the pool half of
@@ -352,4 +350,3 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif // VX_CFG_H100_SM_ENABLE

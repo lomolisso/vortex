@@ -60,12 +60,10 @@ import VX_fpu_pkg::*;
     input wire [`VX_CFG_XLEN-1:0]       req_src,
     output wire [`VX_CFG_XLEN-1:0]      read_data,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // the launch's cluster shape, requested local-memory size and explicit-cluster flag
     input wire [2:0][CLUSTER_SIZE_W-1:0] launch_cluster_dim,
     input wire [`VX_CFG_LMEM_LOG_SIZE:0] launch_lmem_size,
     input wire                          launch_cluster_explicit,
-`endif
 
     // Host performance-counter reads
     input wire [7:0]                    dcr_mpm_class,
@@ -98,12 +96,8 @@ import VX_fpu_pkg::*;
     localparam LIVE_LMEM_ADDR   = 20;
     localparam LIVE_CLUSTER     = 21;
     localparam LIVE_ENTRY       = 22;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     localparam LIVE_CLUSTER_RANK = 23;
     localparam NUM_LIVE         = 24;
-`else
-    localparam NUM_LIVE         = 23;
-`endif
 
     // Writable CSRs
     localparam WR_MSCRATCH      = 0;
@@ -171,7 +165,6 @@ import VX_fpu_pkg::*;
             `VX_CSR_CTA_LMEM_ADDR   : live_sel_w[LIVE_LMEM_ADDR] = 1;
             `VX_CSR_CTA_CLUSTER_SIZE: live_sel_w[LIVE_CLUSTER] = 1;
             `VX_CSR_CTA_ENTRY       : live_sel_w[LIVE_ENTRY] = 1;
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             `VX_CSR_CTA_CLUSTER_RANK: live_sel_w[LIVE_CLUSTER_RANK] = 1;
             // written by the host while the device is idle, so stable within a launch
             `VX_CSR_CTA_CLUSTER_DIM_X: stable_w = `VX_CFG_XLEN'(launch_cluster_dim[0]);
@@ -179,7 +172,6 @@ import VX_fpu_pkg::*;
             `VX_CSR_CTA_CLUSTER_DIM_Z: stable_w = `VX_CFG_XLEN'(launch_cluster_dim[2]);
             `VX_CSR_CTA_LMEM_SIZE    : stable_w = `VX_CFG_XLEN'(launch_lmem_size);
             `VX_CSR_CTA_CLUSTER_FLAGS: stable_w = `VX_CFG_XLEN'(launch_cluster_explicit);
-        `endif
 
             `VX_CSR_WARP_ID    : stable_w = `VX_CFG_XLEN'(req_wid);
             `VX_CSR_CORE_ID    : stable_w = `VX_CFG_XLEN'(CORE_ID);
@@ -289,9 +281,7 @@ import VX_fpu_pkg::*;
     assign live_src[LIVE_LMEM_ADDR] = `VX_CFG_XLEN'(sched_csr_if.cta_csrs.lmem_addr);
     assign live_src[LIVE_CLUSTER]   = `VX_CFG_XLEN'(sched_csr_if.cta_csrs.cluster_size);
     assign live_src[LIVE_ENTRY]     = `VX_CFG_XLEN'(to_fullPC(sched_csr_if.cta_csrs.entry));
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign live_src[LIVE_CLUSTER_RANK] = `VX_CFG_XLEN'(sched_csr_if.cta_csrs.cluster_rank);
-`endif
 
     reg [`VX_CFG_XLEN-1:0] live_data;
     always @(*) begin

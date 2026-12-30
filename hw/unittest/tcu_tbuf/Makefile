@@ -15,13 +15,11 @@ SRCS += $(SRC_DIR)/main.cpp
 
 DBG_TRACE_FLAGS := -DDBG_TRACE_TCU
 
-# The tile buffers read operands through H100 wgmma descriptors: the shape the
-# knob requires (one warpgroup of 4 blocks, 32 threads, a 256 KB local memory).
+# The tile buffers read operands through H100 wgmma descriptors: the shape
+# WGMMA requires (one warpgroup of 4 blocks, 32 threads, a 256 KB local memory).
 H100_CONFIGS := -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 \
-	-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE \
-	-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE \
-	-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE \
-	-DVX_CFG_TCU_H100_ENABLE
+	-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE \
+	-DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE
 CONFIGS += $(H100_CONFIGS)
 
 RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/tcu/VX_tcu_pkg.sv

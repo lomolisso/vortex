@@ -10,18 +10,18 @@ bb() { ./ci/blackbox.sh --driver=simx --app=demo --args=-n4 "$@"; }
 perf() { grep -a '^PERF: instrs=' "$1"; }
 lock=sw/runtime/.build.lock
 
-for t in 2 8; do bb --threads=$t > "$tmp/alone$t" 2>&1; check "$t threads alone" $?; done
-[ -n "$(perf "$tmp/alone2")" ] && [ "$(perf "$tmp/alone2")" != "$(perf "$tmp/alone8")" ]
+for t in 16 32; do bb --threads=$t > "$tmp/alone$t" 2>&1; check "$t threads alone" $?; done
+[ -n "$(perf "$tmp/alone16")" ] && [ "$(perf "$tmp/alone16")" != "$(perf "$tmp/alone32")" ]
 check "the two configurations differ in cycles" $?
 
-bb --threads=2 > "$tmp/both2" 2>&1 & a=$!
-bb --threads=8 > "$tmp/both8" 2>&1 & b=$!
-wait $a; check "2 threads beside 8" $?
-wait $b; check "8 threads beside 2" $?
-for t in 2 8; do
+bb --threads=16 > "$tmp/both16" 2>&1 & a=$!
+bb --threads=32 > "$tmp/both32" 2>&1 & b=$!
+wait $a; check "16 threads beside 32" $?
+wait $b; check "32 threads beside 16" $?
+for t in 16 32; do
     [ "$(perf "$tmp/alone$t")" = "$(perf "$tmp/both$t")" ]; check "$t threads: same cycles as alone" $?
 done
-[ "$(cat "$tmp/both2" "$tmp/both8" | grep -c 'blackbox: waiting for')" -eq 1 ]
+[ "$(cat "$tmp/both16" "$tmp/both32" | grep -c 'blackbox: waiting for')" -eq 1 ]
 check "exactly one of the two waited" $?
 
 # With the folder held by someone else. The driver is built beforehand, so that
@@ -32,7 +32,7 @@ check "the same build again has nothing left to compile" $?
 exec 8>>$lock; flock 8
 timeout 60 make -C sw/runtime/simx > "$tmp/make" 2>&1 8>&-; [ $? -eq 124 ]
 check "a direct driver build waits" $?
-timeout 600 ./ci/blackbox.sh --driver=simx --app=demo --args=-n4 --threads=2 --nohup > "$tmp/nohup" 2>&1 8>&-
+timeout 600 ./ci/blackbox.sh --driver=simx --app=demo --args=-n4 --threads=16 --nohup > "$tmp/nohup" 2>&1 8>&-
 check "a --nohup build does not wait" $?
 exec 8>&-
 timeout 600 make -C sw/runtime/simx > "$tmp/make" 2>&1

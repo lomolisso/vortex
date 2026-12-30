@@ -20,7 +20,6 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     input wire reset,
 
     VX_gbar_bus_if.slave gbar_bus_if
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // CTA_DONE events and cluster-barrier arrivals, forwarded to the cluster's
     // gang unit, which always takes them
     , output wire                  evt_valid
@@ -32,7 +31,6 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     , input  wire [GANG_ID_W-1:0]  rel_gang
     , input  wire                  rel_epoch
     , output wire                  rel_ready
-`endif
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
@@ -50,13 +48,11 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     wire req_file  = gbar_bus_if.req_valid && gbar_bus_if.req_ready;
     wire rsp_fire  = gbar_bus_if.rsp_valid && gbar_bus_if.rsp_ready;
     wire rsp_stall = gbar_bus_if.rsp_valid && ~gbar_bus_if.rsp_ready;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A release takes the response register when no barrier completes into it.
     wire bar_completing = req_file && (gbar_bus_if.req_data.kind == GBAR_KIND_BAR)
                        && (active_barrier_count[NC_WIDTH-1:0] == gbar_bus_if.req_data.size_m1);
     wire rel_fire = rel_valid && rel_ready;
     assign rel_ready = (~rsp_valid || rsp_fire) && ~bar_completing;
-`endif
 
     always @(posedge clk) begin
         if (reset) begin
@@ -66,14 +62,10 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
             if (rsp_fire) begin
                 rsp_valid <= 0;
             end
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             if (rel_fire) begin
                 rsp_valid <= 1;
             end
             if (req_file && (gbar_bus_if.req_data.kind == GBAR_KIND_BAR)) begin
-        `else
-            if (req_file) begin
-        `endif
                 if (active_barrier_count[NC_WIDTH-1:0] == gbar_bus_if.req_data.size_m1) begin
                     barrier_masks[req_id] <= '0;
                     rsp_valid  <= 1;
@@ -91,7 +83,6 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     // response broadcast
     assign gbar_bus_if.rsp_valid = rsp_valid;
     assign gbar_bus_if.rsp_data.id = rsp_bar_id;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     reg                 rsp_kind_r;
     reg [GANG_ID_W-1:0] rsp_gang_r;
     reg                 rsp_epoch_r;
@@ -139,11 +130,9 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     `RUNTIME_ASSERT(~req_file || (gbar_bus_if.req_data.kind == GBAR_KIND_BAR) || (gbar_bus_if.req_data.kind == GBAR_KIND_CTA_DONE)
                  || (gbar_bus_if.req_data.kind == GBAR_KIND_CBAR),
         ("%t: %s unknown request kind %0d", $time, INSTANCE_ID, gbar_bus_if.req_data.kind))
-`endif
 
 `ifdef DBG_TRACE_GBAR
     always @(posedge clk) begin
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         if (req_file && (gbar_bus_if.req_data.kind == GBAR_KIND_CTA_DONE)) begin
             `TRACE(2, ("%t: %s cta-done: core_id=%0d, slot=%0d, gang=%0d, epoch=%0d\n",
                 $time, INSTANCE_ID, gbar_bus_if.req_data.core_id, gbar_bus_if.req_data.slot,
@@ -158,9 +147,6 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
             `TRACE(2, ("%t: %s cluster-release: gang=%0d, epoch=%0d\n", $time, INSTANCE_ID, rel_gang, rel_epoch))
         end
         if (req_file && (gbar_bus_if.req_data.kind == GBAR_KIND_BAR)) begin
-    `else
-        if (req_file) begin
-    `endif
             `TRACE(2, ("%t: %s arrive: bar_id=%0d, size=%0d, core_id=%0d\n",
                 $time, INSTANCE_ID, gbar_bus_if.req_data.id, gbar_bus_if.req_data.size_m1, gbar_bus_if.req_data.core_id))
         end

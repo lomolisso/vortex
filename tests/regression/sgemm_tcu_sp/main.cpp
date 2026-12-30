@@ -1076,10 +1076,6 @@ int main(int argc, char *argv[]) {
           cfg::m_steps, cfg::n_steps, cfg::k_steps);
       printf("Matrix: M=%u N=%u K=%u, Grid=%ux%u\n",
           M, N, K, M/cfg::tileM, N/cfg::tileN);
-#ifdef VX_CFG_TCU_SPARSE_ENABLE
-      printf("Sparse: meta_cols=%u per_warp_depth=%u\n",
-          cfg::meta_cols, cfg::per_warp_depth);
-#endif
 
       struct ErrInfo {
         uint32_t idx, m, n;
@@ -1230,7 +1226,7 @@ int main(int argc, char *argv[]) {
   if (errors != 0) {
     std::cout << "Found " << std::dec << errors << " / " << sizeC << " errors!" << std::endl;
     std::cout << "FAILED!" << std::endl;
-    return errors;
+    return errors ? 1 : 0;
   }
 
   std::cout << "PASSED!" << std::endl;

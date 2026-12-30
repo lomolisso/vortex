@@ -173,7 +173,6 @@ void Operands::fetch_operands(instr_trace_t* trace) {
   for (uint32_t i = 0; i < NUM_SRC_REGS; ++i) {
     if (trace->src_regs[i].type == RegType::None)
       continue;
-#ifdef VX_CFG_H100_FE_ENABLE
     if (trace->src_regs[i].type == RegType::Uniform) {
       opc->read_ur(trace->src_data[i], trace->wid, trace->src_regs[i].idx, (trace->instr_ptr->get_ur_quad() >> i) & 1);
 #if (VX_CFG_FLEN == 32)
@@ -187,8 +186,6 @@ void Operands::fetch_operands(instr_trace_t* trace) {
             << std::dec << " (#" << trace->uuid << ")");
       continue;
     }
-#endif
-#line 176
     opc->read_src(trace->src_data[i], trace->wid, i, trace->src_regs[i]);
     // Per-instruction trace line consumed by ci/trace_csv.py to match
     // each Src to its uuid.

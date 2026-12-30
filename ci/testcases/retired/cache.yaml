@@ -1,0 +1,108 @@
+# Cases of cache whose design is no longer in the tree. Not loaded by ci/testcase.py.
+category: cache
+defaults:
+  xlen:
+  - 32
+  - 64
+  tier: smoke
+tests:
+- id: demo-1
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: demo
+  configs: -DLMEM_DISABLE
+  flags: --perf=1
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: demo-2
+  via: blackbox
+  drivers:
+  - simx
+  app: demo
+  configs: -DLMEM_DISABLE
+  flags: --perf=1
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: sgemm-1
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm
+  configs: -DICACHE_DISABLE -DDCACHE_DISABLE -DLMEM_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: sgemm-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm
+  configs: -DICACHE_DISABLE -DDCACHE_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: sgemm-3
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm
+  configs: -DDCACHE_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: sgemm-4
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm
+  configs: -DICACHE_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: io_addr-1
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: io_addr
+  configs: -DVX_CFG_L1_LINE_SIZE={xsize}
+  retired: L1 line of one word
+- id: io_addr-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: io_addr
+  configs: -DVX_CFG_L1_LINE_SIZE={xsize} -DICACHE_DISABLE -DDCACHE_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: io_addr-3
+  via: blackbox
+  drivers:
+  - simx
+  app: io_addr
+  configs: -DVX_CFG_L1_LINE_SIZE={xsize}
+  retired: L1 line of one word
+- id: sgemm-5
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: sgemm
+  configs: -DVX_CFG_L1_LINE_SIZE={xsize} -DLMEM_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: sgemm-6
+  via: blackbox
+  drivers:
+  - simx
+  app: sgemm
+  configs: -DVX_CFG_L1_LINE_SIZE={xsize} -DLMEM_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect
+- id: mstress-1
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: mstress
+  configs: -DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_DIRTYBYTES=0 -DVX_CFG_DCACHE_NUM_WAYS=4
+  retired: write-back L1
+- id: mstress-2
+  via: blackbox
+  drivers:
+  - rtlsim
+  app: mstress
+  configs: -DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_DIRTYBYTES=1 -DVX_CFG_DCACHE_NUM_WAYS=4
+  retired: write-back L1
+- id: mstress-3
+  via: blackbox
+  drivers:
+  - simx
+  app: mstress
+  configs: -DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_NUM_WAYS=4
+  retired: write-back L1

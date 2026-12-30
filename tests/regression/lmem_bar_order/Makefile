@@ -3,7 +3,6 @@ include $(ROOT_DIR)/config.mk
 
 # The local-access ordering guarded here is a DLMEM-device property, and DXA
 # copies are what keep the banks busy.
-CONFIGS := $(if $(findstring -DVX_CFG_EXT_DLMEM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_DLMEM_ENABLE)
 CONFIGS := $(if $(findstring -DVX_CFG_EXT_DXA_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_DXA_ENABLE)
 
 PROJECT := lmem_bar_order

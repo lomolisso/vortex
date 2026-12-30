@@ -19,14 +19,12 @@
 
 namespace vortex {
 
-// The containers that can own an execution domain. H100 builds run each GPC
-// (its CPCs, TPCs, SMs, L1s, L2, gang table and DLMEM crossbar) as one
-// domain; other builds keep one domain per socket. Domain 0 holds the memory
+// The containers that can own an execution domain. Each GPC (its CPCs, TPCs,
+// SMs, L1s, L2, gang table and DLMEM crossbar) runs as one domain. Domain 0 holds the memory
 // side, the KMU and its admission mirrors.
 enum class DomainLevel { Gpc, Socket };
 
-inline constexpr DomainLevel kDomainLevel =
-  VX_CFG_H100_ORG_ENABLED ? DomainLevel::Gpc : DomainLevel::Socket;
+inline constexpr DomainLevel kDomainLevel = DomainLevel::Gpc;
 
 static_assert(VX_CFG_DOMAIN_BOUNDARY_DELAY >= 1,
               "VX_CFG_DOMAIN_BOUNDARY_DELAY must be at least one cycle");

@@ -45,7 +45,8 @@ constexpr uint32_t ROW_BITS    = 8; // VX_mbar_waiters_top ROW_WIDTH
 constexpr uint32_t WID_BITS    = 8;
 
 static_assert(NUM_WARPS <= 32, "the unlock mask is read as 32 bits");
-static_assert(NUM_BANKS <= 8, "event lanes are packed in 64 bits");
+static_assert(NUM_BANKS <= 32, "event valids are packed in 32 bits");
+static_assert(ROW_BITS == 8 && WID_BITS == 8, "event lanes are written as bytes");
 static_assert(NUM_RETIRES <= 8, "retire lanes are packed in 64 bits");
 
 using Mask = uint32_t;
@@ -243,12 +244,13 @@ public:
 private:
   void drive(const Inputs& in) {
     auto* t = sim_.operator->();
-    uint64_t ev = 0, ef = 0, ew = 0, er = 0, rv = 0, rw = 0;
+    uint64_t ev = 0, ef = 0, rv = 0, rw = 0;
+    std::array<uint8_t, NUM_BANKS> ew{}, er{};
     for (uint32_t b = 0; b < NUM_BANKS; ++b) {
       ev = pack_bits(in.evt[b].valid, b, 1, ev);
       ef = pack_bits(in.evt[b].flip, b, 1, ef);
-      ew = pack_bits(in.evt[b].wid, b * WID_BITS, WID_BITS, ew);
-      er = pack_bits(in.evt[b].row, b * ROW_BITS, ROW_BITS, er);
+      ew[b] = uint8_t(in.evt[b].wid);
+      er[b] = uint8_t(in.evt[b].row);
     }
     for (uint32_t i = 0; i < NUM_RETIRES; ++i) {
       rv = pack_bits(in.ret[i].valid, i, 1, rv);
@@ -256,8 +258,10 @@ private:
     }
     t->evt_valid = ev;
     t->evt_flip = ef;
-    t->evt_wid = ew;
-    t->evt_row = er;
+    // the port is an integer or a word array, by bank count
+    static_assert(sizeof(t->evt_wid) >= NUM_BANKS && sizeof(t->evt_row) >= NUM_BANKS, "one byte per bank");
+    std::memcpy(&t->evt_wid, ew.data(), NUM_BANKS);
+    std::memcpy(&t->evt_row, er.data(), NUM_BANKS);
     t->retire_valid = rv;
     t->retire_wid = rw;
   }

@@ -58,10 +58,6 @@ namespace sb = vortex::smem_bank_ref;
     exit(-1);                                                   \
   } while (false)
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "l1_sector tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t LINE = VX_CFG_DCACHE_LINE_SIZE;
 uint64_t miss_thr = 0;     // calibrate_miss_thr()
 
@@ -541,19 +537,12 @@ static void run_mode(int mode, std::vector<uint64_t>& out) {
     uint64_t a = data_base + 8192, b = data_base + 16384, c = data_base + 24576, d = data_base + 32768;
     ops.push_back({OP_LOAD, a}); ops.push_back({OP_FENCE_GPU, 0}); ops.push_back({OP_TIMED, a});
     ops.push_back({OP_LOAD, b}); ops.push_back({OP_FENCE_CLUSTER, 0}); ops.push_back({OP_TIMED, b});
-#if VX_CFG_EXT_DLMEM_ENABLED
     ops.push_back({OP_LOAD, c}); ops.push_back({OP_FENCE_CTA, 0}); ops.push_back({OP_TIMED, c});
-#endif
     ops.push_back({OP_LOAD, d});
     auto r = run_ops(ops, out);
     verdict_bool("ld A; gpu fence -> ld A", r[2] <= miss_thr, false, r[2]);
     verdict_bool("ld B; cluster fence -> ld B", r[5] <= miss_thr, false, r[5]);
-#if VX_CFG_EXT_DLMEM_ENABLED
     verdict_bool("ld C; cta fence -> ld C", r[8] <= miss_thr, true, r[8]);
-#else
-    (void)c;
-    std::cout << "  (cta fence: DLMEM builds only)" << std::endl;
-#endif
     auto r2 = run_ops({{OP_TIMED, d}}, out);
     verdict_bool("ld D; next kernel -> ld D", r2[0] <= miss_thr, false, r2[0]);
     break;

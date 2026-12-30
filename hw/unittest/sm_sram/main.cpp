@@ -34,10 +34,6 @@
 
 using namespace sm_sram_cases;
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "sm_sram tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t clog2(uint32_t n) { return n <= 1 ? 0 : 1 + clog2((n + 1) / 2); }
 
 constexpr uint32_t NB         = VX_CFG_NUM_LSU_BLOCKS;
@@ -131,11 +127,7 @@ public:
   // The package's stage counts against the formulas the cases' goldens use.
   bool pipe_consts_ok() {
     auto* t = sim_.operator->();
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     const bool dlmem = true;
-#else
-    const bool dlmem = false;
-#endif
     const uint32_t lmem = vortex::smem_bank_ref::smem_pipe_stages(VX_CFG_NUM_OPCS, dlmem);
     const uint32_t l1 = vortex::l1_slot_ref::l1_pipe_stages(VX_CFG_NUM_OPCS);
     const uint32_t l1m = vortex::l1_slot_ref::l1_miss_pipe_stages(VX_CFG_NUM_OPCS);
@@ -412,13 +404,11 @@ public:
       }
       ev.push_back(e);
     }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     for (uint32_t k = 0; k < VX_CFG_LMEM_NUM_BANKS; ++k) {
       if (get_bits(t->mbar_evt_valid, k, 1))
         ev.push_back({EV_MBAR, k, (uint32_t)get_bits(t->mbar_evt_row, k * ROW_BITS, ROW_BITS), true,
                       (uint32_t)get_bits(t->mbar_evt_flip, k, 1)});
     }
-#endif
     for (uint32_t k = 0; k < 3; ++k) {
       if (get_bits(t->acc_commit_valid, k, 1))
         ev.push_back({EV_COMMIT, k, 0, true, (uint32_t)get_bits(t->acc_commit_cnt, k * CNT_BITS, CNT_BITS)});
@@ -523,30 +513,75 @@ private:
   std::map<uint32_t, uint32_t> cpa_mask_;
 };
 
+// One erroneous atomic on word 0 of the bench's mbarrier words; the array must abort the run.
+static int negative(RtlDriver& d, const std::string& kind) {
+  Req init, op;
+  init.kind = K_ST;
+  init.mask = 1;
+  init.bytes = 8;
+  init.own = true;
+  init.addr[0] = MBAR_BASE;
+  init.val[0] = mbr::init(kind == "dropzero" ? 2 : 1);
+  op = init;
+  op.kind = K_MBAR;
+  op.mop = mbr::OP_ARRIVE;
+  op.val[0] = 1;
+  if (kind == "underflow") {
+    op.val[0] = 2;
+  } else if (kind == "txrange") {
+    op.mop = mbr::OP_EXPECT_TX;
+    op.val[0] = uint64_t(mbr::TX_MAX) + 1;
+  } else if (kind == "nocomplete") {
+    op.val[0] = mbr::FLAG_NOCOMPLETE | 1;
+  } else if (kind == "dropzero") {
+    op.val[0] = mbr::FLAG_DROP | 2;
+  } else if (kind == "align") {
+    op.bytes = 4;
+#ifdef VX_CFG_EXT_FPAMO_ENABLE
+  } else if (kind == "fpsite") {
+    op.mop = 0x12;  // AMO_OP_FADD
+    op.bytes = 4;
+#endif
+  } else {
+    std::printf("unknown --neg=%s\n", kind.c_str());
+    return 2;
+  }
+  d.push(0, init, 0);
+  for (int i = 0; i < 40; ++i)
+    d.cycle();
+  std::printf("neg %s: the array's assert must abort the run here\n", kind.c_str());
+  std::fflush(stdout);
+  d.push(0, op, 1);
+  for (int i = 0; i < 100; ++i)
+    d.cycle();
+  std::printf("FAILED: neg %s did not abort\n", kind.c_str());
+  return 1;
+}
+
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   uint32_t seed = 1, nrand = 2000;
   const char* csv_path = nullptr;
   bool unified = false, directed = false;
+  std::string neg;
   for (int i = 1; i < argc; ++i) {
     if (!strncmp(argv[i], "--seed=", 7)) seed = (uint32_t)atoi(argv[i] + 7);
     else if (!strncmp(argv[i], "--random=", 9)) nrand = (uint32_t)atoi(argv[i] + 9);
     else if (!strncmp(argv[i], "--csv=", 6)) csv_path = argv[i] + 6;
     else if (!strcmp(argv[i], "--unified")) unified = true;
     else if (!strcmp(argv[i], "--directed")) directed = true;
+    else if (!strncmp(argv[i], "--neg=", 6)) neg = argv[i] + 6;
     else if (!strncmp(argv[i], "+", 1)) continue;
-    else { std::printf("usage: %s [--seed=N] [--random=N] [--csv=file] [--unified] [--directed]\n", argv[0]); return 2; }
+    else { std::printf("usage: %s [--seed=N] [--random=N] [--csv=file] [--unified] [--directed] [--neg=kind]\n", argv[0]); return 2; }
   }
   Verilated::commandArgs(argc, argv);
   FILE* csv = csv_path ? std::fopen(csv_path, "w") : nullptr;
   std::printf("sm_sram (RTL): %u blocks x %u lanes, banks %u x %u B, seed %u\n", NB, NL, VX_CFG_LMEM_NUM_BANKS,
               VX_CFG_LMEM_BANK_BYTES, seed);
   RtlDriver d;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
+  if (!neg.empty())
+    return negative(d, neg);
   const bool lacc_ok = true;
-#else
-  const bool lacc_ok = false;
-#endif
   Runner<RtlDriver, WORD_SIZE> run(d, NL, NB, csv, lacc_ok);
   int rc = run.run(seed, nrand, unified, directed);
   if (!d.pipe_consts_ok())

@@ -8,7 +8,7 @@
 //   -m fencebar  vx_fence() and then the group barrier, with no polling
 //   -m rl        amoswap.d.rl of a flag the consumers poll (needs the A extension)
 //   -m mbar      an mbarrier arrive by every producer lane on an object the
-//                consumers wait on (-o gst only; needs a VX_CFG_EXT_MBAR_ENABLE build)
+//                consumers wait on (-o gst only)
 //   -o st        the producer stores the round into X (default)
 //   -o amo       the producer swaps the round into X with amoswap.d (needs A)
 //   -o ld        load buffering: the producer loads X before its ordering point
@@ -248,11 +248,6 @@ int main(int argc, char** argv) {
 
   if (!(isa & VX_ISA_EXT_DLMEM) || !(isa & VX_ISA_EXT_DXA)) {
     std::printf("Error: the device needs DLMEM and DXA\nFAILED!\n");
-    cleanup();
-    return 1;
-  }
-  if (mode == MODE_MBAR && !VX_CFG_EXT_MBAR_ENABLED) {
-    std::printf("Error: -m mbar needs a VX_CFG_EXT_MBAR_ENABLE build\nFAILED!\n");
     cleanup();
     return 1;
   }

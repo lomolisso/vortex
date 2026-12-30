@@ -42,7 +42,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     VX_raster_launch_if.slave   raster_launch_if[1],
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Gang table sideband with the chip's cluster admission (VX_cta_admit).
     input  wire                 gang_mode,
     input  wire                 alloc_valid,
@@ -52,7 +51,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     output wire                 done_valid,
     output dlmem_cta_done_t     done_data,
     output wire [DLMEM_NUM_GANGS-1:0] rel_pend,
-`endif
 
 `ifdef VX_CFG_VM_ENABLE
     // Device MMU sideband from the top DCR surface.
@@ -115,9 +113,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     assign kmu_arb_in_if[0].kind  = kmu_bus_if[0].kind;
     assign kmu_arb_in_if[0].eop   = kmu_bus_if[0].eop;
     assign kmu_arb_in_if[0].dest  = kmu_bus_if[0].dest;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign kmu_arb_in_if[0].pin   = kmu_bus_if[0].pin;
-`endif
     assign kmu_bus_if[0].ready    = kmu_arb_in_if[0].ready;
 
     assign kmu_arb_in_if[1].valid = raster_kmu_bus_if[0].valid;
@@ -125,9 +121,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     assign kmu_arb_in_if[1].kind  = raster_kmu_bus_if[0].kind;
     assign kmu_arb_in_if[1].eop   = raster_kmu_bus_if[0].eop;
     assign kmu_arb_in_if[1].dest  = raster_kmu_bus_if[0].dest;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign kmu_arb_in_if[1].pin   = raster_kmu_bus_if[0].pin;
-`endif
     assign raster_kmu_bus_if[0].ready = kmu_arb_in_if[1].ready;
 
     // Merge {compute, raster} onto one launch stream (fan-in message lock), then
@@ -160,7 +154,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .bus_in_if  (cluster_merged_kmu_if),
         .bus_out_if (per_socket_kmu_bus_if)
     );
-`elsif VX_CFG_EXT_DLMEM_ENABLE
+`else
     // The gang table beside the gbar unit; placed beats arrive pinned from the
     // chip's admission and are routed by `dest`.
     wire             gang_busy;
@@ -210,18 +204,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .bus_in_if  (kmu_bus_if),
         .bus_out_if (per_socket_kmu_bus_if)
     );
-`else
-    VX_kmu_bus_arb #(
-        .NUM_INPUTS (1),
-        .NUM_OUTPUTS (NUM_SOCKETS),
-        .DEST_LSB   (KMU_DEST_LSB_CLUSTER),
-        .OUT_BUF    ((NUM_SOCKETS > 1) ? 3 : 0)
-    ) kmu_arb (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_in_if  (kmu_bus_if),
-        .bus_out_if (per_socket_kmu_bus_if)
-    );
 `endif
 
     VX_gbar_bus_if per_socket_gbar_bus_if[NUM_SOCKETS]();
@@ -244,7 +226,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .clk         (clk),
         .reset       (reset),
         .gbar_bus_if (gbar_bus_if)
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         , .evt_valid   (gang_evt_valid)
         , .evt_kind    (gang_evt_kind)
         , .evt_data    (gang_evt_data)
@@ -253,7 +234,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         , .rel_gang    (gang_rel_gang)
         , .rel_epoch   (gang_rel_epoch)
         , .rel_ready   (gang_rel_ready)
-    `endif
     );
 
     // L2 input buses (socket ports + cluster-resident gfx cache ports)
@@ -356,51 +336,33 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `endif
 
 `ifdef VX_CFG_NOC_ADAPTER_ENABLE
-    // Sockets reach the L2 as packets over credited links. A requester is what
-    // orders its own stores: a socket's L1, or an SM.
-`ifdef VX_CFG_H100_SM_ENABLE
-    localparam NOC_RQST_PORTS = 1;
-`else
-    localparam NOC_RQST_PORTS = L1_MEM_PORTS;
-`endif
-    localparam NOC_RQSTS      = L2_SOCKET_REQS / NOC_RQST_PORTS;
-    localparam NOC_RQST_CORES = (NUM_SOCKETS * `VX_CFG_SOCKET_SIZE) / NOC_RQSTS;
+    // SMs reach the L2 as packets over credited links, each through its own port.
+    wire [L2_SOCKET_REQS-1:0] noc_busy;
 
-    // Over several ports the L1 sends a fence without waiting for older stores
-    // in the other ports' output buffers, and a slow link keeps them there.
-    `STATIC_ASSERT((NOC_RQST_PORTS == 1) || (`VX_CFG_NOC_LINK_SER * `VX_CFG_NOC_LINK_CLK_DIV <= `VX_CFG_NOC_LINK_CLK_MUL),
-        ("network adapters: a requester with several memory ports needs links of a flit per cycle, or its fence passes older stores"))
-
-    wire [NOC_RQSTS-1:0] noc_busy;
-
-    for (genvar r = 0; r < NOC_RQSTS; ++r) begin : g_noc_path
+    for (genvar r = 0; r < L2_SOCKET_REQS; ++r) begin : g_noc_path
         VX_mem_bus_if #(
             .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
             .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
-        ) noc_sm_bus_if[NOC_RQST_PORTS]();
+        ) noc_sm_bus_if[1]();
 
         VX_mem_bus_if #(
             .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
             .TAG_WIDTH (L2_TAG_WIDTH)
-        ) noc_l2_bus_if[NOC_RQST_PORTS]();
+        ) noc_l2_bus_if[1]();
 
-        for (genvar p = 0; p < NOC_RQST_PORTS; ++p) begin : g_ports
-        `ifdef VX_CFG_EXT_OM_ENABLE
-            `ASSIGN_VX_MEM_BUS_IF (noc_sm_bus_if[p], gfx_l2_out_bus_if[r * NOC_RQST_PORTS + p]);
-        `else
-            `ASSIGN_VX_MEM_BUS_IF (noc_sm_bus_if[p], socket_mem_bus_if[r * NOC_RQST_PORTS + p]);
-        `endif
-            `ASSIGN_VX_MEM_BUS_IF (per_socket_mem_bus_if[r * NOC_RQST_PORTS + p], noc_l2_bus_if[p]);
-        end
+    `ifdef VX_CFG_EXT_OM_ENABLE
+        `ASSIGN_VX_MEM_BUS_IF (noc_sm_bus_if[0], gfx_l2_out_bus_if[r]);
+    `else
+        `ASSIGN_VX_MEM_BUS_IF (noc_sm_bus_if[0], socket_mem_bus_if[r]);
+    `endif
+        `ASSIGN_VX_MEM_BUS_IF (per_socket_mem_bus_if[r], noc_l2_bus_if[0]);
 
         VX_noc_mem_path #(
             .INSTANCE_ID   (`SFORMATF(("%s-noc%0d", INSTANCE_ID, r))),
-            .NUM_PORTS     (NOC_RQST_PORTS),
             .DATA_SIZE     (`VX_CFG_L1_LINE_SIZE),
             .TAG_IN_WIDTH  (SOCKET_MEM_ARB_TAG_WIDTH),
             .TAG_OUT_WIDTH (L2_TAG_WIDTH),
-            .CORE_BASE     (CLUSTER_ID * NUM_SOCKETS * `VX_CFG_SOCKET_SIZE + r * NOC_RQST_CORES),
-            .CORES         (NOC_RQST_CORES)
+            .CORE_BASE     (CLUSTER_ID * NUM_SOCKETS * `VX_CFG_SOCKET_SIZE + r)
         ) noc_path (
             .clk       (clk),
             .reset     (reset),
@@ -504,7 +466,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     wire mmu_busy = 1'b0;
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W (DLMEM_CORE_W)
@@ -556,8 +517,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         `UNUSED_VAR (per_socket_dlmem_rsp_down_if[0].ready)
         `UNUSED_VAR ({per_socket_dlmem_rsp_up_if[0].valid, per_socket_dlmem_rsp_up_if[0].data, per_socket_dlmem_rsp_up_if[0].dst})
     end
-`endif
-`ifdef DXA_TMAP_L2_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
 
     VX_tmap_l2_bus_if tmap_l2_bus_if[NUM_SOCKETS]();
 
@@ -570,7 +530,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .bus_if (tmap_l2_bus_if)
     );
 `endif
-`line 504 "VX_cluster.sv" 0
 
     // CPC c holds the GPC's sockets t * CPCS_PER_GPC + c; its port arrays are
     // pure wire joins onto the GPC's per-socket buses.
@@ -595,7 +554,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
         VX_gbar_bus_if cpc_gbar_bus_if[TPCS_PER_CPC]();
 
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         VX_dlmem_bus_if #(
             .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
             .DST_W (DLMEM_CORE_W)
@@ -605,11 +563,9 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
             .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),
             .DST_W (DLMEM_CORE_W)
         ) cpc_dlmem_rsp_up_if[TPCS_PER_CPC](), cpc_dlmem_rsp_down_if[TPCS_PER_CPC]();
-    `endif
-    `ifdef DXA_TMAP_L2_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         VX_tmap_l2_bus_if cpc_tmap_l2_bus_if[TPCS_PER_CPC]();
     `endif
-`line 539 "VX_cluster.sv" 0
 
         for (genvar t = 0; t < TPCS_PER_CPC; ++t) begin : g_tpc_links
             localparam j = t * CPCS_PER_GPC + c;
@@ -637,14 +593,11 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
             assign cpc_kmu_bus_if[t].eop   = per_socket_kmu_bus_if[j].eop;
             assign cpc_kmu_bus_if[t].dest  = per_socket_kmu_bus_if[j].dest;
             assign cpc_kmu_bus_if[t].data  = per_socket_kmu_bus_if[j].data;
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             assign cpc_kmu_bus_if[t].pin   = per_socket_kmu_bus_if[j].pin;
-        `endif
             assign per_socket_kmu_bus_if[j].ready = cpc_kmu_bus_if[t].ready;
 
             `ASSIGN_VX_MEM_BUS_IF (per_socket_gbar_bus_if[j], cpc_gbar_bus_if[t]);
 
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             assign per_socket_dlmem_req_up_if[j].valid = cpc_dlmem_req_up_if[t].valid;
             assign per_socket_dlmem_req_up_if[j].data  = cpc_dlmem_req_up_if[t].data;
             assign per_socket_dlmem_req_up_if[j].dst   = cpc_dlmem_req_up_if[t].dst;
@@ -664,8 +617,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
             assign cpc_dlmem_rsp_down_if[t].data       = per_socket_dlmem_rsp_down_if[j].data;
             assign cpc_dlmem_rsp_down_if[t].dst        = per_socket_dlmem_rsp_down_if[j].dst;
             assign per_socket_dlmem_rsp_down_if[j].ready = cpc_dlmem_rsp_down_if[t].ready;
-        `endif
-        `ifdef DXA_TMAP_L2_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             assign tmap_l2_bus_if[j].req_valid  = cpc_tmap_l2_bus_if[t].req_valid;
             assign tmap_l2_bus_if[j].req_data   = cpc_tmap_l2_bus_if[t].req_data;
             assign cpc_tmap_l2_bus_if[t].req_ready = tmap_l2_bus_if[j].req_ready;
@@ -673,7 +625,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
             assign cpc_tmap_l2_bus_if[t].rsp_data  = tmap_l2_bus_if[j].rsp_data;
             assign tmap_l2_bus_if[j].rsp_ready  = cpc_tmap_l2_bus_if[t].rsp_ready;
         `endif
-`line 594 "VX_cluster.sv" 0
         end
 
         wire [TPCS_PER_CPC-1:0] cpc_busy;
@@ -711,16 +662,13 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             .gbar_bus_if    (cpc_gbar_bus_if),
 
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .dlmem_req_up_if   (cpc_dlmem_req_up_if),
             .dlmem_req_down_if (cpc_dlmem_req_down_if),
             .dlmem_rsp_up_if   (cpc_dlmem_rsp_up_if),
             .dlmem_rsp_down_if (cpc_dlmem_rsp_down_if),
-        `endif
-        `ifdef DXA_TMAP_L2_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             .tmap_l2_bus_if    (cpc_tmap_l2_bus_if),
         `endif
-`line 637 "VX_cluster.sv" 0
 
             .busy           (cpc_busy)
         );
@@ -812,10 +760,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     `BUFFER_EX(busy_r, dcr_bus_if.req_valid | (|per_socket_busy) | mmu_busy, 1'b1, 1, (NUM_SOCKETS > 1));
 `endif
     // The gang table stays busy until its last release has left.
-    assign busy = busy_r | dcr_bus_if.req_valid | launch_link_busy
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
-                | gang_busy
-    `endif
+    assign busy = busy_r | dcr_bus_if.req_valid | launch_link_busy | gang_busy
     `ifdef VX_CFG_NOC_ADAPTER_ENABLE
                 | (| noc_busy)
     `endif

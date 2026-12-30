@@ -1,14 +1,12 @@
-# Global memory: DramSim (Ramulator 2.1 HBM3 as on the H100, or the HBM2 model of
-# the single-cluster shapes), its per-channel ports in every simulator, and the
-# dram_bench microbenchmarks. The H100 model is selected with DRAM_MODEL=H100 and
-# the memory-side counts below; compute stays one core. Every shape enables the
+# Global memory: DramSim (Ramulator 2.1 HBM3 as on the H100, or the HBM2 model), its per-channel ports in every simulator, and the
+# dram_bench microbenchmarks. The H100 model is the default; the shapes set
+# its memory-side counts; compute stays one core. Every shape enables the
 # L2, so the chase's L2-hit pass is a real L2 hit.
 #   h8:  2 partitions x 2 LTCs x 2 slices = 8 channels, 4 SMs (micro memory)
 #   h16: 2 x 2 x 4 = 16 channels, 16 SMs (nano)
 #   h4:  1 x 2 x 2 = 4 channels, 4 SMs
 category: dram
 defaults:
-  xlen: [64]
   tier: smoke
   touches: [sim/common/dram_sim.h, sim/common/dram_sim.cpp, sim/common/dram, sw/common/vx_dram_map.h,
             third_party/ramulator, hw/rtl/libs/VX_mem_bank_adapter.sv, sim/rtlsim, sim/xrtsim, sim/simx/mem,
@@ -20,7 +18,7 @@ tests:
   - id: chase-h8
     app: dram_bench
     drivers: [simx, rtlsim]
-    configs: &h8 "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2"
+    configs: &h8 "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_ENABLE"
     shape: {l2cache: true}
     args: "chase"
   # Two lanes load two lines of channel 0 at once, placed with the golden map: a
@@ -48,6 +46,7 @@ tests:
   - id: legacy-chase
     app: dram_bench
     drivers: [simx]
+    configs+: "-DVX_CFG_DRAM_MODEL=HBM2"
     shape: {l2cache: true}
     args: "chase"
 
@@ -56,7 +55,7 @@ tests:
     app: dram_bench
     drivers: [simx]
     tier: full
-    configs: &h16 "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4"
+    configs: &h16 "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4 -DVX_CFG_L3_ENABLE"
     shape: {l2cache: true}
     args: "stream -w 0 -n 1024"
   - id: stream-wr-h16
@@ -148,7 +147,7 @@ tests:
     via: script
     driver: xrt
     tier: full
-    configs: "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2"
+    configs: "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_ENABLE"
     env: {DRIVER: xrt, ARGS: "stream -w 4 -c both -n 512", NEED: "ooo_rsps bp_stalls wr_rsps", WR_EQ: "1"}
     run: *counters_run
 
@@ -156,14 +155,12 @@ tests:
   - id: parity-chase-h8
     check: model_parity
     app: dram_bench
-    xlen: [64]
     configs: *h8
     shape: {l2cache: true}
     args: "chase"
   - id: parity-stream-mix4-h8
     check: model_parity
     app: dram_bench
-    xlen: [64]
     configs: *h8
     shape: {l2cache: true}
     args: "stream -w 4 -c both -n 512"

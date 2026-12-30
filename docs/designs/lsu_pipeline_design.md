@@ -324,7 +324,7 @@ asserts that the two never coincide on one slot.
 
 ### 4.6 The DLMEM translation stage
 
-In a build with `VX_CFG_EXT_DLMEM_ENABLE`, every request of an LSU block
+Every request of an LSU block
 passes through one registered stage between the slice and the scheduler's
 client 0:
 [`VX_dlmem_lsu_xlate.sv`](../../hw/rtl/dlmem/VX_dlmem_lsu_xlate.sv), one
@@ -399,7 +399,7 @@ into one stream, the remote side never starved.
 ### 5.2 Local path
 
 Each LSU block has its **own** adapter into
-[`VX_local_mem`](../../hw/rtl/mem/VX_local_mem.sv). A shared adapter would
+[`VX_sm_sram`](../../hw/rtl/mem/VX_sm_sram.sv). A shared adapter would
 close a loop through its pack and unpack buffers and deadlock with more than
 one block.
 

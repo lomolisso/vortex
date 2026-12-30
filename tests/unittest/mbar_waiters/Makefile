@@ -5,8 +5,8 @@ PROJECT := mbar_waiters
 
 SIMX_DIR := $(ROOT_DIR)/sim/simx
 
-# The table exists only in mbarrier builds, which need DLMEM and the A extension.
-CONFIGS := $(CONFIGS) $(filter-out $(CONFIGS),-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE)
+# The table needs the A extension.
+CONFIGS := $(CONFIGS) $(filter-out $(CONFIGS),-DVX_CFG_EXT_A_ENABLE)
 DESTDIR := $(SIMX_DIR)/mbar_waiters
 
 # The configurations and seeds of the RTL testbench (hw/unittest/Makefile,
@@ -15,7 +15,7 @@ DESTDIR := $(SIMX_DIR)/mbar_waiters
 CASES := base s0 s24 s24w8
 base_CONFIGS  :=
 base_OPTS     := --seed=1 --cycles=5000
-s0_CONFIGS    := -DVX_CFG_MBAR_SUSPEND_CYCLES=0 -DVX_CFG_NUM_WARPS=16 -DVX_CFG_LMEM_NUM_BANKS=8
+s0_CONFIGS    := -DVX_CFG_MBAR_SUSPEND_CYCLES=0 -DVX_CFG_NUM_WARPS=16
 s0_OPTS       := --seed=2
 s24_CONFIGS   := -DVX_CFG_MBAR_SUSPEND_CYCLES=24
 s24_OPTS      := --seed=3

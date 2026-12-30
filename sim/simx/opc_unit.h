@@ -44,10 +44,8 @@ public:
                 uint32_t src_index,
                 const RegOpd& reg) const;
 
-#ifdef VX_CFG_H100_FE_ENABLE
   // UR `idx` (quad: UR[idx..idx+3] into lanes 0..3, other lanes 0); URZ reads 0.
   void read_ur(RegDataVec& out, uint32_t wid, uint32_t idx, bool quad) const;
-#endif
   uint32_t total_stalls() const {
     return total_stalls_;
   }
@@ -70,9 +68,7 @@ private:
   struct warp_regs_t {
     std::array<std::array<Word, VX_CFG_NUM_THREADS>, MAX_NUM_REGS>     ireg_file{};   // [reg][thread]
     std::array<std::array<uint64_t, VX_CFG_NUM_THREADS>, MAX_NUM_REGS> freg_file{};   // [reg][thread]
-#ifdef VX_CFG_H100_FE_ENABLE
     std::array<Word, VX_CFG_UREG_COUNT> ureg_file{};
-#endif
   };
 
   std::vector<warp_regs_t> regs_;     // indexed by warp_slot

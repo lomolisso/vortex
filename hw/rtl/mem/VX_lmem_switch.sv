@@ -25,24 +25,18 @@
 module VX_lmem_switch import VX_gpu_pkg::*; #(
     parameter GLOBAL_OUT_BUF = 0,
     parameter LOCAL_OUT_BUF = 0,
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     parameter REMOTE_OUT_BUF = 0,
-`endif
     parameter RSP_OUT_BUF = 0,
-`ifdef VX_CFG_H100_SM_ENABLE
     // Request queue depths per leg (0 = the leg's OUT_BUF); every queue has one stage.
     parameter GLOBAL_DEPTH = 0,
     parameter LOCAL_DEPTH = 0,
-`endif
     parameter `STRING ARBITER = "R"
 ) (
     input wire              clk,
     input wire              reset,
     VX_lsu_mem_if.slave     lsu_in_if,
     VX_lsu_mem_if.master    global_out_if,
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_lsu_mem_if.master    remote_out_if,
-`endif
     VX_lsu_mem_if.master    local_out_if
 );
     localparam REQ_DATAW = `VX_CFG_NUM_LSU_LANES + 1 + `VX_CFG_NUM_LSU_LANES * (LSU_WORD_SIZE + LSU_ADDR_WIDTH + MEM_ATTR_WIDTH + LSU_WORD_SIZE * 8) + LSU_TAG_WIDTH;
@@ -54,7 +48,6 @@ module VX_lmem_switch import VX_gpu_pkg::*; #(
         assign is_addr_local_mask[i] = lsu_in_if.req_data.user[i][MEM_ATTR_LOCAL_OFFS];
     end
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire [`VX_CFG_NUM_LSU_LANES-1:0] is_addr_remote_mask;
     for (genvar i = 0; i < `VX_CFG_NUM_LSU_LANES; ++i) begin : g_is_addr_remote_mask
         assign is_addr_remote_mask[i] = lsu_in_if.req_data.user[i][MEM_ATTR_REMOTE_OFFS];
@@ -86,36 +79,11 @@ module VX_lmem_switch import VX_gpu_pkg::*; #(
                                                                   && (!is_addr_remote || req_remote_ready);
     wire req_remote_valid = lsu_in_if.req_valid && is_addr_remote && (!is_addr_global || req_global_ready)
                                                                   && (!is_addr_local  || req_local_ready);
-`else
-    wire [`VX_CFG_NUM_LSU_LANES-1:0] global_mask = lsu_in_if.req_data.mask & ~is_addr_local_mask;
-    wire [`VX_CFG_NUM_LSU_LANES-1:0] local_mask  = lsu_in_if.req_data.mask &  is_addr_local_mask;
-
-    wire is_addr_global = |global_mask;
-    wire is_addr_local  = |local_mask;
-
-    wire req_global_ready;
-    wire req_local_ready;
-
-    // Both subsets must be accepted before we release the LSU input.
-    assign lsu_in_if.req_ready = (!is_addr_global || req_global_ready)
-                              && (!is_addr_local  || req_local_ready);
-
-    // A side that pushed alone would push again while the request waits on the other.
-    // Each side's valid depends on the other side's ready, so both outputs must be buffered.
-    `STATIC_ASSERT(GLOBAL_OUT_BUF != 0 && LOCAL_OUT_BUF != 0, ("invalid parameter"))
-    wire req_global_valid = lsu_in_if.req_valid && is_addr_global && (!is_addr_local  || req_local_ready);
-    wire req_local_valid  = lsu_in_if.req_valid && is_addr_local  && (!is_addr_global || req_global_ready);
-`endif
 
     VX_elastic_buffer #(
         .DATAW   (REQ_DATAW),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .SIZE    ((GLOBAL_DEPTH != 0) ? GLOBAL_DEPTH : `TO_OUT_BUF_SIZE(GLOBAL_OUT_BUF)),
         .OUT_REG ((GLOBAL_DEPTH != 0) ? ((GLOBAL_DEPTH <= 2) ? 1 : 0) : `TO_OUT_BUF_REG(GLOBAL_OUT_BUF))
-    `else
-        .SIZE    (`TO_OUT_BUF_SIZE(GLOBAL_OUT_BUF)),
-        .OUT_REG (`TO_OUT_BUF_REG(GLOBAL_OUT_BUF))
-    `endif
     ) req_global_buf (
         .clk       (clk),
         .reset     (reset),
@@ -142,13 +110,8 @@ module VX_lmem_switch import VX_gpu_pkg::*; #(
 
     VX_elastic_buffer #(
         .DATAW   (REQ_DATAW),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .SIZE    ((LOCAL_DEPTH != 0) ? LOCAL_DEPTH : `TO_OUT_BUF_SIZE(LOCAL_OUT_BUF)),
         .OUT_REG ((LOCAL_DEPTH != 0) ? ((LOCAL_DEPTH <= 2) ? 1 : 0) : `TO_OUT_BUF_REG(LOCAL_OUT_BUF))
-    `else
-        .SIZE    (`TO_OUT_BUF_SIZE(LOCAL_OUT_BUF)),
-        .OUT_REG (`TO_OUT_BUF_REG(LOCAL_OUT_BUF))
-    `endif
     ) req_local_buf (
         .clk       (clk),
         .reset     (reset),
@@ -168,7 +131,6 @@ module VX_lmem_switch import VX_gpu_pkg::*; #(
         .ready_out (local_out_if.req_ready)
     );
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_elastic_buffer #(
         .DATAW   (REQ_DATAW),
         .SIZE    (`TO_OUT_BUF_SIZE(REMOTE_OUT_BUF)),
@@ -222,32 +184,5 @@ module VX_lmem_switch import VX_gpu_pkg::*; #(
         .ready_out (lsu_in_if.rsp_ready),
         `UNUSED_PIN (sel_out)
     );
-`else
-    VX_stream_arb #(
-        .NUM_INPUTS (2),
-        .DATAW      (RSP_DATAW),
-        .ARBITER    (ARBITER),
-        .OUT_BUF    (RSP_OUT_BUF)
-    ) rsp_arb (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  ({
-            local_out_if.rsp_valid,
-            global_out_if.rsp_valid
-        }),
-        .ready_in  ({
-            local_out_if.rsp_ready,
-            global_out_if.rsp_ready
-        }),
-        .data_in   ({
-            local_out_if.rsp_data,
-            global_out_if.rsp_data
-        }),
-        .data_out  (lsu_in_if.rsp_data),
-        .valid_out (lsu_in_if.rsp_valid),
-        .ready_out (lsu_in_if.rsp_ready),
-        `UNUSED_PIN (sel_out)
-    );
-`endif
 
 endmodule

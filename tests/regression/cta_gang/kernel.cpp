@@ -19,6 +19,24 @@ __kernel void gang_k(gang_arg_t* __UNIFORM__ arg) {
   auto rec = reinterpret_cast<uint32_t*>(arg->rec_addr) + b * REC_WORDS;
   const uint64_t lmem = (uint64_t)(uintptr_t)__local_mem();
 
+  // Occupancy: how many blocks the core holds. The first wave stays until it has
+  // met and a while longer, so a block admitted above the cap would be counted.
+  auto started = reinterpret_cast<uint32_t*>(arg->live_addr);
+  auto live = started + 1 + vx_core_id();
+  if (arg->live_addr != 0) {
+    rec[REC_LIVE] = __atomic_fetch_add(live, 1u, __ATOMIC_SEQ_CST) + 1;
+    const uint32_t wave = arg->wave;
+    uint32_t seen = __atomic_fetch_add(started, 1u, __ATOMIC_SEQ_CST) + 1;
+    uint32_t wave_polls = 0;
+    for (; seen < wave && wave_polls < arg->bound; ++wave_polls) {
+      seen = __atomic_fetch_or(started, 0u, __ATOMIC_SEQ_CST);
+    }
+    rec[REC_WAVE] = (seen >= wave) ? wave_polls + 1 : 0;
+    for (uint32_t i = 0; i < arg->hold; ++i) {
+      asm volatile ("addi %0, %0, 1" : "+r"(x));
+    }
+  }
+
   uint32_t lmem_ok = 1;
   if (arg->lmem_bytes != 0) {
     auto slice = reinterpret_cast<volatile uint32_t*>(__local_mem());
@@ -59,6 +77,9 @@ __kernel void gang_k(gang_arg_t* __UNIFORM__ arg) {
   rec[REC_LMEM_HI] = (uint32_t)(lmem >> 32);
   rec[REC_LMEM_OK] = lmem_ok;
   rec[REC_POLLS]   = polls;
+  // The branch on the old value keeps the block resident until it is counted out.
+  if (arg->live_addr != 0 && __atomic_fetch_sub(live, 1u, __ATOMIC_SEQ_CST) == 0)
+    rec[REC_WAVE] = 0;
   // Counting runs needs an atomic: a plain read could hit a stale L1 line.
   if (arg->arrive_addr != 0) {
     __atomic_fetch_add(&rec[REC_RUNS], 1u, __ATOMIC_SEQ_CST);

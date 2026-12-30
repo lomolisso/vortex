@@ -30,7 +30,7 @@ module VX_gpc_boundary import VX_gpu_pkg::*; #(
 );
     `STATIC_ASSERT((`VX_CFG_DOMAIN_BOUNDARY_DELAY >= 1), ("VX_CFG_DOMAIN_BOUNDARY_DELAY must be at least one cycle"));
 
-    localparam STAGES = `VX_CFG_H100_ORG_ENABLED ? `VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+    localparam STAGES = `VX_CFG_DOMAIN_BOUNDARY_DELAY;
 
     VX_mem_bus_if #(
         .DATA_SIZE  (DATA_SIZE),

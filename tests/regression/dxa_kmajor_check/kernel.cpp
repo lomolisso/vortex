@@ -44,7 +44,6 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
   __syncthreads();
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <vx_mbar.h>
 
 // -m: the same two copies, completed on one mbarrier that expects both boxes.
@@ -85,4 +84,3 @@ __kernel void kmajor_mbar(mbar_arg_t* __UNIFORM__ marg) {
   }
   reinterpret_cast<uint32_t*>(marg->err_addr)[cta_id * blockDim.x + tid] = err;
 }
-#endif

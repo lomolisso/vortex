@@ -19,9 +19,7 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     input wire              clk,
     input wire              reset,
 
-`ifdef VX_CFG_H100_SM_ENABLE
     input smem_cfg_t        smem_cfg,
-`endif
 
 `ifdef PERF_ENABLE
     output lmem_perf_t      lmem_perf,
@@ -33,28 +31,19 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     VX_txbar_bus_if.master  dxa_txbar_bus_if,
 `endif
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     // TCU LMEM read port
     VX_mem_bus_if.slave     tcu_lmem_if,
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Remote lanes toward the DLMEM egress, and the ingress's local-memory port
     VX_lsu_mem_if.master    dlmem_remote_if [`VX_CFG_NUM_LSU_BLOCKS],
     VX_mem_bus_if.slave     dlmem_lmem_if,
-`ifdef VX_CFG_H100_SM_ENABLE
     // The array's counted shared-memory lanes once final, and their warps
     output wire [2:0]                lmem_commit_valid,
     output wire [2:0][NW_WIDTH-1:0]  lmem_commit_wid,
     output wire [2:0][`CLOG2(`VX_CFG_NUM_LSU_LANES+1)-1:0] lmem_commit_cnt,
-`else
-    // Per local-memory bank, an LSU access performed in the previous cycle, and its warp
-    output wire [`VX_CFG_LMEM_NUM_BANKS-1:0] lmem_commit_valid,
-    output wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0] lmem_commit_wid,
-`endif
-`endif
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // Per LSU block, the retire of an mbarrier try_wait; the warps it releases
     input wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]               mbar_retire_valid,
     input wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][NW_WIDTH-1:0] mbar_retire_wid,
@@ -62,9 +51,8 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     output wire [`VX_CFG_NUM_WARPS-1:0]                  mbar_unlock_mask,
     // Per LSU block, the cp.async unit's writes and arrives
     VX_lsu_mem_if.slave                                  cpa_lmem_if [`VX_CFG_NUM_LSU_BLOCKS],
-`endif
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // The core's CTA slots, for the DXA's retired-slot and bounds checks
     input wire [`VX_CFG_NUM_WARPS-1:0]                    cta_slot_valid,
     input wire [`VX_CFG_NUM_WARPS-1:0][DXA_CTA_GEN_W-1:0] cta_slot_gen,
@@ -77,48 +65,24 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
 
     VX_lsu_mem_if.slave     lsu_mem_if [`VX_CFG_NUM_LSU_BLOCKS],
     VX_dcr_flush_if.slave   dcr_flush_if,
-`ifdef VX_CFG_H100_SM_ENABLE
 `ifdef PERF_ENABLE
     output cache_perf_t     dcache_perf,
 `endif
     VX_mem_bus_if.master    dcache_bus_if [1]
-`else
-    VX_mem_bus_if.master    dcache_bus_if [DCACHE_NUM_REQS]
-`endif
 );
-`ifndef VX_CFG_H100_SM_ENABLE
-    // Per-block empty: high when the global-store path holds no in-flight
-    // write. Folded into core `busy` so the end-of-kernel cache flush is
-    // ordered strictly behind the last store. Two terms: the coalescer/passthru
-    // producer, and the dcache adapter's request buffer (which carries state
-    // when REQ_OUT_BUF > 0 and would otherwise hide a still-settling store).
-    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] per_block_path_empty;
-    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] per_block_adapter_empty;
-    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] per_block_empty;
-    assign per_block_empty = per_block_path_empty & per_block_adapter_empty;
-`endif
     VX_lsu_mem_if #(
         .NUM_LANES (`VX_CFG_NUM_LSU_LANES),
         .DATA_SIZE (LSU_WORD_SIZE),
         .TAG_WIDTH (LSU_TAG_WIDTH)
     ) lsu_dcache_if[`VX_CFG_NUM_LSU_BLOCKS]();
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-    `STATIC_ASSERT(`VX_CFG_LMEM_ENABLED, ("TCU_WGMMA_ENABLE requires LMEM_ENABLE"))
-`ifdef VX_CFG_TCU_H100_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    `STATIC_ASSERT(`VX_CFG_LMEM_ENABLED, ("the TCU requires LMEM_ENABLE"))
     // H100 descriptors carry 14-bit fields of 16-byte units: 256 KB.
     `STATIC_ASSERT(`VX_CFG_LMEM_LOG_SIZE <= 18, ("LMEM exceeds the 256 KB reach of the wgmma descriptor"))
-`else
-    // The WGMMA shared-memory descriptor carries the LMEM byte offset in a 16-bit
-    // field, so a WGMMA-visible LMEM cannot exceed 64KB; beyond that the offset
-    // wraps into the adjacent stride field.
-    `STATIC_ASSERT(`VX_CFG_LMEM_LOG_SIZE <= 16, ("LMEM exceeds the 16-bit smem descriptor offset field"))
-`endif
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     `STATIC_ASSERT(`VX_CFG_LMEM_ENABLED, ("DLMEM_ENABLE requires LMEM_ENABLE"))
-`endif
 
 `ifdef VX_CFG_LMEM_ENABLE
 
@@ -134,17 +98,14 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     ) lsu_lmem_if[`VX_CFG_NUM_LSU_BLOCKS]();
 
     for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_lmem_switches
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         // Round-robin response merge, so no leg waits behind the other two.
         VX_lmem_switch #(
             .GLOBAL_OUT_BUF(1),
             .LOCAL_OUT_BUF(1),
             .REMOTE_OUT_BUF(1),
             .RSP_OUT_BUF  (1),
-        `ifdef VX_CFG_H100_SM_ENABLE
             .GLOBAL_DEPTH (`VX_CFG_LSU_PENDING_SIZE),
             .LOCAL_DEPTH  (LMEM_SW_LOCAL_DEPTH),
-        `endif
             .ARBITER      ("R")
         ) lmem_switch (
             .clk          (clk),
@@ -154,27 +115,8 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
             .remote_out_if(dlmem_remote_if[i]),
             .local_out_if (lsu_lmem_if[i])
         );
-    `else
-        VX_lmem_switch #(
-            .GLOBAL_OUT_BUF(1),
-            .LOCAL_OUT_BUF(1),
-            .RSP_OUT_BUF  (1),
-        `ifdef VX_CFG_H100_SM_ENABLE
-            .GLOBAL_DEPTH (`VX_CFG_LSU_PENDING_SIZE),
-            .LOCAL_DEPTH  (LMEM_SW_LOCAL_DEPTH),
-        `endif
-            .ARBITER      ("P")
-        ) lmem_switch (
-            .clk          (clk),
-            .reset        (reset),
-            .lsu_in_if    (lsu_mem_if[i]),
-            .global_out_if(lsu_dcache_if[i]),
-            .local_out_if (lsu_lmem_if[i])
-        );
-    `endif
     end
 
-`ifdef VX_CFG_H100_SM_ENABLE
     `STATIC_ASSERT((64'(1) << `VX_CFG_LMEM_LOG_SIZE) <= 64'(`VX_CFG_LMEM_DESC_REACH_BYTES), ("LMEM exceeds the wgmma descriptor reach"))
 
     // The local leg crosses the array's 128-B LSU path one request per beat; a
@@ -248,7 +190,7 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     `UNUSED_PARAM (LMEM_ADDR_WIDTH)
     `UNUSED_PARAM (PB)
     `UNUSED_PARAM (HPW_BITS)
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     localparam RT_TCU_W = TCU_LMEM_TAG_W + PB;
 `else
     localparam RT_TCU_W = 1;
@@ -332,7 +274,7 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     sm_sram_req_t           gl_req_data;
 
     // TCU tile reads.
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
+`ifdef VX_CFG_EXT_TCU_ENABLE
     wire [PB-1:0] tcu_part = PB'(tcu_lmem_if.req_data.addr);
     assign rd_c_req[0] = tcu_lmem_if.req_valid;
     assign rd_c_row[0] = SM_SRAM_ROW_W'(tcu_lmem_if.req_data.addr >> LMEM_PART_BITS);
@@ -357,7 +299,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     // TMA rows: reads (stores to global) and writes (loads into shared
     // memory, local or from a peer's copy); their completions after the rows.
 `ifdef VX_CFG_EXT_DXA_ENABLE
-`ifdef DXA_MBAR_ENABLE
     wire dxa_compl_full;
     dxa_lmem_attr_t dxa_in_attr, peer_attr;
     assign dxa_in_attr = dxa_lmem_attr_t'(DXA_LMEM_ATTR_W'(dxa_lmem_bus_if.req_data.attr));
@@ -369,11 +310,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     `RUNTIME_ASSERT(~dlmem_dma_if.req_valid || dlmem_dma_if.req_data.rw, ("%t: *** %s read on the peer copy path", $time, INSTANCE_ID))
     wire peer_last_hold = peer_attr.last && dxa_compl_full;
     `UNUSED_VAR (peer_attr)
-`else
-    wire dxa_last_hold = 1'b0;
-    wire peer_wr = 1'b0;
-    wire peer_last_hold = 1'b0;
-`endif
     wire dxa_v  = dxa_lmem_bus_if.req_valid && ~dxa_last_hold;
     wire dxa_rw = dxa_lmem_bus_if.req_data.rw;
     wire [PB-1:0] dxa_part = PB'(dxa_lmem_bus_if.req_data.addr);
@@ -386,7 +322,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     wire [LMEM_DMA_DATA_SIZE-1:0]    wd_byteen;
     wire [LMEM_DMA_DATA_SIZE*8-1:0]  wd_data;
     wire [LMEM_DMA_ATTR_W-1:0]       wd_attr;
-`ifdef DXA_MBAR_ENABLE
     assign wd_addr   = peer_wr ? dlmem_dma_if.req_data.addr   : dxa_lmem_bus_if.req_data.addr;
     assign wd_byteen = peer_wr ? dlmem_dma_if.req_data.byteen : dxa_lmem_bus_if.req_data.byteen;
     assign wd_data   = peer_wr ? dlmem_dma_if.req_data.data   : dxa_lmem_bus_if.req_data.data;
@@ -395,12 +330,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     assign dlmem_dma_if.rsp_valid = 1'b0;
     assign dlmem_dma_if.rsp_data  = '0;
     `UNUSED_VAR ({dlmem_dma_if.req_data.tag, dlmem_dma_if.rsp_ready})
-`else
-    assign wd_addr   = dxa_lmem_bus_if.req_data.addr;
-    assign wd_byteen = dxa_lmem_bus_if.req_data.byteen;
-    assign wd_data   = dxa_lmem_bus_if.req_data.data;
-    assign wd_attr   = LMEM_DMA_ATTR_W'(dxa_lmem_bus_if.req_data.attr);
-`endif
     wire [PB-1:0] wd_part = PB'(wd_addr);
     `UNUSED_VAR (wd_part)
     assign wr_valid[1]       = (peer_wr && ~peer_last_hold) || (~peer_wr && dxa_v && dxa_rw);
@@ -424,12 +353,10 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
         assign dxa_bank_wr_fire[i] = wd_fire && (|wr_data[1].byteen[i * `VX_CFG_LMEM_BANK_BYTES +: `VX_CFG_LMEM_BANK_BYTES]);
     end
 
-`ifdef DXA_MBAR_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE (LSU_WORD_SIZE),
         .TAG_WIDTH (LSU_TAG_WIDTH)
     ) dxa_compl_if();
-`endif
 
     VX_dxa_completion #(
         .INSTANCE_ID (`SFORMATF(("%s-lmem-dma-compl_det", INSTANCE_ID))),
@@ -440,17 +367,14 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
         .reset         (reset),
         .bank_wr_fire  (dxa_bank_wr_fire),
         .bank_wr_attr  (DXA_LMEM_ATTR_W'(wd_attr)),
-    `ifdef DXA_MBAR_ENABLE
         .full          (dxa_compl_full),
         .slot_valid    (cta_slot_valid),
         .slot_gen      (cta_slot_gen),
         .slot_stride   (cta_slot_stride),
         .compl_bus_if  (dxa_compl_if),
-    `endif
         .txbar_bus_if  (dxa_txbar_bus_if)
     );
 
-`ifdef DXA_MBAR_ENABLE
     // complete_tx on the mbarrier word, through the bank pair's AMO path.
     wire [ROW_WORD_BITS + SM_SRAM_ROW_W - 1:0] dc_word = (ROW_WORD_BITS + SM_SRAM_ROW_W)'(dxa_compl_if.req_data.addr);
     assign amo_valid[0]  = dxa_compl_if.req_valid;
@@ -470,11 +394,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     `RUNTIME_ASSERT(~amo_rsp_valid[0] || dxa_compl_if.rsp_ready, ("%t: *** %s DXA completion response dropped", $time, INSTANCE_ID))
     `UNUSED_VAR (dxa_compl_if.req_data.rw)
 `else
-    assign amo_valid[0] = 1'b0;
-    assign {amo_row[0], amo_bank[0], amo_byteen[0], amo_wdata[0], amo_attr[0], amo_tag[0]} = '0;
-    `UNUSED_VAR ({amo_ready[0], amo_rsp_valid[0], amo_rsp_data[0], amo_rsp_tag[0]})
-`endif
-`else
     assign rd_c_req[1] = 1'b0;
     assign rd_c_row[1] = '0;
     assign rd_c_tag[1] = '0;
@@ -490,7 +409,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     // DSMEM: one SM-to-SM slot per ingress request. Reads and atomics wait
     // until the slots written before them are in the array; replies leave in
     // request order (an earlier reply never arrives later than a later one).
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     localparam SLOT_BYTES = LMEM_INGRESS_DATA_SIZE;
     localparam ING_WORDS  = SLOT_BYTES / LSU_WORD_SIZE;
     localparam ING_OFF_BITS = `CLOG2(ING_WORDS);
@@ -598,60 +516,26 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     assign dlmem_lmem_if.rsp_valid = ~ds_q_empty;
     `RUNTIME_ASSERT(~(ds_wr_fire && amo_rsp_valid[1]), ("%t: *** %s DSMEM ack beside an atomic reply", $time, INSTANCE_ID))
     `UNUSED_VAR (ing_attr)
-`else
-    assign rd_c_req[2] = 1'b0;
-    assign rd_c_row[2] = '0;
-    assign rd_c_tag[2] = '0;
-    assign rd_c_rsp_ready[2] = 1'b1;
-    `UNUSED_VAR ({rd_c_rsp_valid[2], rd_c_rsp_data[2], rd_c_rsp_tag[2]})
-    assign wr_valid[2] = 1'b0;
-    assign wr_data[2]  = '0;
-    assign wr_dsmem_last = 1'b0;
-    assign amo_valid[1] = 1'b0;
-    assign {amo_row[1], amo_bank[1], amo_byteen[1], amo_wdata[1], amo_attr[1], amo_tag[1]} = '0;
-    `UNUSED_VAR ({amo_ready[1], amo_rsp_valid[1], amo_rsp_data[1], amo_rsp_tag[1], wr_dsmem_busy})
-`endif
 
     // cp.async lanes, through the array's fill class.
-`ifndef VX_CFG_EXT_MBAR_ENABLE
-    VX_lsu_mem_if #(
-        .NUM_LANES (`VX_CFG_NUM_LSU_LANES),
-        .DATA_SIZE (LSU_WORD_SIZE),
-        .TAG_WIDTH (LSU_TAG_WIDTH)
-    ) cpa_lmem_if[`VX_CFG_NUM_LSU_BLOCKS]();
-    for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_cpa_sram
-        assign cpa_lmem_if[i].req_valid = 1'b0;
-        assign cpa_lmem_if[i].req_data  = '0;
-        assign cpa_lmem_if[i].rsp_ready = 1'b1;
-        `UNUSED_VAR ({cpa_lmem_if[i].req_ready, cpa_lmem_if[i].rsp_valid, cpa_lmem_if[i].rsp_data})
-    end
-`endif
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0]                     mbar_evt_valid;
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0]                     mbar_evt_flip;
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0]       mbar_evt_wid;
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0][LMEM_ROW_WIDTH-1:0] mbar_evt_row;
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0][SM_SRAM_ROW_W-1:0]  mbar_evt_arow;
-`ifdef VX_CFG_H100_FE_ENABLE
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0][`CLOG2(`VX_CFG_NUM_THREADS + 1)-1:0] mbar_evt_lanes;
-`endif
     for (genvar i = 0; i < `VX_CFG_LMEM_NUM_BANKS; ++i) begin : g_mbar_evt_row
         // mbarrier words are shared-memory words: their rows are below the window's top.
         assign mbar_evt_row[i] = LMEM_ROW_WIDTH'(mbar_evt_arow[i]);
     end
-`endif
 
     wire [2:0]                                             acc_commit_valid;
     wire [2:0][NW_WIDTH-1:0]                               acc_commit_wid;
     wire [2:0][`CLOG2(`VX_CFG_NUM_LSU_LANES+1)-1:0]        acc_commit_cnt;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign lmem_commit_valid = acc_commit_valid;
     assign lmem_commit_wid   = acc_commit_wid;
     assign lmem_commit_cnt   = acc_commit_cnt;
-`else
-    `UNUSED_VAR ({acc_commit_valid, acc_commit_wid, acc_commit_cnt})
-`endif
 
     wire                    gl_rsp_valid, wf_retired_valid, fill_done_valid;
     sm_sram_rsp_t           gl_rsp_data;
@@ -705,17 +589,13 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
         .acc_commit_valid (acc_commit_valid),
         .acc_commit_wid   (acc_commit_wid),
         .acc_commit_cnt   (acc_commit_cnt)
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         ,
         .mbar_evt_valid   (mbar_evt_valid),
         .mbar_evt_flip    (mbar_evt_flip),
         .mbar_evt_wid     (mbar_evt_wid),
         .mbar_evt_row     (mbar_evt_arow)
-    `ifdef VX_CFG_H100_FE_ENABLE
         ,
         .mbar_evt_lanes   (mbar_evt_lanes)
-    `endif
-    `endif
     );
 
     wire l1_busy;
@@ -755,324 +635,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     assign coalescer_perf = '0;
 `endif
 
-`else
-    // Per-block local memory adapters to avoid deadlock when NUM_LSU_BLOCKS > 1.
-    // Each block gets dedicated ports into local memory, eliminating the circular
-    // dependency that arises from sharing a single adapter's unpack/pack buffers.
-
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
-    // The DLMEM ingress is one more input after the LSU lanes, in their round-robin.
-    localparam LMEM_INGRESS_IDX = LSU_NUM_REQS;
-
-`ifdef DXA_MBAR_ENABLE
-    // The DXA completion's complete_tx requests are one more input, after the ingress.
-    localparam LMEM_DXA_COMPL_IDX = LSU_NUM_REQS + 1;
-    // Then the cp.async units' lanes, block-major.
-    localparam LMEM_CPA_IDX  = LSU_NUM_REQS + 2;
-    localparam LMEM_NUM_REQS = LMEM_CPA_IDX + LSU_NUM_REQS;
-
-    VX_mem_bus_if #(
-        .DATA_SIZE (LSU_WORD_SIZE),
-        .TAG_WIDTH (LSU_TAG_WIDTH)
-    ) lmem_adapt_if[LMEM_NUM_REQS]();
-
-    VX_mem_bus_if #(
-        .DATA_SIZE (LSU_WORD_SIZE),
-        .TAG_WIDTH (LSU_TAG_WIDTH)
-    ) dxa_compl_if();
-
-    `ASSIGN_VX_MEM_BUS_IF (lmem_adapt_if[LMEM_DXA_COMPL_IDX], dxa_compl_if);
-`elsif VX_CFG_EXT_MBAR_ENABLE
-    // The cp.async units' lanes, block-major, after the ingress.
-    localparam LMEM_CPA_IDX  = LSU_NUM_REQS + 1;
-    localparam LMEM_NUM_REQS = LMEM_CPA_IDX + LSU_NUM_REQS;
-
-    VX_mem_bus_if #(
-        .DATA_SIZE (LSU_WORD_SIZE),
-        .TAG_WIDTH (LSU_TAG_WIDTH)
-    ) lmem_adapt_if[LMEM_NUM_REQS]();
-`else
-    VX_mem_bus_if #(
-        .DATA_SIZE (LSU_WORD_SIZE),
-        .TAG_WIDTH (LSU_TAG_WIDTH)
-    ) lmem_adapt_if[LSU_NUM_REQS + 1]();
-`endif
-
-    `STATIC_ASSERT($bits(dlmem_lmem_if.req_data.addr) == LMEM_ADDR_WIDTH, ("invalid parameter"))
-    `STATIC_ASSERT($bits(dlmem_lmem_if.req_data.tag) == LSU_TAG_WIDTH, ("invalid parameter"))
-
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_valid       = dlmem_lmem_if.req_valid;
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_data.rw     = dlmem_lmem_if.req_data.rw;
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_data.addr   = LSU_ADDR_WIDTH'(dlmem_lmem_if.req_data.addr);
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_data.data   = dlmem_lmem_if.req_data.data;
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_data.byteen = dlmem_lmem_if.req_data.byteen;
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_data.attr   = dlmem_lmem_if.req_data.attr;
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].req_data.tag    = dlmem_lmem_if.req_data.tag;
-    assign dlmem_lmem_if.req_ready = lmem_adapt_if[LMEM_INGRESS_IDX].req_ready;
-
-    assign dlmem_lmem_if.rsp_valid = lmem_adapt_if[LMEM_INGRESS_IDX].rsp_valid;
-    assign dlmem_lmem_if.rsp_data  = lmem_adapt_if[LMEM_INGRESS_IDX].rsp_data;
-    assign lmem_adapt_if[LMEM_INGRESS_IDX].rsp_ready = dlmem_lmem_if.rsp_ready;
-`else
-    VX_mem_bus_if #(
-        .DATA_SIZE (LSU_WORD_SIZE),
-        .TAG_WIDTH (LSU_TAG_WIDTH)
-    ) lmem_adapt_if[LSU_NUM_REQS]();
-`endif
-
-    for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_lmem_adapters
-
-        VX_mem_bus_if #(
-            .DATA_SIZE (LSU_WORD_SIZE),
-            .TAG_WIDTH (LSU_TAG_WIDTH)
-        ) lmem_block_if[`VX_CFG_NUM_LSU_LANES]();
-
-        VX_lsu_adapter #(
-            .NUM_LANES    (`VX_CFG_NUM_LSU_LANES),
-            .DATA_SIZE    (LSU_WORD_SIZE),
-            .TAG_WIDTH    (LSU_TAG_WIDTH),
-            .TAG_SEL_BITS (LSU_TAG_WIDTH - UUID_WIDTH),
-            .ARBITER      ("P"),
-            .REQ_OUT_BUF  (3),
-            .RSP_OUT_BUF  (0)
-        ) lmem_adapter (
-            .clk        (clk),
-            .reset      (reset),
-            .lsu_mem_if (lsu_lmem_if[i]),
-            .mem_bus_if (lmem_block_if)
-        );
-
-        for (genvar j = 0; j < `VX_CFG_NUM_LSU_LANES; ++j) begin : g_lmem_adapt_if
-            `ASSIGN_VX_MEM_BUS_IF (lmem_adapt_if[i * `VX_CFG_NUM_LSU_LANES + j], lmem_block_if[j]);
-        end
-    end
-
-`ifdef VX_CFG_EXT_MBAR_ENABLE
-    for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_cpa_adapters
-
-        VX_mem_bus_if #(
-            .DATA_SIZE (LSU_WORD_SIZE),
-            .TAG_WIDTH (LSU_TAG_WIDTH)
-        ) cpa_block_if[`VX_CFG_NUM_LSU_LANES]();
-
-        VX_lsu_adapter #(
-            .NUM_LANES    (`VX_CFG_NUM_LSU_LANES),
-            .DATA_SIZE    (LSU_WORD_SIZE),
-            .TAG_WIDTH    (LSU_TAG_WIDTH),
-            .TAG_SEL_BITS (LSU_TAG_WIDTH - UUID_WIDTH),
-            .ARBITER      ("P"),
-            .REQ_OUT_BUF  (3),
-            .RSP_OUT_BUF  (0)
-        ) cpa_adapter (
-            .clk        (clk),
-            .reset      (reset),
-            .lsu_mem_if (cpa_lmem_if[i]),
-            .mem_bus_if (cpa_block_if)
-        );
-
-        for (genvar j = 0; j < `VX_CFG_NUM_LSU_LANES; ++j) begin : g_cpa_adapt_if
-            `ASSIGN_VX_MEM_BUS_IF (lmem_adapt_if[LMEM_CPA_IDX + i * `VX_CFG_NUM_LSU_LANES + j], cpa_block_if[j]);
-        end
-    end
-`endif
-
-    // DMA arbiter: merge DXA writes and/or TCU reads onto single DMA port.
-
-    VX_mem_bus_if #(
-        .DATA_SIZE   (LMEM_DMA_DATA_SIZE),
-        .TAG_WIDTH   (LMEM_DMA_TAG_WIDTH),
-        .ATTR_WIDTH  (LMEM_DMA_ATTR_W),
-        .ADDR_WIDTH  (LMEM_DMA_ADDR_WIDTH)
-    ) lmem_dma_if();
-
-    localparam LMEM_DMA_IN_TAG_W = LMEM_DMA_IN_TAG_MAX;
-
-    if (LMEM_DMA_INPUTS > 0) begin : g_lmem_dma
-
-        VX_mem_bus_if #(
-            .DATA_SIZE   (LMEM_DMA_DATA_SIZE),
-            .TAG_WIDTH   (LMEM_DMA_IN_TAG_W),
-            .ATTR_WIDTH  (LMEM_DMA_ATTR_W),
-            .ADDR_WIDTH  (LMEM_DMA_ADDR_WIDTH)
-        ) dma_arb_in_if[LMEM_DMA_INPUTS]();
-
-        VX_mem_bus_if #(
-            .DATA_SIZE   (LMEM_DMA_DATA_SIZE),
-            .TAG_WIDTH   (LMEM_DMA_TAG_WIDTH),
-            .ATTR_WIDTH  (LMEM_DMA_ATTR_W),
-            .ADDR_WIDTH  (LMEM_DMA_ADDR_WIDTH)
-        ) dma_arb_out_if[1]();
-
-        // Wire DXA and/or TCU into the arbiter input array.
-    `ifdef VX_CFG_EXT_DXA_ENABLE
-        // DXA issues LMEM-relative word addresses directly (issuer_lmem_base + intra,
-        // with multicast replay adding r×smem_stride per beat), so no per-slot
-        // address translation is needed here.
-    `ifdef DXA_MBAR_ENABLE
-        // A last beat waits here while the completion queue is full, so no
-        // completion is ever dropped; it reaches neither the arbiter nor a bank.
-        wire dxa_compl_full;
-        dxa_lmem_attr_t dxa_in_attr;
-        assign dxa_in_attr = dxa_lmem_attr_t'(dxa_lmem_bus_if.req_data.attr);
-        wire dxa_last_hold = dxa_in_attr.last && dxa_compl_full;
-        `UNUSED_VAR (dxa_in_attr)
-
-        VX_mem_bus_if #(
-            .DATA_SIZE   (LMEM_DMA_DATA_SIZE),
-            .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
-            .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-            .ADDR_WIDTH  (LMEM_DMA_ADDR_WIDTH)
-        ) dxa_held_if();
-
-        assign dxa_held_if.req_valid     = dxa_lmem_bus_if.req_valid && ~dxa_last_hold;
-        assign dxa_held_if.req_data      = dxa_lmem_bus_if.req_data;
-        assign dxa_lmem_bus_if.req_ready = dxa_held_if.req_ready && ~dxa_last_hold;
-        assign dxa_lmem_bus_if.rsp_valid = dxa_held_if.rsp_valid;
-        assign dxa_lmem_bus_if.rsp_data  = dxa_held_if.rsp_data;
-        assign dxa_held_if.rsp_ready     = dxa_lmem_bus_if.rsp_ready;
-
-        `ASSIGN_VX_MEM_BUS_IF_EX (dma_arb_in_if[LMEM_DMA_DXA_IDX], dxa_held_if, LMEM_DMA_IN_TAG_W, DXA_LMEM_OUT_TAG_W, UUID_WIDTH);
-    `else
-        `ASSIGN_VX_MEM_BUS_IF_EX (dma_arb_in_if[LMEM_DMA_DXA_IDX], dxa_lmem_bus_if, LMEM_DMA_IN_TAG_W, DXA_LMEM_OUT_TAG_W, UUID_WIDTH);
-    `endif
-    `endif
-    `ifdef VX_CFG_TCU_WGMMA_ENABLE
-        `ASSIGN_VX_MEM_BUS_IF_EX (dma_arb_in_if[LMEM_DMA_TCU_IDX], tcu_lmem_if, LMEM_DMA_IN_TAG_W, TCU_LMEM_TAG_W, UUID_WIDTH);
-    `endif
-    `ifdef DXA_MBAR_ENABLE
-        // No buffer: the ingress takes the next flit only once the bank has
-        // committed this one, which keeps a copy's completion behind its data.
-        `ASSIGN_VX_MEM_BUS_IF (dma_arb_in_if[LMEM_DMA_ROW_IDX], dlmem_dma_if);
-    `endif
-
-        VX_mem_bus_arb #(
-            .NUM_INPUTS  (LMEM_DMA_INPUTS),
-            .NUM_OUTPUTS (1),
-            .DATA_SIZE   (LMEM_DMA_DATA_SIZE),
-            .TAG_WIDTH   (LMEM_DMA_IN_TAG_W),
-            .ATTR_WIDTH  (LMEM_DMA_ATTR_W),
-            .ADDR_WIDTH  (LMEM_DMA_ADDR_WIDTH),
-            .ARBITER     ("P")
-        ) lmem_dma_arb (
-            .clk         (clk),
-            .reset       (reset),
-            .bus_in_if   (dma_arb_in_if),
-            .bus_out_if  (dma_arb_out_if)
-        );
-
-        `ASSIGN_VX_MEM_BUS_IF (lmem_dma_if, dma_arb_out_if[0]);
-
-    `ifdef VX_CFG_EXT_DXA_ENABLE
-        wire [`VX_CFG_LMEM_NUM_BANKS-1:0] dxa_bank_wr_fire;
-        for (genvar i = 0; i < `VX_CFG_LMEM_NUM_BANKS; ++i) begin : g_dxa_bank_wr_fire
-            assign dxa_bank_wr_fire[i] = lmem_dma_if.req_valid
-                                      && lmem_dma_if.req_ready
-                                      && lmem_dma_if.req_data.rw
-                                      && (|lmem_dma_if.req_data.byteen[i*LSU_WORD_SIZE +: LSU_WORD_SIZE]);
-        end
-
-        VX_dxa_completion #(
-            .INSTANCE_ID (`SFORMATF(("%s-lmem-dma-compl_det", INSTANCE_ID))),
-            .NUM_BANKS   (`VX_CFG_LMEM_NUM_BANKS),
-            .ATTR_WIDTH  (DXA_LMEM_ATTR_W)
-        ) dxa_completion_detect (
-            .clk           (clk),
-            .reset         (reset),
-            .bank_wr_fire  (dxa_bank_wr_fire),
-            .bank_wr_attr  (DXA_LMEM_ATTR_W'(lmem_dma_if.req_data.attr)),
-        `ifdef DXA_MBAR_ENABLE
-            .full          (dxa_compl_full),
-            .slot_valid    (cta_slot_valid),
-            .slot_gen      (cta_slot_gen),
-            .slot_stride   (cta_slot_stride),
-            .compl_bus_if  (dxa_compl_if),
-        `endif
-            .txbar_bus_if  (dxa_txbar_bus_if)
-        );
-
-        `ifdef DBG_TRACE_DXA
-        always @(posedge clk) begin
-            if (dxa_txbar_bus_if.valid && !reset) begin
-                `TRACE(2, ("%t: %s-lmem-dma: dxa_txbar valid=1, bar_addr=0x%0h, ready=%b\n",
-                    $time, INSTANCE_ID, dxa_txbar_bus_if.data.addr, dxa_txbar_bus_if.ready))
-            end
-        end
-        `endif
-
-    `endif
-
-    end else begin : g_no_lmem_dma
-
-        assign lmem_dma_if.req_valid = 1'b0;
-        assign lmem_dma_if.req_data  = '0;
-        `UNUSED_VAR (lmem_dma_if.req_ready)
-
-        `UNUSED_VAR (lmem_dma_if.rsp_valid)
-        `UNUSED_VAR (lmem_dma_if.rsp_data)
-        assign lmem_dma_if.rsp_ready = 1'b0;
-
-    end
-
-`ifdef VX_CFG_EXT_MBAR_ENABLE
-    localparam LMEM_ROW_WIDTH = LMEM_ADDR_WIDTH - `CLOG2(`VX_CFG_LMEM_NUM_BANKS);
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0]                     mbar_evt_valid;
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0]                     mbar_evt_flip;
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0]       mbar_evt_wid;
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0][LMEM_ROW_WIDTH-1:0] mbar_evt_row;
-`ifdef VX_CFG_H100_FE_ENABLE
-    // Each lane's check inserts on its own.
-    wire [`VX_CFG_LMEM_NUM_BANKS-1:0][`CLOG2(`VX_CFG_NUM_THREADS + 1)-1:0] mbar_evt_lanes = {`VX_CFG_LMEM_NUM_BANKS{(`CLOG2(`VX_CFG_NUM_THREADS + 1))'(1)}};
-`endif
-`endif
-
-
-    VX_local_mem #(
-        .INSTANCE_ID (`SFORMATF(("%s-lmem", INSTANCE_ID))),
-        .SIZE        (1 << `VX_CFG_LMEM_LOG_SIZE),
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
-        // The cp.async lanes' stores are acknowledged; they report no commits.
-        .NUM_REQS    (LMEM_NUM_REQS),
-        .STORE_ACK_MASK ((LMEM_NUM_REQS'(1) << LMEM_INGRESS_IDX)
-                       | (((LMEM_NUM_REQS'(1) << LSU_NUM_REQS) - LMEM_NUM_REQS'(1)) << LMEM_CPA_IDX)),
-        .COMMIT_MASK ((LMEM_NUM_REQS'(1) << LMEM_INGRESS_IDX) - LMEM_NUM_REQS'(1)),
-        .LOW_PRI_REQS (LSU_NUM_REQS),
-    `elsif VX_CFG_EXT_DLMEM_ENABLE
-        .NUM_REQS    (LSU_NUM_REQS + 1),
-        .STORE_ACK_MASK ((LSU_NUM_REQS + 1)'(1) << LMEM_INGRESS_IDX),
-        .COMMIT_MASK (((LSU_NUM_REQS + 1)'(1) << LMEM_INGRESS_IDX) - (LSU_NUM_REQS + 1)'(1)),
-    `else
-        .NUM_REQS    (LSU_NUM_REQS),
-    `endif
-        .NUM_BANKS   (`VX_CFG_LMEM_NUM_BANKS),
-        .WORD_SIZE   (LSU_WORD_SIZE),
-        .ADDR_WIDTH  (LMEM_ADDR_WIDTH),
-        .TAG_WIDTH   (LSU_TAG_WIDTH),
-        .DMA_ENABLE  (LMEM_DMA_EN),
-        .DMA_TAG_WIDTH (LMEM_DMA_TAG_WIDTH),
-        .AMO_ENABLE  (`VX_CFG_EXT_A_ENABLED),
-        .OUT_BUF     (3)
-    ) local_mem (
-        .clk         (clk),
-        .reset       (reset),
-    `ifdef PERF_ENABLE
-        .lmem_perf   (lmem_perf),
-    `endif
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
-        .lmem_commit_valid (lmem_commit_valid),
-        .lmem_commit_wid   (lmem_commit_wid),
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
-        .mbar_evt_valid    (mbar_evt_valid),
-        .mbar_evt_flip     (mbar_evt_flip),
-        .mbar_evt_wid      (mbar_evt_wid),
-        .mbar_evt_row      (mbar_evt_row),
-    `endif
-        .dma_bus_if  (lmem_dma_if),
-        .lsu_bus_if  (lmem_adapt_if)
-    );
-
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     VX_mbar_waiters #(
         .INSTANCE_ID (`SFORMATF(("%s-mbar-waiters", INSTANCE_ID))),
         .NUM_BANKS   (`VX_CFG_LMEM_NUM_BANKS),
@@ -1085,15 +647,12 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
         .evt_flip     (mbar_evt_flip),
         .evt_wid      (mbar_evt_wid),
         .evt_row      (mbar_evt_row),
-    `ifdef VX_CFG_H100_FE_ENABLE
         .evt_lanes    (mbar_evt_lanes),
-    `endif
         .retire_valid (mbar_retire_valid),
         .retire_wid   (mbar_retire_wid),
         .unlock_valid (mbar_unlock_valid),
         .unlock_mask  (mbar_unlock_mask)
     );
-`endif
 
 `else
 
@@ -1107,179 +666,9 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
 
 `endif
 
-`ifndef VX_CFG_H100_SM_ENABLE
-    VX_lsu_mem_if #(
-        .NUM_LANES (DCACHE_CHANNELS),
-        .DATA_SIZE (DCACHE_WORD_SIZE),
-        .TAG_WIDTH (DCACHE_CORE_TAG_WIDTH)
-    ) dcache_coalesced_if[`VX_CFG_NUM_LSU_BLOCKS]();
-
-`ifdef PERF_ENABLE
-    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][PERF_CTR_BITS-1:0] per_block_coalescer_misses;
-    wire [PERF_CTR_BITS-1:0] coalescer_misses;
-    VX_reduce_tree #(
-        .IN_W (PERF_CTR_BITS),
-        .N    (`VX_CFG_NUM_LSU_BLOCKS),
-        .OP   ("+")
-    ) coalescer_reduce (
-        .data_in  (per_block_coalescer_misses),
-        .data_out (coalescer_misses)
-    );
-    `BUFFER(coalescer_perf.misses, coalescer_misses);
-`endif
-
-    if ((`VX_CFG_NUM_LSU_LANES > 1) && (DCACHE_WORD_SIZE > LSU_WORD_SIZE)) begin : g_coalescing
-
-        for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_coalescers
-
-            VX_mem_coalescer #(
-                .INSTANCE_ID    (`SFORMATF(("%s-coalescer%0d", INSTANCE_ID, i))),
-                .NUM_REQS       (`VX_CFG_NUM_LSU_LANES),
-                .DATA_IN_SIZE   (LSU_WORD_SIZE),
-                .DATA_OUT_SIZE  (DCACHE_WORD_SIZE),
-                .ADDR_WIDTH     (LSU_ADDR_WIDTH),
-                .USER_WIDTH     (MEM_ATTR_WIDTH),
-                .TAG_WIDTH      (LSU_TAG_WIDTH),
-                .UUID_WIDTH     (UUID_WIDTH),
-                .QUEUE_SIZE     (LSU_QUEUE_OUT_SIZE),
-                .PERF_CTR_BITS  (PERF_CTR_BITS)
-            ) mem_coalescer (
-                .clk            (clk),
-                .reset          (reset),
-
-            `ifdef PERF_ENABLE
-                .misses         (per_block_coalescer_misses[i]),
-            `else
-                `UNUSED_PIN (misses),
-            `endif
-
-                .empty          (per_block_path_empty[i]),
-
-                // Input request
-                .in_req_valid   (lsu_dcache_if[i].req_valid),
-                .in_req_mask    (lsu_dcache_if[i].req_data.mask),
-                .in_req_rw      (lsu_dcache_if[i].req_data.rw),
-                .in_req_byteen  (lsu_dcache_if[i].req_data.byteen),
-                .in_req_addr    (lsu_dcache_if[i].req_data.addr),
-                .in_req_user    (lsu_dcache_if[i].req_data.user),
-                .in_req_no_merge(lsu_dcache_if[i].req_data.user[0][MEM_ATTR_AMO_OFFS]),
-                .in_req_data    (lsu_dcache_if[i].req_data.data),
-                .in_req_tag     (lsu_dcache_if[i].req_data.tag),
-                .in_req_ready   (lsu_dcache_if[i].req_ready),
-
-                // Input response
-                .in_rsp_valid   (lsu_dcache_if[i].rsp_valid),
-                .in_rsp_mask    (lsu_dcache_if[i].rsp_data.mask),
-                .in_rsp_data    (lsu_dcache_if[i].rsp_data.data),
-                .in_rsp_tag     (lsu_dcache_if[i].rsp_data.tag),
-                .in_rsp_ready   (lsu_dcache_if[i].rsp_ready),
-
-                // Output request
-                .out_req_valid  (dcache_coalesced_if[i].req_valid),
-                .out_req_mask   (dcache_coalesced_if[i].req_data.mask),
-                .out_req_rw     (dcache_coalesced_if[i].req_data.rw),
-                .out_req_byteen (dcache_coalesced_if[i].req_data.byteen),
-                .out_req_addr   (dcache_coalesced_if[i].req_data.addr),
-                .out_req_user   (dcache_coalesced_if[i].req_data.user),
-                .out_req_data   (dcache_coalesced_if[i].req_data.data),
-                .out_req_tag    (dcache_coalesced_if[i].req_data.tag),
-                .out_req_ready  (dcache_coalesced_if[i].req_ready),
-
-                // Output response
-                .out_rsp_valid  (dcache_coalesced_if[i].rsp_valid),
-                .out_rsp_mask   (dcache_coalesced_if[i].rsp_data.mask),
-                .out_rsp_data   (dcache_coalesced_if[i].rsp_data.data),
-                .out_rsp_tag    (dcache_coalesced_if[i].rsp_data.tag),
-                .out_rsp_ready  (dcache_coalesced_if[i].rsp_ready)
-            );
-        end
-
-    end else begin : g_no_coalescing
-
-        // The passthrough narrows the tag from LSU_TAG_WIDTH to
-        // DCACHE_CORE_TAG_WIDTH: the dcache tag-id space must cover the
-        // mem-scheduler slot id or responses alias.
-        `STATIC_ASSERT (DCACHE_CORE_TAG_WIDTH >= LSU_TAG_WIDTH, ("dcache tag-id space cannot hold the LSU outstanding slot id"))
-
-        for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_dcache_coalesced_if
-            `ASSIGN_VX_MEM_BUS_IF (dcache_coalesced_if[i], lsu_dcache_if[i]);
-        `ifdef PERF_ENABLE
-            assign per_block_coalescer_misses[i] = '0;
-        `endif
-            // No coalescer: a store still in flight upstream of the adapter is
-            // one being presented to the adapter input. The adapter's own buffer
-            // is accounted for separately by per_block_adapter_empty.
-            assign per_block_path_empty[i] = ~dcache_coalesced_if[i].req_valid;
-        end
-
-    end
-
-    for (genvar i = 0; i < `VX_CFG_NUM_LSU_BLOCKS; ++i) begin : g_dcache_adapters
-
-        VX_mem_bus_if #(
-            .DATA_SIZE (DCACHE_WORD_SIZE),
-            .TAG_WIDTH (DCACHE_CORE_TAG_WIDTH)
-        ) dcache_bus_tmp_if[DCACHE_CHANNELS]();
-
-        VX_lsu_adapter #(
-            .NUM_LANES    (DCACHE_CHANNELS),
-            .DATA_SIZE    (DCACHE_WORD_SIZE),
-            .TAG_WIDTH    (DCACHE_CORE_TAG_WIDTH),
-            .TAG_SEL_BITS (DCACHE_CORE_TAG_WIDTH - UUID_WIDTH),
-            .ARBITER      ("P"),
-            .REQ_OUT_BUF  (3), // register dcache-request master boundary on all channels (passthru ports 1+)
-            .RSP_OUT_BUF  (0)
-        ) dcache_adapter (
-            .clk        (clk),
-            .reset      (reset),
-            .lsu_mem_if (dcache_coalesced_if[i]),
-            .mem_bus_if (dcache_bus_tmp_if)
-        );
-
-        // A store buffered in the adapter's REQ_OUT_BUF has left dcache_coalesced_if
-        // but not yet reached the flush-injection point; keep the block non-empty
-        // until every channel's request has drained past the adapter output.
-        wire [DCACHE_CHANNELS-1:0] adapter_req_valid;
-        for (genvar j = 0; j < DCACHE_CHANNELS; ++j) begin : g_adapter_req_valid
-            assign adapter_req_valid[j] = dcache_bus_tmp_if[j].req_valid;
-        end
-        assign per_block_adapter_empty[i] = ~(| adapter_req_valid);
-
-        for (genvar j = 0; j < DCACHE_CHANNELS; ++j) begin : g_dcache_bus_if
-            if (i == 0 && j == 0) begin : g_flush_port
-                // Port 0: route through VX_dcr_flush to inject flush requests
-                VX_dcr_flush #(
-                    .WORD_SIZE (DCACHE_WORD_SIZE),
-                    .TAG_WIDTH (DCACHE_CORE_TAG_WIDTH),
-                    .REQ_OUT_BUF (3) // register core dcache-request boundary; rsp already registered by L1 CORE_OUT_BUF
-                ) dcr_flush (
-                    .clk          (clk),
-                    .reset        (reset),
-                    .dcr_flush_if (dcr_flush_if),
-                    .core_bus_if  (dcache_bus_tmp_if[0]),
-                    .cache_bus_if (dcache_bus_if[0])
-                );
-            end else begin : g_passthru_port
-                // Ports 1+: pass through; tag is zero-extended from
-                // DCACHE_CORE_TAG_WIDTH to DCACHE_TAG_WIDTH on request,
-                // and MSB-stripped on response.
-                `ASSIGN_VX_MEM_BUS_IF_EX (dcache_bus_if[i * DCACHE_CHANNELS + j], dcache_bus_tmp_if[j], DCACHE_TAG_WIDTH_BASE, DCACHE_CORE_TAG_WIDTH, 0);
-            end
-        end
-
-    end
-
-    assign empty = (& per_block_empty);
-`endif
-
 `ifdef DBG_TRACE_MEM
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A CTA fence copy reaching the dcache: the drain it starts covers the requests already accepted.
-`ifdef VX_CFG_H100_SM_ENABLE
     for (genvar i = 0; i < 1; ++i) begin : g_trace_cta
-`else
-    for (genvar i = 0; i < DCACHE_NUM_REQS; ++i) begin : g_trace_cta
-`endif
         wire is_cta = dcache_bus_if[i].req_valid && dcache_bus_if[i].req_data.attr[MEM_ATTR_FENCE_CTA_OFFS];
         reg waiting_r;
         always @(posedge clk) begin
@@ -1289,7 +678,6 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
             end
         end
     end
-`endif
 `endif
 
 endmodule

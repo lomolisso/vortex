@@ -13,8 +13,6 @@
 
 #pragma once
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
-
 #include <algorithm>
 #include <bitset>
 #include <deque>
@@ -180,4 +178,3 @@ private:
 
 } // namespace vortex
 
-#endif

@@ -61,9 +61,6 @@ All tensor instructions are R-type on opcode `0x0B` (custom-0) with
 | 3 | WGMMA_COMMIT (`wgmma.commit_group`) | 0 | 0 | 0 |
 | 4 | WGMMA_WAIT (`wgmma.wait_group N`) | 0 | 0 | `N`, 0–7 (no register read) |
 
-`funct3` 3 and 4 exist with mbarriers and WGMMA (`VX_CFG_EXT_MBAR_ENABLE`
-and `VX_CFG_TCU_WGMMA_ENABLE`, §11); without them they decode as before.
-
 Flags of an MMA instruction:
 
 | bit | meaning |
@@ -471,13 +468,12 @@ waited on tile-buffer data), `TCU_TBUF_CACHE_HITS` (0xB04, B rows reused),
 
 | knob | default | meaning |
 |---|---|---|
-| `VX_CFG_EXT_TCU_ENABLE` | false | the extension |
+| `VX_CFG_EXT_TCU_ENABLE` | false | the extension: WGMMA, the tile buffers, the lockstep gate |
 | `VX_CFG_TCU_TYPE` | `TFR` | FEDP backend |
 | `VX_CFG_TCU_USE_DSP` | 1 on FPGA synthesis | multipliers on DSP blocks |
 | `VX_CFG_NUM_TCU_BLOCKS` | issue width | `Q` |
 | `VX_CFG_NUM_TCU_LANES` | `NUM_THREADS` | lanes per block |
 | `VX_CFG_TCU_LATENCY` | from the backend | FEDP pipeline depth |
-| `VX_CFG_TCU_WGMMA_ENABLE` | false | WGMMA, the tile buffers, the lockstep gate |
 | `VX_CFG_TCU_FEDP2K` | false | dense WGMMA dot product of `2 × TC_K`, one K step |
 | `VX_CFG_TCU_SPARSE_ENABLE` | false | 2:4 sparsity |
 | `VX_CFG_TCU_DSM_ENABLE` | false | dynamic sparsity mask |

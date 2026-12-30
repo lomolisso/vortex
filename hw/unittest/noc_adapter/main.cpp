@@ -211,11 +211,6 @@ private:
       r.f[AMO] = 1;
       r.f[AMO_OP] = op;
       r.f[AMO_UNSIGNED] = (op < 18) ? rnd(2) : 0;
-    #if defined(VX_CFG_EXT_ZACAS_ENABLE) && !defined(VX_CFG_H100_SM_ENABLE)
-      r.f[AMO_CMP] = (uint64_t(rng_()) << 32) | rng_();
-      if (size == 4)
-        r.f[AMO_CMP] &= 0xffffffff;
-    #endif
       return r;
     }
     switch (kind % 5) {
@@ -404,10 +399,8 @@ private:
       bool ok = true;
       for (uint32_t i = 0; i < c.size; ++i) {
         bool valid = (want.f[BYTEEN + i / 64] >> (i % 64)) & 1;
-      #ifdef VX_CFG_H100_SM_ENABLE
         const uint32_t half = i ^ (SECTOR / 2);    // where a comparand lies
         valid = valid || (want.f[AMO_OP] == AMO_CAS && ((want.f[BYTEEN + half / 64] >> (half % 64)) & 1));
-      #endif
         ok = ok && (!valid || byte(&t_->out_data[b * 32], i) == want.data[i]);
       }
       check(ok, name + ": data at the L2");

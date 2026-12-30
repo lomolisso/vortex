@@ -1,6 +1,6 @@
 # Distributed Local Memory (DLMEM) — Proposal
 
-**Status:** in progress. Knob `VX_CFG_EXT_DLMEM_ENABLE`, off by default, RV64 only.
+**Status:** in progress. Always part of the design, RV64 only.
 
 ## Why
 
@@ -57,7 +57,6 @@ the programming model is CUDA's: a generic address window,
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `VX_CFG_EXT_DLMEM_ENABLE` | off | the feature |
 | `VX_CFG_DLMEM_MAX_CLUSTER` | `min(8, NUM_CORES)` | largest distributed cluster (CUDA's portable limit is 8) |
 | `VX_CFG_DLMEM_STORE_CREDITS` | 8 | remote stores in flight per core, unacknowledged |
 | `VX_CFG_DLMEM_PENDING_SIZE` | 8 | remote loads and atomics in flight per core |

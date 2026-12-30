@@ -4,10 +4,10 @@
 #include <stdint.h>
 
 // Source buffer layout: WSYNC_BUF_LINES cache lines, each WSYNC_LINE_WORDS
-// uint32_t words (= one 64-byte cache line).  Total buffer = 64 KiB, which
-// is 4× the 16 KiB L1 D-cache, guaranteeing L1 misses on every access.
-#define WSYNC_BUF_LINES  1024u
-#define WSYNC_LINE_WORDS 16u
+// uint32_t words (= one 128-byte cache line).  Total buffer = 512 KiB, which
+// is twice the SM's 256 KiB array that holds the L1, so the loads of an iteration miss.
+#define WSYNC_BUF_LINES  4096u
+#define WSYNC_LINE_WORDS 32u
 
 typedef struct {
   uint32_t failures;

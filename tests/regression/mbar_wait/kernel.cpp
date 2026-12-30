@@ -329,6 +329,7 @@ __kernel void sleep_k(mbar_arg_t* __UNIFORM__ arg) {
 // (worker thread t on object t % objs), where a warp's lanes wait on different
 // objects and the warp is woken by its last waiting lane's object or the time
 // limit. The arriver
+// starts when a poll issued at the meeting has slept for longer than kSlept, and
 // arrives on the objects in turn, `delay` idle iterations apart.
 __kernel void many_k(mbar_arg_t* __UNIFORM__ arg) {
   Ctx x;
@@ -344,6 +345,7 @@ __kernel void many_k(mbar_arg_t* __UNIFORM__ arg) {
     for (uint32_t r = 0; r < arg->rounds; ++r) {
       x.meet();
       if (x.ww == 0) {
+        while (vx_rdcycle() - x.met < 2 * kSlept) {}
         for (uint32_t j = 0; j < n; ++j)
           arrive(x, OBJ_MANY + j, r, arg->delay);
       }
@@ -365,7 +367,9 @@ __kernel void many_k(mbar_arg_t* __UNIFORM__ arg) {
 // 0's goes ahead. That poll reads the bank's answer per lane (bank_try_wait)
 // and is delayed by a number of nops that tracks the arrive: one more when
 // the whole warp read the phase incomplete, one less when it read it
-// complete, plus an offset that sweeps eight nops around that point. Lane 0
+// complete, plus an offset that sweeps eight nops around that point. Until the
+// first complete read the steps are eight nops, so that a late arrive is reached
+// within a few rounds. Lane 0
 // counts the phases whose first poll split the warp. The arrive wakes the
 // warp, so the poll returns true in every lane.
 __kernel void mixed_k(mbar_arg_t* __UNIFORM__ arg) {
@@ -376,7 +380,7 @@ __kernel void mixed_k(mbar_arg_t* __UNIFORM__ arg) {
     stream(x, arg);
   } else {
     vortex::mbarrier bar(x.lm + OBJ_BAR);
-    int32_t center = 0;
+    int32_t center = 0, step = 8;
     const uint64_t t0 = vx_rdcycle();
     for (uint32_t r = 0; r < arg->rounds; ++r) {
       x.meet();
@@ -393,7 +397,9 @@ __kernel void mixed_k(mbar_arg_t* __UNIFORM__ arg) {
         const bool none_raw = vx_vote_all(!raw);
         if (!all_raw && !none_raw && x.lane == 0)
           ++x.mixed;
-        center += none_raw ? 1 : (all_raw ? -1 : 0);
+        if (!none_raw)
+          step = 1;
+        center += none_raw ? step : (all_raw ? -1 : 0);
         for (uint32_t n = 1; !done; ++n) {
           if (n >= TRY_LIMIT) {
             x.fail(r, CHK_WAIT);

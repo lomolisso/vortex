@@ -13,7 +13,6 @@
 
 // The guard sits above the include so the file preprocesses to nothing
 // without H100 WGMMA.
-`ifdef VX_CFG_TCU_H100_ENABLE
 
 `include "VX_define.vh"
 
@@ -109,4 +108,3 @@ module VX_tcu_smem_addr #(
 
 endmodule
 
-`endif // VX_CFG_TCU_H100_ENABLE

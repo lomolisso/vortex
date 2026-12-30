@@ -50,10 +50,6 @@
 #include <type_traits>
 #include <vector>
 
-#ifndef VX_CFG_EXT_MBAR_ENABLE
-#error "the cp.async unit needs an mbarrier build"
-#endif
-
 static constexpr uint32_t clog2(uint32_t n) {
   uint32_t r = 0;
   while ((1u << r) < n) {
@@ -63,14 +59,15 @@ static constexpr uint32_t clog2(uint32_t n) {
 }
 
 static constexpr uint32_t NL       = VX_CFG_NUM_LSU_LANES;
+static constexpr uint32_t LANES_ALL = ~0u >> (32 - NL);
 static constexpr uint32_t NT       = VX_CFG_NUM_THREADS;
 static constexpr uint32_t NW       = VX_CFG_NUM_WARPS;
 static constexpr uint32_t NPIDS    = NT / NL;
 static constexpr uint32_t LMEM_LOG = VX_CFG_LMEM_LOG_SIZE;
 static constexpr uint32_t LMEM_SZ  = 1u << LMEM_LOG;
 static constexpr uint32_t PENDING  = VX_CFG_LSU_PENDING_SIZE;
-static constexpr uint32_t TAG_BITS = clog2(PENDING);
-static constexpr uint32_t SLOTS    = std::min(PENDING, (1u << TAG_BITS) - 1);
+static constexpr uint32_t TAG_BITS = clog2(2 * PENDING);  // shared and global reads hold separate credits
+static constexpr uint32_t SLOTS    = std::min(PENDING, (1u << clog2(PENDING)) - 1);
 static constexpr uint32_t ARR_TAG  = (1u << TAG_BITS) - 1;
 static constexpr uint32_t DEPTH    = 8;
 static constexpr uint32_t GROUPS   = 8;
@@ -198,7 +195,11 @@ public:
     this->directed_fifo_full();
     this->directed_groups_full();
     this->directed_arrive_busy();
-    this->directed_slots_full();
+    if (SLOTS <= NW * DEPTH) {
+      this->directed_slots_full();
+    } else {
+      std::printf("directed slots full: every copy FIFO fills first (%u slots, %u warps x %u copies)\n", SLOTS, NW, DEPTH);
+    }
     this->directed_arrive_starve();
     this->directed_zero_fill();
     this->random_run(opts_.seed);
@@ -294,7 +295,7 @@ private:
       if (avail == 0) {
         continue;
       }
-      uint32_t m = avail & (chance(60) ? avail : this->rnd(1u << NL));
+      uint32_t m = avail & (chance(60) ? avail : uint32_t(rng_()) & LANES_ALL);
       if (m == 0) {
         m = avail & (~avail + 1);
       }
@@ -791,13 +792,13 @@ private:
   static std::vector<Packet> packets(uint32_t wid, const Op& op) {
     std::vector<uint32_t> pids;
     for (uint32_t p = 0; p < NPIDS; ++p) {
-      if ((op.tmask >> (p * NL)) & ((1u << NL) - 1)) {
+      if ((op.tmask >> (p * NL)) & LANES_ALL) {
         pids.push_back(p);
       }
     }
     std::vector<Packet> v;
     for (size_t i = 0; i < pids.size(); ++i) {
-      v.push_back({wid, pids[i], i == 0, i + 1 == pids.size(), (op.tmask >> (pids[i] * NL)) & ((1u << NL) - 1), &op});
+      v.push_back({wid, pids[i], i == 0, i + 1 == pids.size(), (op.tmask >> (pids[i] * NL)) & LANES_ALL, &op});
     }
     return v;
   }

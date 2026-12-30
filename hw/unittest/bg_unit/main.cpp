@@ -18,9 +18,9 @@
 // completion per cycle).
 //
 // Every cycle it compares the unit's stalls, open sequences and unlock pulse
-// with a cycle model of the rule (8 slots per warp indexed by seq, ncommit
-// 0..8, head = seq - ncommit; stall_op = 63 writes pending in the open group
-// or 8 committed groups; stall_commit = 8 committed groups; one head retire per
+// with a cycle model of the rule (GROUPS slots per warp indexed by seq,
+// ncommit 0..GROUPS, head = seq - ncommit; stall_op = 63 writes pending in the open group
+// or GROUPS committed groups; stall_commit = GROUPS committed groups; one head retire per
 // cycle; rd_pending = a read count of the warp non-zero, wr_pending = a write
 // count of any warp non-zero). Independently of that model, it checks each
 // unlock against the groups themselves: every committed group but the N newest
@@ -45,13 +45,14 @@
 #include <type_traits>
 #include <vector>
 
-#if !defined(VX_CFG_EXT_MBAR_ENABLE) || !defined(VX_CFG_EXT_DXA_ENABLE)
+#ifndef VX_CFG_EXT_DXA_ENABLE
 #error "the bulk-group unit needs a DXA build with mbarriers"
 #endif
 
 static constexpr uint32_t NW      = VX_CFG_NUM_WARPS;
-static constexpr uint32_t GROUPS  = 8;
+static constexpr uint32_t GROUPS  = VX_CFG_BULK_GROUPS;
 static constexpr uint32_t OPS_MAX = 63;
+static constexpr uint32_t WAIT_MAX = std::min<uint32_t>(GROUPS, 31);  // the largest N a wait encodes, up to GROUPS
 
 enum : uint32_t { K_OP = 0, K_COMMIT = 1, K_WAIT = 2, K_WAIT_READ = 3 };
 
@@ -274,7 +275,7 @@ private:
 
   bool dut_stall_op(uint32_t w) { return get_bits(sim_->stall_op, w, 1) != 0; }
   bool dut_stall_commit(uint32_t w) { return get_bits(sim_->stall_commit, w, 1) != 0; }
-  uint32_t dut_seq(uint32_t w) { return static_cast<uint32_t>(get_bits(sim_->seq, w * 3, 3)); }
+  uint32_t dut_seq(uint32_t w) { return static_cast<uint32_t>(get_bits(sim_->seq, w * 8, 8)); }
   bool dut_rd_pending(uint32_t w) { return get_bits(sim_->rd_pending, w, 1) != 0; }
   bool dut_wr_pending() { return sim_->wr_pending != 0; }
 
@@ -514,6 +515,13 @@ private:
     this->idle(2);
   }
 
+  // Warp 2, n groups committed and the oldest pending: wait_group n waits for none.
+  void wait_all_newest(uint32_t n) {
+    this->cycle(Evt{2, K_WAIT, n}, std::nullopt);
+    this->cycle(std::nullopt, std::nullopt);
+    this->expect(last_unlock_ == std::optional<uint32_t>(2), strf("wait_group %u not released at T+1", n));
+  }
+
   void directed() {
     hold_compl_ = true;
     this->directed_pending();
@@ -570,19 +578,23 @@ private:
     this->expect(!dut_stall_commit(2), "commit stall with one open group");
     this->cycle(Evt{2, K_COMMIT, 0}, std::nullopt);
     this->expect(!dut_stall_op(2), "op stall after the commit");
-    // 8 committed groups (7 more, empty): both stalls from the next cycle.
-    for (uint32_t i = 0; i < GROUPS - 1; ++i) {
-      this->expect(!dut_stall_commit(2), "commit stall before 8 groups");
+    // With N groups committed (all but the first empty) wait_group N is released
+    // at once; with GROUPS committed both stalls hold from the next cycle.
+    for (uint32_t n = 1; n < GROUPS; ++n) {
+      if (n == WAIT_MAX) {
+        this->wait_all_newest(n);
+      }
+      this->expect(!dut_stall_commit(2), "commit stall before every group is committed");
       this->cycle(Evt{2, K_COMMIT, 0}, std::nullopt);
     }
-    this->expect(dut_stall_commit(2) && dut_stall_op(2), "no stall with 8 committed groups");
-    // wait_group 8 is released at once; wait_group.read 7 waits for the oldest group's reads.
-    this->cycle(Evt{2, K_WAIT, 8}, std::nullopt);
-    this->cycle(std::nullopt, std::nullopt);
-    this->expect(last_unlock_ == std::optional<uint32_t>(2), "wait_group 8 not released at T+1");
-    this->cycle(Evt{2, K_WAIT_READ, 7}, std::nullopt);
+    this->expect(dut_stall_commit(2) && dut_stall_op(2), "no stall with every group committed");
+    if (WAIT_MAX == GROUPS) {
+      this->wait_all_newest(GROUPS);
+    }
+    // One less leaves the oldest group in the wait.
+    this->cycle(Evt{2, K_WAIT_READ, WAIT_MAX - 1}, std::nullopt);
     this->idle(3);
-    this->expect(prog_[2].waiting, "wait_group.read 7 released with the oldest group's reads pending");
+    this->expect(prog_[2].waiting, "a wait_group.read released with the oldest group's reads pending");
     // Completing the head (63 operations): the head retires at T+2, then the empty groups one per cycle.
     hold_compl_ = false;
     while (!inflight_.empty()) {

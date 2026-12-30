@@ -35,12 +35,7 @@ public:
   std::vector<SimChannel<WtInc>> IncIn;
   SimChannel<uint32_t> DecIn;
   SimChannel<uint32_t> DoneIn;
-#ifdef VX_CFG_H100_SM_ENABLE
   std::vector<SimChannel<WtInc>> CommitIn;
-#else
-  std::vector<SimChannel<uint32_t>> CommitIn;
-#endif
-#line 39
 
   DlmemWTrack(const SimContext& ctx,
               const char* name,

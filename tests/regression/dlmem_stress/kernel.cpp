@@ -5,9 +5,7 @@
 #ifdef VX_CFG_EXT_DXA_ENABLE
 #include <vx_dxa.h>
 #include <vx_barrier.h>
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <vx_mbar.h>
-#endif
 #endif
 
 namespace {
@@ -145,7 +143,6 @@ __kernel void stress_k(stress_arg_t* __UNIFORM__ arg) {
   const bool dxa = (arg->flags & FLAG_DXA) != 0;
   vortex::barrier dxa_bar(0);
   auto dxa_dst = x.own + dxa_off(x.k, x.nt, warps) / sizeof(uint32_t);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // The previous rank's copies land in rdxa; each completes a phase of rmbar.
   const bool rdxa = (arg->flags & FLAG_RDXA) != 0;
   auto rdxa_dst = x.own + rdxa_off(x.k, x.nt, warps) / sizeof(uint32_t);
@@ -155,7 +152,6 @@ __kernel void stress_k(stress_arg_t* __UNIFORM__ arg) {
   if (rdxa && x.tid == 0)
     vx_mbar_init(rmbar, 1);
 #endif
-#endif
   x.cl.sync();
   for (uint32_t p = 0; p < arg->phases; ++p) {
 #ifdef VX_CFG_EXT_DXA_ENABLE
@@ -164,7 +160,6 @@ __kernel void stress_k(stress_arg_t* __UNIFORM__ arg) {
       dxa_bar.expect_tx(1);
       vx_dxa_issue_1d_wg(0, dxa_bar.id(), const_cast<uint32_t*>(dxa_dst), tile * DXA_WORDS);
     }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     const bool remote = rdxa && rdxa_phase(x.seed, x.c, p);
     if (remote) {
       if (x.tid == 0)
@@ -177,7 +172,6 @@ __kernel void stress_k(stress_arg_t* __UNIFORM__ arg) {
       }
     }
 #endif
-#endif
     for (uint32_t s = 0; s < arg->steps; ++s) {
       st_step_t st;
       st_plan(&st, st_warp_rnd(x.seed, x.c, p, s, x.rank, x.warp),
@@ -187,7 +181,7 @@ __kernel void stress_k(stress_arg_t* __UNIFORM__ arg) {
       if (st.op != OPC_ST && st.op != OPC_CTR && st.op != OPC_FENCE)
         x.check(TEST_STEP, (p << 24) | (st.op << 16) | s, got, st.want);
     }
-#if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+#ifdef VX_CFG_EXT_DXA_ENABLE
     // Before the phase end: the next remote copy follows a cluster.sync() after it.
     if (remote) {
       uint32_t tries = 0;

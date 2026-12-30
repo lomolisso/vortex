@@ -13,7 +13,7 @@
 
 // Built only with H100 WGMMA; the knob may come from CONFIGS or the toml.
 #include "VX_config.h"
-#ifdef VX_CFG_TCU_H100_ENABLE
+#ifdef VX_CFG_EXT_TCU_ENABLE
 
 #include <cstdint>
 #include "svdpi.h"

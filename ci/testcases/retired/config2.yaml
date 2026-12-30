@@ -1,0 +1,16 @@
+# Cases of config2 whose design is no longer in the tree. Not loaded by ci/testcase.py.
+category: config2
+defaults:
+  xlen:
+  - 32
+  - 64
+  tier: smoke
+tests:
+- id: isa-32i-1
+  via: make-run
+  drivers:
+  - rtlsim
+  dir: tests/riscv/isa
+  target: run-{driver}-32i
+  configs: -DEXT_M_DISABLE -DEXT_F_DISABLE
+  retired: switch without the VX_CFG_ prefix, never had an effect

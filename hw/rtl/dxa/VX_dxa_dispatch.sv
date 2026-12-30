@@ -47,7 +47,6 @@ module VX_dxa_dispatch import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign ready_out[i] = req_out[i].ready;
     end
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // One engine per SM: a request goes to the worker of the core that issued it.
     `STATIC_ASSERT (NUM_INPUTS == 1, ("invalid parameter"))
     `STATIC_ASSERT (NUM_OUTPUTS == `VX_CFG_SOCKET_SIZE, ("the H100 SM path has one DXA worker per core"))
@@ -67,23 +66,5 @@ module VX_dxa_dispatch import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign data_out[i]  = data_in[0];
     end
     assign ready_in[0] = ready_out[sel];
-`else
-    VX_stream_dispatch #(
-        .NUM_INPUTS  (NUM_INPUTS),
-        .NUM_OUTPUTS (NUM_OUTPUTS),
-        .DATAW       (DATAW),
-        .ARBITER     ("R"),
-        .BUFFERED    (BUFFERED)
-    ) dispatch (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (valid_in),
-        .data_in   (data_in),
-        .ready_in  (ready_in),
-        .valid_out (valid_out),
-        .data_out  (data_out),
-        .ready_out (ready_out)
-    );
-`endif
 
 endmodule

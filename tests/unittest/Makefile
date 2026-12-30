@@ -20,7 +20,7 @@ all:
 
 # The gang twin also at one GPC of an H100 build (2 CPCs of 2 TPCs: least-occupied
 # placement on distinct SMs); its policy and caps are build-time, so it builds apart.
-CTA_GANG_H100 := -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_NUM_THREADS=16
+CTA_GANG_H100 := -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_NUM_THREADS=16 -DVX_CFG_L2_ENABLE
 
 run:
 	$(foreach p,$(PROJECTS),$(MAKE) -C $(p) run &&) true
@@ -40,7 +40,7 @@ include $(VORTEX_HOME)/tests/unittest/cluster_dispatch/shapes.mk
 run-cluster-dispatch:
 ifeq ($(XLEN),64)
 	$(foreach s,$(CD_SHAPES),$(MAKE) -C $(ROOT_DIR)/sim/simx DESTDIR=$(CURDIR)/cluster_dispatch/simx_$(s) \
-		$(CURDIR)/cluster_dispatch/simx_$(s)/cluster_dispatch_test CONFIGS="-DVX_CFG_EXT_DLMEM_ENABLE $(CD_$(s))" && \
+		$(CURDIR)/cluster_dispatch/simx_$(s)/cluster_dispatch_test CONFIGS="$(CD_$(s))" && \
 		cluster_dispatch/simx_$(s)/cluster_dispatch_test --csv=cluster_dispatch/simx_$(s).csv &&) true
 	rm -rf cluster_dispatch/simx_*
 else

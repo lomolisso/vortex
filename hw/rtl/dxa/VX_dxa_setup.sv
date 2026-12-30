@@ -38,14 +38,12 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
 
     // Transfer done (from smem_wr).
     input  wire                        transfer_done,
-`ifdef DXA_FE_PIPE
     // A pipelined copy's front ends when the AGU accepts its last line; the
     // next one needs a free copy context, any other request every copy drained.
     input  wire                        front_done,
     input  wire                        ctx_free,
     input  wire                        ctx_idle,
     output wire                        active_pipe,
-`endif
 
     // State outputs.
     output wire                        transfer_active,
@@ -60,7 +58,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     output wire [NW_WIDTH-1:0]         active_wid,
     output wire [BAR_ADDR_W-1:0]       active_bar_addr,
     output wire                        active_notify_smem_done,
-`ifdef DXA_MBAR_ENABLE
     output wire dxa_compl_t            active_compl,
     // The transfer is a bulk copy: its lines come from the issuer's local memory.
     output wire                        active_bulk,
@@ -68,7 +65,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     output wire dxa_st_t               active_st,
     output wire                        active_bg,
     output wire [DXA_BG_SEQ_W-1:0]     active_bg_seq,
-`endif
 
     // Multicast (always available; active when cta_mask has >1 bit set).
     output wire                        active_is_multicast,
@@ -98,9 +94,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
 
     // Accept a new request whenever the setup engine has capacity (i.e.,
     // not currently computing nor holding a staged result).
-`ifndef DXA_FE_PIPE
-    assign req_ready = (setup_state_r == SS_IDLE);
-`endif
 
     wire launch_accept = req_valid && req_ready;
 
@@ -171,7 +164,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     `RUNTIME_ASSERT(!launch_accept || !dec_dest_kmajor || (dec_rank <= 2),
         ("DXA K-major (LAYOUT=1) requires rank ≤ 2, got rank=%0d", dec_rank))
 
-`ifdef DXA_MBAR_ENABLE
     // ── The row-major box walk: signed coordinates, element strides, dim-0
     // bounds, im2col, swizzle (PTX tile and im2col modes) ──
     wire dec_mbar_mode = req_data.meta[30];
@@ -302,7 +294,7 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
         ("DXA swizzle span smaller than the inner box: inner=%0d span=%0d", dec_inner, dec_span))
     `RUNTIME_ASSERT(!launch_accept || !a_align,
         ("DXA swizzle needs a 128-byte aligned destination: offset=0x%0h", dec_blk_off))
-`ifndef VX_CFG_TCU_H100_ENABLE
+`ifndef VX_CFG_EXT_TCU_ENABLE
     `RUNTIME_ASSERT(!launch_accept || (dec_swz == 2'd0) || (DXA_LMEM_WORD_SIZE <= 128),
         ("DXA swizzle needs a local-memory word of at most 128 bytes: word=%0d", DXA_LMEM_WORD_SIZE))
 `endif
@@ -366,7 +358,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     wire [31:0] dec_c0_ib = ((dec_es0 == 4'd1) && c0_neg) ? 32'd0 : req_data.coords[0];
     wire [`VX_CFG_MEM_ADDR_WIDTH-1:0] dec_dim0_soff =
         `VX_CFG_MEM_ADDR_WIDTH'($signed(dec_c0_ib)) << esize_enc;
-`endif
 
     // K-major per-lane SMEM stride = tile1 * elem_bytes. Since elem_bytes is
     // always a power of 2 (encoded as esize_enc), this collapses to a shift.
@@ -409,11 +400,7 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     reg [`VX_CFG_MEM_ADDR_WIDTH-1:0]       r_initial_gmem_base;
     reg [DXA_SMEM_ADDR_W-1:0]              r_initial_smem_base;
     reg [31:0]                             r_row_len_bytes;
-`ifdef DXA_MBAR_ENABLE
     reg [DXA_MAX_OUTER_DIMS-1:0][`VX_CFG_MEM_ADDR_WIDTH-1:0] r_delta;
-`else
-    reg [DXA_MAX_OUTER_DIMS-1:0][31:0]     r_delta;
-`endif
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0]     r_dim_tiles;
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0]     r_oob_limit;
     reg [31:0]                             r_cfill;
@@ -425,14 +412,12 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     reg [3:0]                              r_lg_tcN;
     reg [3:0]                              r_lg_nsteps;
     reg [3:0]                              r_lg_bkK;
-`ifdef DXA_MBAR_ENABLE
     dxa_compl_t                            r_compl;
     reg                                    r_bulk;
     dxa_tma_params_t                       r_tma;
     dxa_st_t                               r_st;
     reg                                    r_bg;
     reg [DXA_BG_SEQ_W-1:0]                 r_bg_seq;
-`endif
 
     // ════════════════════════════════════════════════════════════════════
     // Staged result registers (filled by the setup engine for the next
@@ -450,11 +435,7 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     reg [`VX_CFG_MEM_ADDR_WIDTH-1:0]       s_initial_gmem_base;
     reg [DXA_SMEM_ADDR_W-1:0]              s_initial_smem_base;
     reg [31:0]                             s_row_len_bytes;
-`ifdef DXA_MBAR_ENABLE
     reg [DXA_MAX_OUTER_DIMS-1:0][`VX_CFG_MEM_ADDR_WIDTH-1:0] s_delta;
-`else
-    reg [DXA_MAX_OUTER_DIMS-1:0][31:0]     s_delta;
-`endif
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0]     s_dim_tiles;
     reg [DXA_MAX_OUTER_DIMS-1:0][31:0]     s_oob_limit;
     reg [31:0]                             s_cfill;
@@ -466,14 +447,12 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     reg [3:0]                              s_lg_tcN;
     reg [3:0]                              s_lg_nsteps;
     reg [3:0]                              s_lg_bkK;
-`ifdef DXA_MBAR_ENABLE
     dxa_compl_t                            s_compl;
     reg                                    s_bulk;
     dxa_tma_params_t                       s_tma;
     dxa_st_t                               s_st;
     reg                                    s_bg;
     reg [DXA_BG_SEQ_W-1:0]                 s_bg_seq;
-`endif
 
     assign active_core_id          = r_core_id;
     assign active_uuid             = r_uuid;
@@ -483,13 +462,11 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     assign active_is_multicast     = r_is_multicast;
     assign active_cta_mask         = r_cta_mask;
     assign active_smem_stride      = r_smem_stride;
-`ifdef DXA_MBAR_ENABLE
     assign active_compl            = r_compl;
     assign active_bulk             = r_bulk;
     assign active_st               = r_st;
     assign active_bg               = r_bg;
     assign active_bg_seq           = r_bg_seq;
-`endif
 
     // ════════════════════════════════════════════════════════════════════
     // Setup pipeline: 2 parallel DSP multipliers, multi-phase.
@@ -513,15 +490,9 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     // Operand latches — set at launch_accept, consumed across phases.
     // 'lat_rank' is used to gate which phases run.
     reg [31:0] lat_rank;
-`ifdef DXA_MBAR_ENABLE
     reg [31:0] lat_stride0;
-`else
-    reg [31:0] lat_coord1, lat_stride0;
-    reg [31:0] lat_coord2, lat_coord3, lat_coord4;
-`endif
     reg [31:0] lat_stride1, lat_stride2, lat_stride3;
 
-`ifdef DXA_MBAR_ENABLE
     // Signed coordinate x unsigned stride products at the address width: the
     // coordinates are DXA_X_W-bit signed, a step es x stride is 35 bits.
     localparam AW = `VX_CFG_MEM_ADDR_WIDTH;
@@ -561,54 +532,9 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
         .datab  (mul_dlt_b_r),
         .result (mul_dlt_result)
     );
-`else
-    // Two genuine 32×32 multipliers (DSP). mul_off computes the dim offsets
-    // coordN×stride(N-1); mul_dlt computes the wrap deltas (tileN-1)×stride(N-1).
-    // The phase-0 ×elem_bytes products are launch-time shifts (see
-    // dec_row_len_bytes / dec_dim0_offset), so no third multiplier is needed.
-    wire [31:0] mul_off_result, mul_dlt_result;
-    reg  [31:0] mul_off_a, mul_off_b, mul_dlt_a, mul_dlt_b;
-    // Registered operands: gives each DSP an input-register stage so the
-    // operand-mux + (tile-1) subtract is not in the same combinational cone
-    // as the multiply. Adds +1 cycle of setup latency (phase captures shift
-    // by one below). Setup overlaps drain, so the extra cycle is immaterial.
-    reg  [31:0] mul_off_a_r, mul_off_b_r, mul_dlt_a_r, mul_dlt_b_r;
-    always @(posedge clk) begin
-        mul_off_a_r <= mul_off_a; mul_off_b_r <= mul_off_b;
-        mul_dlt_a_r <= mul_dlt_a; mul_dlt_b_r <= mul_dlt_b;
-    end
-
-    VX_multiplier #(
-        .A_WIDTH (32),
-        .B_WIDTH (32),
-        .R_WIDTH (32),
-        .LATENCY (MUL_LATENCY)
-    ) mul_off (
-        .clk    (clk),
-        .enable (1'b1),
-        .dataa  (mul_off_a_r),
-        .datab  (mul_off_b_r),
-        .result (mul_off_result)
-    );
-
-    VX_multiplier #(
-        .A_WIDTH (32),
-        .B_WIDTH (32),
-        .R_WIDTH (32),
-        .LATENCY (MUL_LATENCY)
-    ) mul_dlt (
-        .clk    (clk),
-        .enable (1'b1),
-        .dataa  (mul_dlt_a_r),
-        .datab  (mul_dlt_b_r),
-        .result (mul_dlt_result)
-    );
-
-`endif
 
     // Latched dim tiles (for wrap-delta computation).
     reg [31:0] lat_tile1, lat_tile2, lat_tile3;
-`ifdef DXA_MBAR_ENABLE
     // Box bytes = (tile0 x elem_bytes) x tile1 x .. x tile4, one product per
     // cycle in phase-0 cycles ctr 0..3, which every rank runs; the box fits the
     // local memory, so DXA_TX_BYTES_W bits keep the exact count.
@@ -671,12 +597,10 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     reg  [1:0]  lat_esz;
     wire [35:0] lo0_es = es_mul(32'(s_tma.lo0), lat_es0);
     wire [`VX_CFG_MEM_ADDR_WIDTH-1:0] lo0_off = `VX_CFG_MEM_ADDR_WIDTH'(lo0_es) << lat_esz;
-`endif
 
     // Multiplier input mux (driven by ctr_r and lat_rank).
     //   mul_off: dim offset coordN×stride(N-1), one per phase.
     //   mul_dlt: wrap delta (tileN-1)×stride(N-1), phases 1-3 only.
-`ifdef DXA_MBAR_ENABLE
     // With element strides the wrap delta is (nN-1) x esN x stride(N-1); in
     // im2col it is the pixel coordinate's wrap, (xloN - xN) x stride(N-1).
     always @(*) begin
@@ -711,41 +635,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
         default: ;
         endcase
     end
-`else
-    always @(*) begin
-        mul_off_a = '0; mul_off_b = '0;
-        mul_dlt_a = '0; mul_dlt_b = '0;
-
-        case (ctr_r)
-        4'd0: begin
-            // Phase 0: dim1 offset only (row_len + dim0 offset are shifts).
-            mul_off_a = lat_coord1; mul_off_b = lat_stride0;
-        end
-        4'd2: begin
-            // Phase 1: rank ≥ 3.
-            if (lat_rank >= 3) begin
-                mul_off_a = lat_coord2;        mul_off_b = lat_stride1;
-                mul_dlt_a = lat_tile1 - 32'd1; mul_dlt_b = lat_stride0;  // (tile1-1)*stride0
-            end
-        end
-        4'd4: begin
-            // Phase 2: rank ≥ 4.
-            if (lat_rank >= 4) begin
-                mul_off_a = lat_coord3;        mul_off_b = lat_stride2;
-                mul_dlt_a = lat_tile2 - 32'd1; mul_dlt_b = lat_stride1;  // (tile2-1)*stride1
-            end
-        end
-        4'd6: begin
-            // Phase 3: rank ≥ 5.
-            if (lat_rank >= 5) begin
-                mul_off_a = lat_coord4;        mul_off_b = lat_stride3;
-                mul_dlt_a = lat_tile3 - 32'd1; mul_dlt_b = lat_stride2;  // (tile3-1)*stride2
-            end
-        end
-        default: ;
-        endcase
-    end
-`endif
 
     // Cycle at which the LAST capture fires (= setup_state goes STAGED).
     //   rank 1-2: cycle 2 (Phase 0 capture only).
@@ -762,7 +651,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     // (either idle, or completing this cycle via transfer_done).
     // ════════════════════════════════════════════════════════════════════
 
-`ifdef DXA_FE_PIPE
     reg s_pipe, r_pipe;
     assign active_pipe = r_pipe;
     wire active_end = r_pipe ? front_done : transfer_done;
@@ -772,10 +660,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     // The next request is taken in the promote cycle: r_* read the old staged values.
     assign req_ready = (setup_state_r == SS_IDLE) || promote_now;
     wire [1:0] setup_state_cur = promote_now ? SS_IDLE : setup_state_r;
-`else
-    wire promote_now = (setup_state_r == SS_STAGED)
-                    && (state_r == TS_IDLE || transfer_done);
-`endif
 
     reg pipeline_start_r;
     assign pipeline_start = pipeline_start_r;
@@ -792,10 +676,8 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
         if (reset) begin
             state_r            <= TS_IDLE;
             setup_state_r      <= SS_IDLE;
-        `ifdef DXA_FE_PIPE
             s_pipe             <= 1'b0;
             r_pipe             <= 1'b0;
-        `endif
             ctr_r              <= '0;
             pipeline_start_r   <= 1'b0;
             r_core_id          <= '0;
@@ -822,12 +704,10 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
             s_lg_tcN           <= '0;
             s_lg_nsteps        <= '0;
             s_lg_bkK           <= '0;
-        `ifdef DXA_MBAR_ENABLE
             r_bulk             <= 1'b0;
             r_tma              <= '0;
             r_st               <= '0;
             r_bg               <= 1'b0;
-        `endif
         end else begin
             // Default: pipeline_start is a 1-cycle pulse.
             pipeline_start_r <= 1'b0;
@@ -858,44 +738,30 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                 r_lg_tcN            <= s_lg_tcN;
                 r_lg_nsteps         <= s_lg_nsteps;
                 r_lg_bkK            <= s_lg_bkK;
-            `ifdef DXA_MBAR_ENABLE
                 r_compl             <= s_compl;
                 r_bulk              <= s_bulk;
                 r_tma               <= s_tma;
                 r_st                <= s_st;
                 r_bg                <= s_bg;
                 r_bg_seq            <= s_bg_seq;
-            `endif
-            `ifdef DXA_FE_PIPE
                 r_pipe              <= s_pipe;
-            `endif
                 state_r             <= TS_ACTIVE;
                 pipeline_start_r    <= 1'b1;
                 setup_state_r       <= SS_IDLE;
-`ifdef DXA_FE_PIPE
             end else if (state_r == TS_ACTIVE && active_end) begin
-`else
-            end else if (state_r == TS_ACTIVE && transfer_done) begin
-`endif
                 // Active drain complete, no staged result waiting.
                 state_r <= TS_IDLE;
             end
 
             // ── Setup engine ─────────────────────────────────────────────
-`ifdef DXA_FE_PIPE
             case (setup_state_cur)
-`else
-            case (setup_state_r)
-`endif
             SS_IDLE: begin
                 if (launch_accept) begin
-                `ifdef DXA_FE_PIPE
                     // As the SimX engine's pipelined copies: G->S loads of the PTX walk to the issuer's block.
                     s_pipe              <= (req_data.tload || req_data.bload) && ~dec_pf
                                         && (req_data.bload || (dec_tma && (dec_swz != 2'd0 || dec_es0 != 4'd1 || dec_im2col)))
                                         && ~req_data.mc_cluster && ~req_data.remote && ($countones(req_data.cta_mask) <= 1)
                                         && ~req_data.st.en && ~req_data.bulk;
-                `endif
                     // Latch metadata directly into staged_*.
                     s_core_id           <= req_data.core_id;
                     s_uuid              <= req_data.uuid;
@@ -906,11 +772,7 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                 `else
                     s_notify_smem_done  <= 1'b0;
                 `endif
-                `ifdef DXA_MBAR_ENABLE
                     s_is_multicast      <= req_data.mc_cluster || ($countones(req_data.cta_mask) > 1);
-                `else
-                    s_is_multicast      <= ($countones(req_data.cta_mask) > 1);
-                `endif
                     s_cta_mask          <= req_data.cta_mask;
                     s_smem_stride       <= desc_data.smem_stride;
                     s_initial_smem_base <= req_data.smem_addr;
@@ -923,7 +785,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                     s_lg_tcN            <= dec_lg_tcN;
                     s_lg_nsteps         <= dec_lg_nsteps;
                     s_lg_bkK            <= dec_lg_bkK;
-                `ifdef DXA_MBAR_ENABLE
                     s_compl.mode        <= dec_mbar_mode;
                     s_compl.mbar_off    <= req_data.mbar_off;
                     s_compl.tx_bytes    <= DXA_TX_BYTES_W'(dec_row_len_bytes);
@@ -939,14 +800,9 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                     s_st                <= req_data.st;
                     s_bg                <= req_data.bg;
                     s_bg_seq            <= req_data.bg_seq;
-                `endif
                     // Rolling-cursor deltas: delta[0] is the inner-dim step.
                     // Higher deltas are precomputed below (Phase 1-3 captures).
-                `ifdef DXA_MBAR_ENABLE
                     s_delta[0]          <= AW'(dec_stride0);
-                `else
-                    s_delta[0]          <= dec_stride0;
-                `endif
                     s_delta[1]          <= '0;
                     s_delta[2]          <= '0;
                     s_delta[3]          <= '0;
@@ -964,12 +820,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                     lat_tile1           <= dec_tile1;
                     lat_tile2           <= dec_tile2;
                     lat_tile3           <= dec_tile3;
-                `ifndef DXA_MBAR_ENABLE
-                    lat_coord1          <= rank_ge2 ? req_data.coords[1][31:0] : 32'd0;
-                    lat_coord2          <= rank_ge3 ? req_data.coords[2][31:0] : 32'd0;
-                    lat_coord3          <= rank_ge4 ? req_data.coords[3][31:0] : 32'd0;
-                    lat_coord4          <= rank_ge5 ? req_data.coords[4][31:0] : 32'd0;
-                `endif
                     lat_stride0         <= dec_stride0;
                     lat_stride1         <= dec_stride1;
                     lat_stride2         <= dec_stride2;
@@ -981,7 +831,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                     // remaining coordN×stride(N-1) products.
                     s_initial_gmem_base <= desc_data.base_addr
                                          + `VX_CFG_MEM_ADDR_WIDTH'(dec_dim0_offset);
-                `ifdef DXA_MBAR_ENABLE
                     // The row-major walk's constants; these override the
                     // tile-mode latches above.
                     if (dec_tma) begin
@@ -1043,56 +892,16 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                         s_delta[2]      <= AW'(es_mul(dec_stride2, dec_es3));
                         s_delta[3]      <= AW'(es_mul(dec_stride3, dec_es4));
                     end
-                `endif
                     ctr_r               <= '0;
                     setup_state_r       <= SS_RUNNING;
                 end
             end
             SS_RUNNING: begin
                 ctr_r <= ctr_r + 4'd1;
-            `ifdef DXA_MBAR_ENABLE
                 if (ctr_r <= 4'd7) begin
                     s_compl.tx_bytes <= tx_prod;
                 end
-            `endif
 
-            `ifndef DXA_MBAR_ENABLE
-                // ── Phase 0 capture at ctr=3 (operand reg adds +1 cycle) ──
-                //   dim1 offset (coord1×stride0). row_len + dim0 offset were
-                //   resolved as shifts at launch.
-                if (ctr_r == 4'd3) begin
-                    s_initial_gmem_base <= s_initial_gmem_base
-                                         + `VX_CFG_MEM_ADDR_WIDTH'(mul_off_result);
-                end
-
-                // ── Phase 1 capture at ctr=5 (rank≥3) ──
-                if (ctr_r == 4'd5 && lat_rank >= 3) begin
-                    s_initial_gmem_base <= s_initial_gmem_base
-                                         + `VX_CFG_MEM_ADDR_WIDTH'(mul_off_result);
-                    // delta[1] = stride1 - (tile1-1)*stride0
-                    s_delta[1] <= lat_stride1 - mul_dlt_result;
-                end
-
-                // ── Phase 2 capture at ctr=7 (rank≥4) ──
-                if (ctr_r == 4'd7 && lat_rank >= 4) begin
-                    s_initial_gmem_base <= s_initial_gmem_base
-                                         + `VX_CFG_MEM_ADDR_WIDTH'(mul_off_result);
-                    // delta[2] = stride2 - (tile2-1)*stride1 - (tile1-1)*stride0:
-                    // dims 1 and 2 both wrap; (tile1-1)*stride0 = stride1 - delta[1].
-                    s_delta[2] <= lat_stride2 - mul_dlt_result - lat_stride1 + s_delta[1];
-                end
-
-                // ── Phase 3 capture at ctr=9 (rank=5) ──
-                if (ctr_r == 4'd9 && lat_rank >= 5) begin
-                    s_initial_gmem_base <= s_initial_gmem_base
-                                         + `VX_CFG_MEM_ADDR_WIDTH'(mul_off_result);
-                    // delta[3] = stride3 - (tile3-1)*stride2 - (wraps of dims 1-2),
-                    // the latter being stride2 - delta[2].
-                    s_delta[3] <= lat_stride3 - mul_dlt_result - lat_stride2 + s_delta[2];
-                end
-            `endif
-
-            `ifdef DXA_MBAR_ENABLE
                 // The box's element counts (schedule at tx_mul above).
                 case (ctr_r)
                 4'd0: begin
@@ -1150,7 +959,6 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                         s_delta[3]   <= AW'(lat_S4) - mul_dlt_result - AW'(lat_S3) + s_delta[2];
                     end
                 end
-            `endif
 
                 // Transition to STAGED at the last capture cycle.
                 if (ctr_r == done_at_ctr) begin
@@ -1185,21 +993,14 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     assign setup_params.lg_tcN             = r_lg_tcN;
     assign setup_params.lg_nsteps          = r_lg_nsteps;
     assign setup_params.lg_bkK             = r_lg_bkK;
-`ifdef DXA_MBAR_ENABLE
     assign setup_params.tma                = r_tma;
-`endif
 
-`ifndef DXA_MBAR_ENABLE
-    `UNUSED_VAR (desc_data.size0)
-`endif
     `UNUSED_VAR (req_data.meta)
-`ifdef DXA_MBAR_ENABLE
     // A bulk copy's source and size arrive in its descriptor.
     `UNUSED_VAR (req_data.src_addr)
     `UNUSED_VAR (req_data.size)
     `UNUSED_VAR (req_data.tload)
     `UNUSED_VAR (req_data.bload)
     `UNUSED_VAR (req_data.gsrc)
-`endif
 
 endmodule

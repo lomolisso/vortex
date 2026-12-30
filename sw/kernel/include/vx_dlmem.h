@@ -23,9 +23,6 @@
 #endif
 
 // The rank CSR is illegal on a device built without DLMEM.
-#if !VX_CFG_EXT_DLMEM_ENABLED
-#error "vx_dlmem.h needs a device built with VX_CFG_EXT_DLMEM_ENABLE"
-#endif
 
 #include <vx_intrinsics.h>
 #include <stdbool.h>
@@ -136,13 +133,7 @@ static inline __attribute__((always_inline)) uint32_t vx_dynamic_smem_size(void)
 // rounded up as the dispatcher rounds it. No local memory is reserved for the
 // system, so PTX %reserved_smem_offset_* are 0.
 static inline __attribute__((always_inline)) uint32_t vx_total_smem_size(void) {
-#ifdef VX_CFG_H100_SM_ENABLE
   const uint32_t align = VX_CFG_LMEM_SLOT_ALIGN;
-#elif VX_CFG_EXT_DXA_ENABLED && (VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8) > VX_CFG_MEM_BLOCK_SIZE)
-  const uint32_t align = VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
-#else
-  const uint32_t align = VX_CFG_MEM_BLOCK_SIZE;
-#endif
   return (vx_dynamic_smem_size() + align - 1) & ~(align - 1);
 }
 

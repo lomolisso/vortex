@@ -13,9 +13,7 @@ INL void fence(uint32_t kind) {
   if (kind == OP_FENCE_GPU) {
     __asm__ volatile ("fence iorw, iorw" ::: "memory");
   } else if (kind == OP_FENCE_CTA) {
-#if VX_CFG_EXT_DLMEM_ENABLED
     __asm__ volatile (".insn r %0, 7, 0, x0, x0, x0" :: "i"(RISCV_CUSTOM2) : "memory");
-#endif
   } else if (kind == OP_FENCE_CLUSTER) {
     vx_fence_cluster();
   }

@@ -5,7 +5,7 @@ Registers markers dynamically from the data, turns each test case
 build-key. The test itself is ci/test_runner.py. No pytest config file is
 needed — markers and collection are handled here. Run from a build tree:
 
-  VX_XLEN=32 pytest ci -m "amo and simx" --strict-markers
+  VX_XLEN=64 pytest ci -m "amo and simx" --strict-markers
 
 Cases run one after another: they share the tree's build folder, so xdist
 workers (-n) are refused. For parallel runs, configure one build tree per run.
@@ -29,23 +29,8 @@ import testcase as tc  # noqa: E402
 
 
 def ambient_xlen():
-    """The XLEN of the build tree pytest runs in (build32/ or build64/)."""
-    return int(os.environ.get("VX_XLEN", "32"))
-
-
-def pytest_addoption(parser):
-    # perf_gate record-mode: measure and rewrite the golden cycle
-    # baselines instead of asserting against them. Human-run + reviewed; CI
-    # never passes this flag. See ci/perf_baseline.py.
-    parser.addoption("--update-baselines", action="store_true", default=False,
-                     help="perf_gate: record measured cycles into "
-                          "ci/baselines/perf/ instead of comparing")
-
-
-def pytest_sessionfinish(session):
-    if session.config.getoption("--update-baselines"):
-        import perf_baseline
-        perf_baseline.flush()
+    """The XLEN of the build tree pytest runs in."""
+    return int(os.environ.get("VX_XLEN", "64"))
 
 
 def _build_vars():
@@ -77,8 +62,8 @@ def _assert_config_current():
     configure regenerates <build>/{hw,sw}/*.{vh,h} from the source tomls behind
     an mtime guard, so a tree that was never re-configured after a toml edit or
     a branch switch keeps compiling against the previous configuration. Nothing
-    downstream notices, because the drivers, the RTL and the stored perf
-    baselines all agree with each other and disagree with the toml.
+    downstream notices, because the drivers and the RTL agree with each other
+    and disagree with the toml.
     Regeneration is byte-stable, so comparing against a fresh generation is an
     exact test.
     """
@@ -116,7 +101,7 @@ def _assert_config_current():
         raise pytest.UsageError(
             "build tree is stale against the source configuration: {}. "
             "Re-run configure from this build directory before testing — "
-            "results and perf baselines would otherwise describe a "
+            "results would otherwise describe a "
             "configuration that is no longer in the tree.".format(", ".join(stale)))
 
 

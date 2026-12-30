@@ -51,7 +51,6 @@ bool Scoreboard::in_use(instr_trace_t* trace) const {
       }
     }
   }
-#ifdef VX_CFG_H100_FE_ENABLE
   for (uint32_t i = 0; i < 2; ++i) {
     if (!((trace->instr_ptr->get_ur_quad() >> i) & 1))
       continue;
@@ -60,8 +59,6 @@ bool Scoreboard::in_use(instr_trace_t* trace) const {
         return true;
     }
   }
-#endif
-#line 54
   return false;
 }
 
@@ -84,7 +81,6 @@ std::vector<Scoreboard::reg_use_t> Scoreboard::get_uses(instr_trace_t* trace) co
       }
     }
   }
-#ifdef VX_CFG_H100_FE_ENABLE
   for (uint32_t i = 0; i < 2; ++i) {
     if (!((trace->instr_ptr->get_ur_quad() >> i) & 1))
       continue;
@@ -96,8 +92,6 @@ std::vector<Scoreboard::reg_use_t> Scoreboard::get_uses(instr_trace_t* trace) co
       }
     }
   }
-#endif
-#line 76
   return out;
 }
 

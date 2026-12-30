@@ -21,19 +21,11 @@
 namespace vortex {
 
 // VX_dlmem_pkg's endpoint sizes.
-#ifdef VX_CFG_H100_SM_ENABLE
 constexpr uint32_t DLMEM_INGRESS_SLOTS = VX_CFG_DLMEM_INGRESS_SLOTS;
 // The remote-store window in lanes: a credit per LSU word of every line it holds.
 constexpr uint32_t DLMEM_STORE_LANE_CREDITS = VX_CFG_DLMEM_STORE_CREDITS * (VX_CFG_N5_LINE_BYTES / (VX_CFG_XLEN / 8));
 constexpr uint32_t DLMEM_WT_MAX = DLMEM_STORE_LANE_CREDITS + VX_CFG_DLMEM_PENDING_SIZE
                                 + (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * VX_CFG_NUM_LSU_LANES;
-#else
-#line 24
-constexpr uint32_t DLMEM_INGRESS_SLOTS = 4;
-constexpr uint32_t DLMEM_WT_MAX = VX_CFG_DLMEM_STORE_CREDITS + VX_CFG_DLMEM_PENDING_SIZE
-                                + (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * VX_CFG_NUM_LSU_LANES;
-#endif
-#line 27
 
 constexpr uint32_t dlmem_clog2(uint64_t x) {
   uint32_t n = 0;
@@ -63,7 +55,6 @@ constexpr uint32_t DLMEM_LACC_LIMIT = (1u << dlmem_clog2(uint64_t(DLMEM_LACC_MAX
 // Request network packet (VX_dlmem_pkg dlmem_req_pkt_t); the fabric routes it
 // to `dst`, the target core.
 struct DlmemReqPkt {
-#line 55
   uint32_t dst = 0;
   uint32_t src = 0;                    // requesting core, the response's dst
   MemOp    op = MemOp::LD;             // LD, ST or a read-modify-write atomic
@@ -75,25 +66,21 @@ struct DlmemReqPkt {
   MemFlags flags;
   uint32_t tag = 0;                    // LD/AMO: source pending index; ST: source warp id
   uint64_t uuid = 0;                   // trace only; the RTL packet carries none
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // A posted flit of a peer's DXA copy, VX_dlmem_pkg's op 3 (DLMEM_OP_DXA):
   // a DATA word write (op ST), or the COMPL that ends the copy
   // (flags.amo_unsigned, op MBAR_COMPLETE_TX on the mbarrier word). The tag is
   // the destination slot.
   bool     dxa = false;
 #endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // An st.async (op ST) or red.async (op AMO_ADD): once its access has
   // committed, the ingress applies complete_tx of its bytes to the mbarrier at
   // mbar_addr, a byte address in the target's local memory, and acks it.
   bool     mbar_valid = false;
   uint64_t mbar_addr = 0;
-#else
-#line 73
-#endif
 
   friend std::ostream& operator<<(std::ostream& os, const DlmemReqPkt& p) {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     if (p.dxa) {
       os << "dxa-" << (p.flags.amo_unsigned ? "compl" : "data") << ", ";
     }
@@ -101,34 +88,21 @@ struct DlmemReqPkt {
     os << "src=" << p.src << ", dst=" << p.dst << ", op=" << p.op
        << ", addr=0x" << std::hex << p.lmem_addr << std::dec
        << ", tag=" << p.tag << " (#" << p.uuid << ")";
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     if (p.mbar_valid) {
       os << ", mbar=0x" << std::hex << p.mbar_addr << std::dec;
     }
-#else
-#line 83
-#endif
     return os;
   }
 };
 
 // Response network packet (dlmem_rsp_pkt_t); `dst` is the requesting core.
 struct DlmemRspPkt {
-#ifdef VX_CFG_EXT_MBAR_ENABLE
-#line 103
-#else
-#line 89
-#endif
   uint32_t dst = 0;
   bool     ack = false;                // store committed; data unused
   uint32_t tag = 0;
   std::shared_ptr<mem_block_t> data;   // the bank's response block for LD/AMO
   uint64_t uuid = 0;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   bool     mbar = false;               // the ack of an st.async / red.async
-#else
-#line 94
-#endif
 
   friend std::ostream& operator<<(std::ostream& os, const DlmemRspPkt& p) {
     os << "dst=" << p.dst << ", " << (p.ack ? "ack" : "data")

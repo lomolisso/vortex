@@ -30,7 +30,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     // global barrier interface
     VX_gbar_bus_if.master gbar_bus_if,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // with read_addr: the read targets the slot's cluster barrier
     input wire                read_cluster,
 
@@ -49,7 +48,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     input wire                cta_done_valid,
     input dlmem_cta_done_t    cta_done_data,
     output wire               cta_done_ready,
-`endif
 
     // scheduler interface
     input wire [`VX_CFG_NUM_WARPS-1:0] active_warps,
@@ -82,16 +80,10 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     logic [NB_WIDTH-1:0] gbar_enqueue_id;
     logic [NC_WIDTH-1:0] gbar_enqueue_size_m1;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A cluster-barrier release touches no store port, so it is taken in any cycle.
     wire gbar_rsp_ready = ~req_valid | gbar_bus_if.rsp_data.kind;
     wire gbar_rsp_fire = gbar_bus_if.rsp_valid && gbar_rsp_ready;
     wire gbar_rsp_apply = USE_GBAR && gbar_rsp_fire && ~gbar_bus_if.rsp_data.kind && gbar_pending_r[gbar_bus_if.rsp_data.id];
-`else
-    wire gbar_rsp_ready = ~req_valid;
-    wire gbar_rsp_fire = gbar_bus_if.rsp_valid && gbar_rsp_ready;
-    wire gbar_rsp_apply = USE_GBAR && gbar_rsp_fire && gbar_pending_r[gbar_bus_if.rsp_data.id];
-`endif
 
     wire [`VX_CFG_NUM_WARPS-1:0] wait_mask = ((`VX_CFG_NUM_WARPS)'(1) << req_wid) | mask_r;
     wire [NW_WIDTH-1:0] next_count  = count_r + NW_WIDTH'(1);
@@ -112,11 +104,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
         gbar_enqueue_size_m1 = 'x;
 
         // local barrier scheduling
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         if (req_valid && ~req_data.is_global && ~req_data.is_cluster) begin
-    `else
-        if (req_valid && ~req_data.is_global) begin
-    `endif
             if (req_data.is_event) begin
                 // event tracking
                 if (req_data.phase) begin
@@ -292,7 +280,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
 
     wire phase_async = is_phase_rdw_hazard ? store_phase_wdata : store_phase_rdata_v;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Cluster barriers: one per CTA slot, in flops beside the store, whose
     // {slot, id 0} entry belongs to __syncthreads, which a block may run between
     // a cluster arrive and its wait. A block's arrival counts once every warp
@@ -474,21 +461,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
 
     // same timing as the store's read, with the same-cycle write visible
     assign read_phase   = read_cluster ? cphase_n[crd_slot] : phase_async;
-`else
-    reg unlock_valid_r;
-    reg [`VX_CFG_NUM_WARPS-1:0] unlock_mask_r;
-
-    always @(posedge clk) begin
-        if (reset) begin
-            unlock_valid_r <= 0;
-        end else begin
-            unlock_valid_r <= unlock_valid_n;
-        end
-        unlock_mask_r <= unlock_mask_n;
-    end
-
-    assign read_phase   = phase_async;
-`endif
     assign unlock_valid = unlock_valid_r;
     assign unlock_mask  = unlock_mask_r;
 
@@ -504,7 +476,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
         end
     end
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // CTA_DONE events and cluster-barrier arrivals share the global-barrier
     // request queue, so it exists even at one core and each core's events leave
     // in order. A barrier holds at most one entry per id, a slot at most one
@@ -576,64 +547,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
         `RUNTIME_ASSERT(~gbar_enqueue || ~gbar_pending_r[gbar_enqueue_id], ("%s duplicate global barrier generation: id=%0d", INSTANCE_ID, gbar_enqueue_id))
         `RUNTIME_ASSERT(~gbar_enqueue || (store_waddr == BAR_ADDR_W'(gbar_enqueue_id)), ("%s invalid global barrier slot: id=%0d, slot=%0d", INSTANCE_ID, gbar_enqueue_id, store_waddr))
     end
-`else
-    if (USE_GBAR) begin : g_gbar
-
-        wire [GBAR_REQW-1:0] req_queue_data;
-        wire req_empty, req_alm_empty;
-        wire req_pop = ~req_empty && gbar_bus_if.req_ready;
-
-        VX_fifo_queue #(
-            .DATAW  (GBAR_REQW),
-            .DEPTH  (1 << NB_WIDTH),
-            .LUTRAM (1)
-        ) req_queue (
-            .clk     (clk),
-            .reset   (reset),
-            .push    (gbar_enqueue),
-            .pop     (req_pop),
-            .data_in ({gbar_enqueue_id, gbar_enqueue_size_m1}),
-            .data_out(req_queue_data),
-            .empty   (req_empty),
-            .alm_empty(req_alm_empty),
-            `UNUSED_PIN (alm_full),
-            `UNUSED_PIN (full),
-            `UNUSED_PIN (size)
-        );
-
-        // The queue's empty flag is already a register, but inverting it for the
-        // outgoing valid leaves a combinational cell on a net that crosses the
-        // core, socket and cluster boundaries. Track non-emptiness in its own
-        // flop: same next state on the same edge, so the request still leaves
-        // one cycle after the arrival that produced it.
-        reg gbar_req_valid_r;
-
-        always @(posedge clk) begin
-            if (reset) begin
-                gbar_req_valid_r <= 0;
-            end else begin
-                gbar_req_valid_r <= gbar_enqueue | (req_pop ? ~req_alm_empty : ~req_empty);
-            end
-        end
-
-        assign gbar_bus_if.req_valid        = gbar_req_valid_r;
-        assign {gbar_bus_if.req_data.id, gbar_bus_if.req_data.size_m1} = req_queue_data;
-        assign gbar_bus_if.req_data.core_id = NC_WIDTH'(CORE_ID % `VX_CFG_NUM_CORES);
-        assign gbar_bus_if.rsp_ready        = gbar_rsp_ready;
-
-        `RUNTIME_ASSERT(~gbar_enqueue || ~gbar_pending_r[gbar_enqueue_id], ("%s duplicate global barrier generation: id=%0d", INSTANCE_ID, gbar_enqueue_id))
-        `RUNTIME_ASSERT(~gbar_enqueue || (store_waddr == BAR_ADDR_W'(gbar_enqueue_id)), ("%s invalid global barrier slot: id=%0d, slot=%0d", INSTANCE_ID, gbar_enqueue_id, store_waddr))
-    end else begin : g_nogbar
-
-        assign gbar_bus_if.req_valid = 0;
-        assign gbar_bus_if.req_data  = 'x;
-        assign gbar_bus_if.rsp_ready = 0;
-
-        `UNUSED_VAR (gbar_bus_if.req_ready)
-        `UNUSED_VAR (gbar_enqueue_size_m1)
-
-    end
-`endif
 
 `ifdef DBG_TRACE_PIPELINE
     always @(posedge clk) begin
@@ -653,7 +566,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
             `TRACE(2, ("%t: %s unlock: mask=%b\n",
                 $time, INSTANCE_ID, unlock_mask_n))
         end
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         if (creq) begin
             `TRACE(2, ("%t: %s cluster-req: wid=%0d, slot=%0d, is_arrive=%b, is_sync=%b, phase=%b, push=%b, local_release=%b\n",
                 $time, INSTANCE_ID, req_wid, creq_slot, req_data.is_arrive, req_data.is_sync, req_data.phase, cbar_push, |crel_mask))
@@ -665,7 +577,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
         if (cunlock_mask != '0) begin
             `TRACE(2, ("%t: %s cluster-unlock: mask=%b\n", $time, INSTANCE_ID, cunlock_mask))
         end
-    `endif
     end
 `endif
 

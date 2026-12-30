@@ -15,9 +15,6 @@
 
 #include "types.h"
 
-#if defined(DXA_MBAR_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
-#define DXA_TMAP_L2_ENABLE
-
 #include <array>
 #include <deque>
 #include <ostream>
@@ -312,4 +309,3 @@ private:
 
 } // namespace vortex
 
-#endif

@@ -1,262 +1,14 @@
 # Test cases for `tensor_wg`, drafted from regression.sh.in (review/collapse).
 category: tensor_wg
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
   touches: [hw/rtl/tcu, sim/simx/tcu, sw/kernel/include/vx_tensor.h]
 tests:
-- id: sgemm_tcu_wg-1
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=1 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_INT8_ENABLE -DITYPE=int8 -DOTYPE=int32 -DWGMMA_NRC=8
-- id: sgemm_tcu_wg-2
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=16
-- id: sgemm_tcu_wg-3
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=32
-- id: sgemm_tcu_wg-4
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_TF32_ENABLE -DITYPE=tf32 -DOTYPE=fp32 -DWGMMA_NRC=8
-- id: sgemm_tcu_wg-5
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_INT8_ENABLE -DITYPE=int8 -DOTYPE=int32 -DWGMMA_NRC=32
-- id: sgemm_tcu_wg-6
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8
-- id: sgemm_tcu_wg-7
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_TF32_ENABLE -DITYPE=tf32 -DOTYPE=fp32 -DWGMMA_NRC=16
-- id: sgemm_tcu_wg-8
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_SS
-- id: sgemm_tcu_wg-9
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_SS
-- id: sgemm_tcu_wg-10
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8
-
-- id: sgemm_tcu_wg-fedp2k
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_FEDP2K -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS
-
-- id: sgemm_tcu_wg_sp-1
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=32
-- id: sgemm_tcu_wg_sp-2
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=8
-# The H100 SM path's shared-memory window is past the 64 KiB reach of the
-# non-H100 WGMMA descriptor's 16-bit offset (the RTL stops at VX_mem_unit's
-# assertion), so configure refuses non-H100 WGMMA there (SMEM_FITS_DESC).
-- id: reject-sm-wgmma-desc
-  via: script
-  driver: simx
-  xlen: [64]
-  configs: -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=8 -DVX_CFG_H100_SM_ENABLE -DVX_CFG_L2_ENABLE
-  env: {EXPECT: "VX_CFG_LMEM_DESC_REACH_BYTES=65536"}
-  touches: [VX_config.toml, ci/gen_config.py, hw/rtl/core/VX_mem_unit.sv]
-  run: |
-    set -u
-    tmp=$(mktemp -d)
-    make -C sim/simx DESTDIR="$tmp" "$tmp/obj/tcu/tcu_unit.o" > "$tmp/simx.log" 2>&1; rc=$?
-    if [ $rc -eq 0 ]; then echo "FAIL: the simx build accepted CONFIGS=${CONFIGS:-}"; rm -rf "$tmp"; exit 1; fi
-    if ! grep -qF "$EXPECT" "$tmp/simx.log"; then echo "FAIL: the build failed without '$EXPECT':"; tail -n 20 "$tmp/simx.log"; rm -rf "$tmp"; exit 1; fi
-    echo "PASSED: the build stopped at $EXPECT"; rm -rf "$tmp"
-- id: sgemm_tcu_wg_sp-3
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=16
-- id: sgemm_tcu_wg_sp-4
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=8
-- id: sgemm_tcu_wg_sp-5
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=32
-- id: sgemm_tcu_wg_sp-6
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=8
-- id: sgemm_tcu_wg_sp-7
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=8 -DWGMMA_SS
-- id: sgemm_tcu_wg_sp-8
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=8 -DWGMMA_SS
-
-- id: sgemm_tcu_wg_mx-baseline
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_mx
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DITYPE=mxfp8 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS
-
-- id: sgemm_tcu_wg_sp-fedp2k-rs
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_FEDP2K -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS
-
-- id: sgemm_tcu_wg_sp-fedp2k-ss
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_sp
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_FEDP2K -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_SS
-
-- id: sgemm_tcu_wg_mx-fedp2k-rs
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_mx
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_FEDP2K -DITYPE=mxfp8 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS
-
-- id: sgemm_tcu_wg_mx-fedp2k-ss
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_mx
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_FEDP2K -DITYPE=mxfp8 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_SS
-
-- id: sgemm_tcu_wg_mx-fedp2k-nvfp4
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu_wg_mx
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_TCU_FP4_ENABLE -DVX_CFG_TCU_NVFP4_ENABLE -DVX_CFG_TCU_FEDP2K -DITYPE=nvfp4 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS -DTCU_MX_TLS
-# SimX<->rtlsim cycle parity on the WGMMA int8 datapath: same config on both
-# drivers, cycles must agree within tolerance (see core.yaml).
-- id: model_parity-wgmma-int8
-  check: model_parity
-  via: blackbox
-  app: sgemm_tcu_wg
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_INT8_ENABLE -DITYPE=int8 -DOTYPE=int32 -DWGMMA_NRC=32
-
-# Dense WGMMA fp16 SS datapath, cycles-vs-baseline.
-- id: perf_gate-wgmma-fp16-ss
-  check: perf_gate
-  via: blackbox
-  app: sgemm_tcu_wg
-  args: -m 128 -n 128 -k 128
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=32 -DWGMMA_SS
-
-- id: perf_gate-wgmma-fedp2k-rs
-  check: perf_gate
-  via: blackbox
-  app: sgemm_tcu_wg
-  args: -m64 -n64 -k64
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_FEDP2K -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS
-
-- id: model_parity-wgmma-fedp2k-rs
-  check: model_parity
-  # Retired instructions match exactly and the cycle gap is now within tolerance
-  # (~3.5%): the SimX WGMMA setup/tile-buffer timing closed the former ~8% gap.
-  via: blackbox
-  app: sgemm_tcu_wg
-  args: -m64 -n64 -k64
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_TCU_FEDP2K -DVX_CFG_TCU_TYPE_DPI -DITYPE=fp16 -DOTYPE=fp32 -DWGMMA_NRC=8 -DWGMMA_RS
-
-# Cooperative sparse WGMMA (default fp16 operands, 2:4 structured sparsity).
-  # Not warp-width swept: the tensor-core fragment layout is defined over a fixed
-  # lane count, which the configs pin.
-- id: perf_gate-wgmma-sparse
-  check: perf_gate
-  via: blackbox
-  app: sgemm_tcu_wg_sp
-  args: -m 128 -n 128 -k 128
-  configs: -DVX_CFG_NUM_THREADS=8 -DVX_CFG_NUM_WARPS=8 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DWGMMA_NRC=32
 
   # Not warp-width swept: the tensor-core fragment layout is defined over a fixed
   # lane count, which the configs pin.
 
-# WGMMA as on the H100 (VX_CFG_TCU_H100_ENABLE, RV64 only): wgmma_h100 checks every
+# WGMMA as on the H100: wgmma_h100 checks every
 # accumulator register of every thread bit for bit against the TFR model
 # (sw/common/tcu_fedp_ref.h) through the PTX fragment layout, with operands placed by
 # the descriptor golden (sw/common/tcu_desc_ref.h) or by DXA tensor loads.
@@ -264,22 +16,20 @@ tests:
 - id: wgmma_h100-sw128-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
-  configs: &h100_cfg -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS
+  configs: &h100_cfg -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS
   shape: &h100_w4 {cores: 1, warps: 4, threads: 32}
   touches: &h100_touches [hw/rtl/tcu, sim/simx/tcu, sw/kernel/include/vx_tensor.h, sw/kernel/include/vx_cuda.h,
             sw/common/tcu_desc_ref.h, sw/common/tcu_fedp_ref.h, sw/common/dxa_ref.h, hw/dpi/dpi_tcu.cpp,
             hw/dpi/dpi_tcu.vh, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, VX_config.toml, sim/simx/types.h,
             sim/simx/decode.cpp, hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_core.sv, hw/rtl/core/VX_commit.sv,
-            hw/rtl/dxa, sim/simx/dxa, tests/regression/wgmma_h100, sim/simx/mem/local_mem,
+            hw/rtl/dxa, sim/simx/dxa, tests/regression/wgmma_h100, sim/simx/mem/sm_sram,
             sim/simx/core, sim/simx/cta_dispatcher, hw/rtl/core/VX_mem_unit.sv, hw/rtl/mem,
             hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_scheduler.sv]
   args: "-l 128 -t f16f32 -n 64 -c 2 -r 2"
 - id: wgmma_h100-sw64-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -288,7 +38,6 @@ tests:
 - id: wgmma_h100-sw32-bf16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -297,7 +46,6 @@ tests:
 - id: wgmma_h100-none-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -306,7 +54,6 @@ tests:
 - id: wgmma_h100-mn-f16f16-n128
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -315,7 +62,6 @@ tests:
 - id: wgmma_h100-e4m3f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -324,7 +70,6 @@ tests:
 - id: wgmma_h100-hi64k-sw64
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -333,7 +78,6 @@ tests:
 - id: wgmma_h100-w2
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: {cores: 1, warps: 8, threads: 32}
@@ -342,7 +86,6 @@ tests:
 - id: wgmma_h100-tma-mn-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -351,7 +94,6 @@ tests:
 - id: wgmma_h100-chain-z
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -360,7 +102,6 @@ tests:
 - id: wgmma_h100-pad-mn
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -371,7 +112,6 @@ tests:
 - id: wgmma_h100-n-128-kk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -381,7 +121,6 @@ tests:
 - id: wgmma_h100-n-128-kmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -391,7 +130,6 @@ tests:
 - id: wgmma_h100-n-128-mnk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -401,7 +139,6 @@ tests:
 - id: wgmma_h100-n-128-mnmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -411,7 +148,6 @@ tests:
 - id: wgmma_h100-n-128-mnk-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -421,7 +157,6 @@ tests:
 - id: wgmma_h100-n-128-kmn-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -431,27 +166,15 @@ tests:
 - id: wgmma_h100-n-128-bf16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
   touches: *h100_touches
   args: "-l 128 -a mn -t bf16f32 -n 32 -c 2 -r 2"
-- id: wgmma_h100-n-128-e4m3f32
-  via: blackbox
-  drivers: [simx]
-  xlen: [64]
-  tier: nightly
-  app: wgmma_h100
-  configs: *h100_cfg
-  shape: *h100_w4
-  touches: *h100_touches
-  args: "-l 128 -t e4m3f32 -n 64 -c 2 -r 2"
 - id: wgmma_h100-n-128-e5m2f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -461,7 +184,6 @@ tests:
 - id: wgmma_h100-n-128-tma
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -471,7 +193,6 @@ tests:
 - id: wgmma_h100-n-64-kk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -481,7 +202,6 @@ tests:
 - id: wgmma_h100-n-64-kmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -491,7 +211,6 @@ tests:
 - id: wgmma_h100-n-64-mnk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -501,7 +220,6 @@ tests:
 - id: wgmma_h100-n-64-mnmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -511,7 +229,6 @@ tests:
 - id: wgmma_h100-n-64-mnk-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -521,7 +238,6 @@ tests:
 - id: wgmma_h100-n-64-kmn-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -531,7 +247,6 @@ tests:
 - id: wgmma_h100-n-64-bf16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -541,7 +256,6 @@ tests:
 - id: wgmma_h100-n-64-e4m3f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -551,7 +265,6 @@ tests:
 - id: wgmma_h100-n-64-e5m2f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -561,7 +274,6 @@ tests:
 - id: wgmma_h100-n-64-tma
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -571,7 +283,6 @@ tests:
 - id: wgmma_h100-n-32-kk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -581,7 +292,6 @@ tests:
 - id: wgmma_h100-n-32-kmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -591,7 +301,6 @@ tests:
 - id: wgmma_h100-n-32-mnk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -601,7 +310,6 @@ tests:
 - id: wgmma_h100-n-32-mnmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -611,7 +319,6 @@ tests:
 - id: wgmma_h100-n-32-mnk-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -621,7 +328,6 @@ tests:
 - id: wgmma_h100-n-32-kmn-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -631,7 +337,6 @@ tests:
 - id: wgmma_h100-n-32-bf16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -641,7 +346,6 @@ tests:
 - id: wgmma_h100-n-32-e4m3f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -651,7 +355,6 @@ tests:
 - id: wgmma_h100-n-32-e5m2f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -661,7 +364,6 @@ tests:
 - id: wgmma_h100-n-32-tma
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -671,7 +373,6 @@ tests:
 - id: wgmma_h100-n-none-kk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -681,7 +382,6 @@ tests:
 - id: wgmma_h100-n-none-kmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -691,7 +391,6 @@ tests:
 - id: wgmma_h100-n-none-mnk-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -701,7 +400,6 @@ tests:
 - id: wgmma_h100-n-none-mnmn-f16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -711,7 +409,6 @@ tests:
 - id: wgmma_h100-n-none-mnk-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -721,7 +418,6 @@ tests:
 - id: wgmma_h100-n-none-kmn-f16f16
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -731,7 +427,6 @@ tests:
 - id: wgmma_h100-n-none-bf16f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -741,7 +436,6 @@ tests:
 - id: wgmma_h100-n-none-e4m3f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -751,7 +445,6 @@ tests:
 - id: wgmma_h100-n-none-e5m2f32
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -761,7 +454,6 @@ tests:
 - id: wgmma_h100-n-none-tma
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -771,7 +463,6 @@ tests:
 - id: wgmma_h100-n-tma-e4m3-w2
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   tier: nightly
   app: wgmma_h100
   configs: *h100_cfg
@@ -782,7 +473,6 @@ tests:
 - id: wgmma_h100-rtl-tma-mn-f16f16
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -791,7 +481,6 @@ tests:
 - id: wgmma_h100-rtl-hi64k-sw64
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -802,7 +491,6 @@ tests:
 - id: model_parity-wgmma-h100-sw128-f16f32
   check: model_parity
   via: blackbox
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -811,7 +499,6 @@ tests:
 - id: model_parity-wgmma-h100-mn-f16f16
   check: model_parity
   via: blackbox
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -820,7 +507,6 @@ tests:
 - id: model_parity-wgmma-h100-e4m3
   check: model_parity
   via: blackbox
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -829,7 +515,6 @@ tests:
 - id: model_parity-wgmma-h100-hi64k-sw64
   check: model_parity
   via: blackbox
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -840,7 +525,6 @@ tests:
 - id: wgmma_h100-lbo0-e4m3
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -849,7 +533,6 @@ tests:
 - id: wgmma_h100-w2-distinct-a
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: &h100_w8 {cores: 1, warps: 8, threads: 32}
@@ -861,7 +544,6 @@ tests:
 - id: wgmma_h100-m2
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w8
@@ -870,7 +552,6 @@ tests:
 - id: wgmma_h100-m2-tma-mn
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w8
@@ -882,7 +563,6 @@ tests:
 - id: wgmma_h100-m3-hi64k
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: &h100_w16 {cores: 1, warps: 16, threads: 32}
@@ -891,7 +571,6 @@ tests:
 - id: wgmma_h100-m4
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w16
@@ -901,7 +580,6 @@ tests:
 - id: wgmma_h100-cluster2
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
@@ -912,7 +590,6 @@ tests:
 - id: wgmma_h100-ring
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w8
@@ -924,7 +601,6 @@ tests:
 - id: wgmma_h100-rtl-m2-tma-mn
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w8
@@ -933,7 +609,6 @@ tests:
 - id: wgmma_h100-rtl-m4
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w16
@@ -942,7 +617,6 @@ tests:
 - id: wgmma_h100-rtl-w2-distinct-a
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w8
@@ -951,7 +625,6 @@ tests:
 - id: wgmma_h100-rtl-ring
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w8
@@ -960,7 +633,6 @@ tests:
 - id: wgmma_h100-rtl-sw32-bf16f32
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -969,7 +641,6 @@ tests:
 - id: wgmma_h100-rtl-e5m2f32
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w4
@@ -980,7 +651,6 @@ tests:
 - id: wgmma_h100-w4
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w16
@@ -989,7 +659,6 @@ tests:
 - id: wgmma_h100-w6-distinct-a
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: {cores: 1, warps: 32, threads: 32}
@@ -998,24 +667,16 @@ tests:
 - id: wgmma_h100-rtl-w4
   via: blackbox
   drivers: [rtlsim]
-  xlen: [64]
   app: wgmma_h100
   configs: *h100_cfg
   shape: *h100_w16
   touches: *h100_touches
   args: "-l 128 -w 4 -t f16f32 -n 64 -c 2 -r 1"
-# Illegal knob combinations stop the build with the RTL's and SimX's texts (SimX processor object and
-# the RTL lint, as dlmem.yaml's reject cases; the kernel library #errors with the same
-# texts). The run script is dlmem.yaml's `reject_run`, copied (anchors do not cross files), compiling
-# the SimX TCU unit, where the SimX rules live, instead of the processor object; the
-# 32-thread rule is an RTL STATIC_ASSERT that fires at simulation start, so that case
-# checks the SimX build only (SIDES).
-- id: reject-h100-rv32
+- id: reject-h100-bhf
   via: script
   driver: simx
-  xlen: [32]
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DVX_CFG_NUM_THREADS=32
-  env: {EXPECT: "H100 WGMMA requires XLEN 64"}
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_TYPE=BHF -DVX_CFG_NUM_THREADS=32
+  env: {EXPECT: "H100 WGMMA needs the TFR or DPI backend"}
   touches: *h100_touches
   run: &h100_reject_run |
     set -u
@@ -1043,37 +704,19 @@ tests:
     done
     rm -rf "$tmp"
     exit $fail
-- id: reject-h100-sparse
+- id: reject-h100-16threads
   via: script
   driver: simx
-  xlen: [64]
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_NUM_THREADS=32
-  env: {EXPECT: "H100 WGMMA does not support sparse WGMMA"}
-  touches: *h100_touches
-  run: *h100_reject_run
-- id: reject-h100-bhf
-  via: script
-  driver: simx
-  xlen: [64]
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DVX_CFG_TCU_TYPE=BHF -DVX_CFG_NUM_THREADS=32
-  env: {EXPECT: "H100 WGMMA needs the TFR or DPI backend"}
-  touches: *h100_touches
-  run: *h100_reject_run
-- id: reject-h100-8threads
-  via: script
-  driver: simx
-  xlen: [64]
-  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DVX_CFG_NUM_THREADS=8
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_NUM_THREADS=16
   env: {EXPECT: "H100 WGMMA requires 32 threads", SIDES: simx}
   touches: *h100_touches
   run: *h100_reject_run
 
-# E12: the H100 SM path (VX_CFG_H100_SM_ENABLE); expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
+# The SM's memory path; expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
 - id: model_parity-org-wgmma_h100-tma
   check: model_parity
-  xlen: [64]
   app: wgmma_h100
-  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS -DVX_CFG_H100_SM_ENABLE"
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS"
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -1083,9 +726,8 @@ tests:
 - id: org-wgmma_h100-tma
   via: blackbox
   drivers: [simx, rtlsim]
-  xlen: [64]
   app: wgmma_h100
-  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS -DVX_CFG_H100_SM_ENABLE"
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS"
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -1095,31 +737,11 @@ tests:
 - id: org-wgmma_h100-sw128
   via: blackbox
   drivers: [simx]
-  xlen: [64]
   app: wgmma_h100
-  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS -DVX_CFG_H100_SM_ENABLE"
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS"
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-l 128 -t f16f32 -n 64 -c 2 -r 2"
-# The app uses wgmma_context, which has no H100-descriptor form; on the H100 SM
-# path configure refuses its non-H100 WGMMA (SMEM_FITS_DESC). Running it
-# there needs a port to vortex::h100::wgmma. The configs are the app's own
-# (its Makefile adds TCU_WGMMA, 16 warps, issue 4) plus the 2-core shape.
-- id: org-sgemm_tcu_wg_dxa_mcast
-  via: script
-  driver: simx
-  xlen: [64]
-  configs: -DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_TCU_TYPE=DPI -DVX_CFG_TCU_WGMMA_ENABLE
-    -DVX_CFG_NUM_WARPS=16 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_NUM_CORES=2 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L2_ENABLE
-  env: {EXPECT: "VX_CFG_LMEM_DESC_REACH_BYTES=65536"}
-  touches: [VX_config.toml, ci/gen_config.py, hw/rtl/core/VX_mem_unit.sv, tests/regression/sgemm_tcu_wg_dxa_mcast]
-  run: |
-    set -u
-    tmp=$(mktemp -d)
-    make -C sim/simx DESTDIR="$tmp" "$tmp/obj/tcu/tcu_unit.o" > "$tmp/simx.log" 2>&1; rc=$?
-    if [ $rc -eq 0 ]; then echo "FAIL: the simx build accepted CONFIGS=${CONFIGS:-}"; rm -rf "$tmp"; exit 1; fi
-    if ! grep -qF "$EXPECT" "$tmp/simx.log"; then echo "FAIL: the build failed without '$EXPECT':"; tail -n 20 "$tmp/simx.log"; rm -rf "$tmp"; exit 1; fi
-    echo "PASSED: the build stopped at $EXPECT"; rm -rf "$tmp"

@@ -34,7 +34,7 @@
 #include "dlmem_ep_bench.h"
 #include "dlmem_ref.h"
 
-#if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+#ifdef VX_CFG_EXT_DXA_ENABLE
 #define DLMEM_EP_ROWS
 #include "dlmem_rows_bench.h"
 #endif
@@ -124,7 +124,7 @@ public:
       auto& r = out.rsp[p];
       r.fire = get_bits(t->lsu_rsp_valid, p, 1) && in.rsp_ready[p];
       r.mask = r.fire ? uint32_t(get_bits(t->lsu_rsp_mask, p * NL, NL)) : 0;
-      r.tag = r.fire ? uint32_t(get_bits(t->lsu_rsp_tag, p * 8, 8)) : 0;
+      r.tag = r.fire ? uint32_t(get_bits(t->lsu_rsp_tag, p * 16, 16)) : 0;
       r.data.assign(NL, 0);
       for (uint32_t l = 0; l < NL && r.fire; ++l) {
         r.data[l] = get_bits(t->lsu_rsp_data, (p * NL + l) * 64, 64);
@@ -141,7 +141,7 @@ public:
       q.byteen = uint8_t(get_bits(t->lmem_req_byteen, c * 8, 8));
       q.waddr = uint32_t(get_bits(t->lmem_req_addr, c * 32, 32));
       q.hart = uint32_t(get_bits(t->lmem_req_hart_id, c * 32, 32));
-      q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 8, 8));
+      q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 16, 16));
       q.data = get_bits(t->lmem_req_data, c * 64, 64);
       q.cmp = get_bits(t->lmem_req_amo_cmp, c * 64, 64);
 
@@ -191,7 +191,7 @@ private:
       set_bits(t->lsu_req_valid, p, 1, r != nullptr);
       set_bits(t->lsu_req_rw, p, 1, r && r->rw);
       set_bits(t->lsu_req_mask, p * NL, NL, r ? r->mask : 0);
-      set_bits(t->lsu_req_tag, p * 8, 8, r ? r->tag : 0);
+      set_bits(t->lsu_req_tag, p * 16, 16, r ? r->tag : 0);
       for (uint32_t l = 0; l < NL; ++l) {
         uint32_t i = p * NL + l;
         const ep::LaneView* lv = (r && (r->mask >> l & 1)) ? &r->lanes[l] : nullptr;
@@ -213,7 +213,7 @@ private:
     for (uint32_t c = 0; c < NCC; ++c) {
       set_bits(t->lmem_req_ready, c, 1, in.lmem_ready[c]);
       set_bits(t->lmem_rsp_valid, c, 1, in.lrsp_valid[c]);
-      set_bits(t->lmem_rsp_tag, c * 8, 8, in.lrsp_tag[c]);
+      set_bits(t->lmem_rsp_tag, c * 16, 16, in.lrsp_tag[c]);
       set_bits(t->lmem_rsp_data, c * 64, 64, in.lrsp_data[c]);
     #ifdef DLMEM_EP_ROWS
       // No row flits: every slot occupied, the DMA port always ready.
@@ -285,7 +285,7 @@ public:
       q.byteen = uint8_t(get_bits(t->lmem_req_byteen, c * 8, 8));
       q.waddr = uint32_t(get_bits(t->lmem_req_addr, c * 32, 32));
       q.hart = uint32_t(get_bits(t->lmem_req_hart_id, c * 32, 32));
-      q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 8, 8));
+      q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 16, 16));
       q.data = get_bits(t->lmem_req_data, c * 64, 64);
 
       out.rsp_inj[c] = get_bits(t->rsp_inj_fire, c, 1);
@@ -323,7 +323,7 @@ private:
       set_bits(t->dma_ready, c, 1, in.dma_ready[c]);
       set_bits(t->lmem_req_ready, c, 1, in.lmem_ready[c]);
       set_bits(t->lmem_rsp_valid, c, 1, in.lrsp_valid[c]);
-      set_bits(t->lmem_rsp_tag, c * 8, 8, in.lrsp_tag[c]);
+      set_bits(t->lmem_rsp_tag, c * 16, 16, in.lrsp_tag[c]);
       set_bits(t->lmem_rsp_data, c * 64, 64, 0);
     }
   }
@@ -419,7 +419,7 @@ public:
       q.byteen = uint8_t(get_bits(t->lmem_req_byteen, c * 8, 8));
       q.waddr = uint32_t(get_bits(t->lmem_req_addr, c * 32, 32));
       q.hart = uint32_t(get_bits(t->lmem_req_hart_id, c * 32, 32));
-      q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 8, 8));
+      q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 16, 16));
       q.data = get_bits(t->lmem_req_data, c * 64, 64);
       bool ej = get_bits(t->rsp_ej_fire, c, 1);
       bool ack = get_bits(t->rsp_ej_ack, c, 1);
@@ -446,7 +446,7 @@ private:
       set_bits(t->lsu_req_valid, p, 1, r != nullptr);
       set_bits(t->lsu_req_rw, p, 1, r != nullptr);
       set_bits(t->lsu_req_mask, p * NL, NL, r ? r->mask : 0);
-      set_bits(t->lsu_req_tag, p * 8, 8, r ? r->wid : 0);
+      set_bits(t->lsu_req_tag, p * 16, 16, r ? r->wid : 0);
       for (uint32_t l = 0; l < NL; ++l) {
         uint32_t i = p * NL + l;
         const async::Lane* lv = r ? r->lanes[l] : nullptr;
@@ -467,7 +467,7 @@ private:
     for (uint32_t c = 0; c < NCC; ++c) {
       set_bits(t->lmem_req_ready, c, 1, in.lmem_ready[c]);
       set_bits(t->lmem_rsp_valid, c, 1, in.lrsp_valid[c]);
-      set_bits(t->lmem_rsp_tag, c * 8, 8, in.lrsp_tag[c]);
+      set_bits(t->lmem_rsp_tag, c * 16, 16, in.lrsp_tag[c]);
       set_bits(t->lmem_rsp_data, c * 64, 64, 0);
     #ifdef DLMEM_EP_ROWS
       set_bits(t->slot_valid, c * NW, NW, ~0ull);

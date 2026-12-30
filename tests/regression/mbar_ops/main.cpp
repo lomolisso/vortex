@@ -10,13 +10,11 @@
 //                blocks meet in a cluster sync after every step
 //   -m remote2s  the same with the two blocks in different sockets
 //   -m relaxed   local, with the relaxed arrives, drops and waits
-//   -m hint      local, every try_wait with a hint; then try_wait on a phase
-//                that never completes, without a hint and with each hint of
-//                the H100 probe: every one must time out alike
+//   -m hint      local, every try_wait with a hint (mbar_suspend times the hint)
 //   -x neg       a run that must stop the simulator: nocomplete (a noComplete
 //                arrive completes the phase), dropzero (arrive_drop of the
-//                whole expected count), samecore-wait (a test_wait on a peer's
-//                object on the same core)
+//                whole expected count), remote-wait (a test_wait on a peer's
+//                object)
 //
 // The host replays every script with mbar_ref: each returned word, each wait
 // result and the final word must match, and each value the H100 recorded
@@ -40,7 +38,7 @@ namespace {
 namespace mr = vortex::mbar_ref;
 
 const char* const kModeNames[] = {"local", "remote", "remote2s", "relaxed", "hint"};
-const char* const kNegNames[]  = {"", "nocomplete", "dropzero", "samecore-wait"};
+const char* const kNegNames[]  = {"", "nocomplete", "dropzero", "remote-wait"};
 
 uint32_t mode = MODE_LOCAL;
 uint32_t neg  = NEG_NONE;
@@ -55,7 +53,7 @@ uint32_t neg  = NEG_NONE;
   } while (0)
 
 void usage() {
-  std::printf("Usage: [-m local|remote|remote2s|relaxed|hint] [-x nocomplete|dropzero|samecore-wait] [-h]\n");
+  std::printf("Usage: [-m local|remote|remote2s|relaxed|hint] [-x nocomplete|dropzero|remote-wait] [-h]\n");
 }
 
 uint32_t parse_name(const char* s, const char* const* names, uint32_t n, uint32_t first) {
@@ -113,7 +111,7 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS,         &isa));
 
   const bool remote = !neg && (mode == MODE_REMOTE || mode == MODE_REMOTE2S);
-  const bool samecore = (neg == NEG_SAMECORE);
+  const bool peer_wait = (neg == NEG_REMOTE_WAIT);
   if (neg)
     std::printf("mbar_ops: negative run '%s'\n", kNegNames[neg]);
   else
@@ -131,8 +129,8 @@ int main(int argc, char** argv) {
                 (uint32_t)socket_size, (uint32_t)max_cluster);
     return 1;
   }
-  if (samecore && (nw < 2 || max_cluster < 2)) {
-    std::printf("Error: samecore-wait needs two one-warp blocks on a core\nFAILED!\n");
+  if (peer_wait && max_cluster < 2) {
+    std::printf("Error: remote-wait needs clusters of 2\nFAILED!\n");
     return 1;
   }
 
@@ -156,14 +154,12 @@ int main(int argc, char** argv) {
   std::vector<uint64_t> rec(MAX_SCRIPTS * MAX_STEPS, 0xdeadbeefull);
   std::vector<uint64_t> words(MAX_SCRIPTS, 0xdeadbeefull);
   std::vector<uint64_t> info(INFO_WORDS, ~uint64_t(0));
-  std::vector<uint64_t> hints(HINT_REPS * (NUM_HINTS + 2), 0);
 
   ops_arg_t arg = {};
   vx_buffer_h steps_buf = make_buffer(dev, q, steps.data(), steps.size() * 4, &arg.steps_addr);
   vx_buffer_h rec_buf   = make_buffer(dev, q, rec.data(), rec.size() * 8, &arg.rec_addr);
   vx_buffer_h word_buf  = make_buffer(dev, q, words.data(), words.size() * 8, &arg.word_addr);
   vx_buffer_h info_buf  = make_buffer(dev, q, info.data(), info.size() * 8, &arg.info_addr);
-  vx_buffer_h hint_buf  = make_buffer(dev, q, hints.data(), hints.size() * 8, &arg.hint_addr);
   arg.mode        = mode;
   arg.neg         = neg;
   arg.num_scripts = (uint32_t)scripts.size();
@@ -180,27 +176,26 @@ int main(int argc, char** argv) {
   li.args_host    = &arg;
   li.args_size    = sizeof(arg);
   li.ndim         = 1;
-  li.grid_dim[0]  = (remote || samecore) ? 2 : 1;
+  li.grid_dim[0]  = (remote || peer_wait) ? 2 : 1;
   li.grid_dim[1]  = 1;
   li.grid_dim[2]  = 1;
   li.block_dim[0] = (uint32_t)nt;
   li.block_dim[1] = 1;
   li.block_dim[2] = 1;
   li.lmem_size    = LM_WORDS * sizeof(uint64_t);
-  if (remote || samecore) {
+  if (remote || peer_wait) {
     li.cluster_dim[0] = 2;
     li.cluster_dim[1] = 1;
     li.cluster_dim[2] = 1;
-    li.cluster_policy = samecore ? VX_CLUSTER_POLICY_SINGLE_CORE : VX_CLUSTER_POLICY_SPREAD;
+    li.cluster_policy = VX_CLUSTER_POLICY_SPREAD;
   }
 
   vx_event_h launch_ev = nullptr;
-  std::vector<vx_event_h> evs(4, nullptr);
+  std::vector<vx_event_h> evs(3, nullptr);
   CHECK(vx_enqueue_launch(q, &li, 0, nullptr, &launch_ev));
   CHECK(vx_enqueue_read(q, rec.data(),   rec_buf,  0, rec.size() * 8,   1, &launch_ev, &evs[0]));
   CHECK(vx_enqueue_read(q, words.data(), word_buf, 0, words.size() * 8, 1, &launch_ev, &evs[1]));
   CHECK(vx_enqueue_read(q, info.data(),  info_buf, 0, info.size() * 8,  1, &launch_ev, &evs[2]));
-  CHECK(vx_enqueue_read(q, hints.data(), hint_buf, 0, hints.size() * 8, 1, &launch_ev, &evs[3]));
   for (auto e : evs) {
     CHECK(vx_event_wait_value(e, 1, VX_TIMEOUT_INFINITE));
     vx_event_release(e);
@@ -265,37 +260,10 @@ int main(int argc, char** argv) {
     std::printf("mbar_ops: %zu scripts, %u H100 values checked, %u differ; %u steps differ from mbar_ref\n",
                 scripts.size(), h100_checked, h100_bad, model_bad);
     errors += (h100_bad != 0) + (model_bad != 0);
-
-    if (mode == MODE_HINT) {
-      const uint64_t kMask = ~(uint64_t(1) << 63);
-      uint32_t bad = 0;
-      for (uint32_t r = 0; r < HINT_REPS; ++r) {
-        const uint64_t* o = &hints[r * (NUM_HINTS + 2)];
-        const uint64_t base = o[0] & kMask;
-        std::printf("mbar_ops: hint rep %u: try_wait %lu cycles, hinted", r, (unsigned long)base);
-        for (uint32_t h = 1; h <= NUM_HINTS; ++h)
-          std::printf(" %lu", (unsigned long)(o[h] & kMask));
-        std::printf(", test_wait %lu\n", (unsigned long)(o[NUM_HINTS + 1] & kMask));
-        // Every try_wait times out: the hint changes nothing.
-        bad += (base < 256);
-        for (uint32_t h = 0; h <= NUM_HINTS; ++h) {
-          const uint64_t d = o[h] & kMask;
-          bad += (o[h] >> 63) != 0;
-          bad += (4 * d < 3 * base) || (4 * d > 5 * base);
-        }
-        bad += (o[NUM_HINTS + 1] >> 63) != 0;
-        bad += 4 * (o[NUM_HINTS + 1] & kMask) > base;
-      }
-      if (bad) {
-        std::printf("*** %u hint probe checks failed: each try_wait must time out like the unhinted one\n", bad);
-        ++errors;
-      }
-    }
   }
 
   vx_kernel_release(kernel);
   vx_module_release(mod);
-  vx_buffer_release(hint_buf);
   vx_buffer_release(info_buf);
   vx_buffer_release(word_buf);
   vx_buffer_release(rec_buf);

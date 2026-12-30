@@ -85,12 +85,6 @@ int main(int argc, char* argv[]) {
   std::cout << "M=" << M << " N=" << N << " K=" << K
             << " tileM=" << tileM << " tileN=" << tileN << " tileK=" << tileK
             << " num_cta=" << num_cta << (mbar_mode ? " completion=mbarrier" : "") << "\n";
-#ifndef VX_CFG_EXT_MBAR_ENABLE
-  if (mbar_mode) {
-    std::cerr << "Error: -m needs a device built with VX_CFG_EXT_MBAR_ENABLE\n";
-    return -1;
-  }
-#endif
 
   RT_CHECK(vx_device_open(0, &device));
   vx_queue_info_t qi = { sizeof(qi), nullptr, VX_QUEUE_PRIORITY_NORMAL, 0 };

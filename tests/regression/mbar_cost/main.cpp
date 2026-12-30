@@ -39,10 +39,6 @@
     exit(-1);                                                   \
   } while (false)
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "mbar_cost tests the H100 SM's mbarrier op costs: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 using namespace vortex::smem_bank_ref;
 
 const char* kernel_file = "kernel.vxbin";
@@ -124,11 +120,7 @@ static double op_response() {
   SmemCfg c = {};
   c.banks      = VX_CFG_LMEM_NUM_BANKS;
   c.bank_bytes = VX_CFG_LMEM_BANK_BYTES;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   c.pipe       = smem_pipe_stages(VX_CFG_NUM_OPCS, true);
-#else
-  c.pipe       = smem_pipe_stages(VX_CFG_NUM_OPCS, false);
-#endif
   return smem_atom_latency(1, c) + MBAR_QUEUE_STAGES;
 }
 

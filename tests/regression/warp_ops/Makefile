@@ -2,7 +2,6 @@ ROOT_DIR := $(realpath ../../..)
 include $(ROOT_DIR)/config.mk
 
 # ELECT, MATCH and REDUX exist only with the H100 front end.
-CONFIGS := $(if $(findstring -DVX_CFG_H100_FE_ENABLE,$(CONFIGS))$(findstring -DVX_CFG_H100_ORG_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_H100_FE_ENABLE)
 
 PROJECT := warp_ops
 

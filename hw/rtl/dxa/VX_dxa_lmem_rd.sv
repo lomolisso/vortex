@@ -22,14 +22,9 @@
 // every response has its room and the bus never waits on one; DEPTH entries
 // cover the read latency, apart from the tags gmem_req keeps.
 
-// With the knobs off the file is empty: VX_define.vh derives DXA_MBAR_ENABLE.
 `ifdef VX_CFG_EXT_DXA_ENABLE
-`ifdef VX_CFG_EXT_MBAR_ENABLE
 `include "VX_define.vh"
 `endif
-`endif
-
-`ifdef DXA_MBAR_ENABLE
 
 module VX_dxa_lmem_rd import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
@@ -253,4 +248,3 @@ module VX_dxa_lmem_rd import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
 endmodule
 
-`endif

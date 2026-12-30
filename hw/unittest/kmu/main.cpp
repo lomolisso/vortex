@@ -53,15 +53,8 @@ void sim_trace_enable(bool enable) {
 
 using Sim = vl_simulator<VVX_kmu_top>;
 
-// A same-core cluster fills at most one core's warps; a distributed one spans
-// up to DLMEM_MAX_CLUSTER cores, and with distinct SMs it is the only kind.
-#if VX_CFG_EXT_DLMEM_ENABLED
-constexpr uint32_t MAX_K = VX_CFG_CLUSTER_DISTINCT_SMS_ENABLED
-                         ? VX_CFG_DLMEM_MAX_CLUSTER
-                         : std::max<uint32_t>(VX_CFG_NUM_WARPS, VX_CFG_DLMEM_MAX_CLUSTER);
-#else
-constexpr uint32_t MAX_K = VX_CFG_NUM_WARPS;
-#endif
+// The CTAs of a cluster sit on distinct SMs.
+constexpr uint32_t MAX_K = VX_CFG_DLMEM_MAX_CLUSTER;
 
 struct Beat {
   uint32_t idx[3];
@@ -126,18 +119,12 @@ static Beat sample(Sim& sim) {
   b.idx[1] = sim->bus_block_idx_y;
   b.idx[2] = sim->bus_block_idx_z;
   b.size   = sim->bus_cluster_size;
-#if VX_CFG_EXT_DLMEM_ENABLED
   b.rank   = sim->bus_cluster_rank;
-#else
-  b.rank   = 0;
-#endif
   b.first  = sim->bus_is_first;
   b.eop    = sim->bus_eop;
   b.ctx_id = sim->bus_ctx_id;
-#if VX_CFG_EXT_DLMEM_ENABLED
   // a pinned beat or a gang field would come from the KMU, not the gang unit
   b.policy = sim->bus_policy | (sim->bus_pin << 1) | (sim->bus_gang_fields << 2);
-#endif
   return b;
 }
 
@@ -169,12 +156,10 @@ static bool run_launch(Sim& sim, uint64_t& tick, std::mt19937& rng, const Launch
   tick = write_dcr(sim, VX_DCR_KMU_BLOCK_DIM_Z, 1, tick);
   tick = write_dcr(sim, VX_DCR_KMU_BLOCK_SIZE, VX_CFG_NUM_THREADS, tick);
   tick = write_dcr(sim, VX_DCR_KMU_WARP_STEP_X, VX_CFG_NUM_THREADS, tick);
-#if VX_CFG_EXT_DLMEM_ENABLED
   if (l.policy >= 0) {
     tick = write_dcr(sim, VX_DCR_KMU_CLUSTER_POLICY, uint32_t(l.policy), tick);
     policy_r = uint32_t(l.policy) & 1;
   }
-#endif
 
   sim->bus_ready = 0;
   sim->start = 1;
@@ -186,9 +171,6 @@ static bool run_launch(Sim& sim, uint64_t& tick, std::mt19937& rng, const Launch
   for (auto& b : want) {
     b.ctx_id = ctx_id;
     b.policy = policy_r;
-  #if !VX_CFG_EXT_DLMEM_ENABLED
-    b.rank = 0; // the launch message carries no rank
-  #endif
   }
   uint32_t k = l.cluster[0] * l.cluster[1] * l.cluster[2];
   char name[64];
@@ -290,8 +272,8 @@ int main(int argc, char **argv) {
     }
   }
 
-  std::printf("kmu: warps=%u max cluster=%u dlmem=%d seed=%u\n", VX_CFG_NUM_WARPS, MAX_K,
-              VX_CFG_EXT_DLMEM_ENABLED, seed);
+  std::printf("kmu: warps=%u max cluster=%u seed=%u\n", VX_CFG_NUM_WARPS, MAX_K,
+              seed);
 
   Sim sim;
   uint64_t tick = 0;
@@ -321,13 +303,11 @@ int main(int argc, char **argv) {
   // Rank restarts with each launch: end on a single-block cluster, then reuse K = 2.
   launches.push_back({{3, 1, 1}, {1, 1, 1}});
   launches.push_back({{2, 2, 1}, {2, 1, 1}});
-#if VX_CFG_EXT_DLMEM_ENABLED
   // The first launch keeps the reset policy; then SPREAD, kept, DEFAULT, kept, SPREAD.
   for (size_t i = 1; i < launches.size(); ++i) {
     const int seq[] = {1, -1, 0, -1, 1};
     launches[i].policy = seq[(i - 1) % 5];
   }
-#endif
 
   std::mt19937 rng(seed);
   uint32_t ctx_id = 0;

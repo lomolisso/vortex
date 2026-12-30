@@ -10,7 +10,7 @@
 # Add a DUT: append its name to DUTS and define the five variables. No new
 # directory, no dispatcher edit.
 
-DUTS := cache core cp cta_gang dlmem dlmem_ep dlmem_xlate dxa fpu gfx issue lmem \
+DUTS := cache core cp cta_gang dlmem dlmem_ep dlmem_xlate dxa fpu gfx issue \
         mem_unit om raster rtu scope sm_sram tcu tensor tex top unittest vm vortex
 
 # ---------------------------------------------------------------------------
@@ -53,22 +53,22 @@ cp_PRJ := VX_cp_core_top
 cp_INC  = $(BASE_INC) -I$(RTL_DIR)/core -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(RTL_DIR)/cache -I$(RTL_DIR)/fpu -I$(RTL_DIR)/cp -I$(UNITTEST_DIR)/cp_core
 
 cta_gang_PRJ := VX_cta_gang_top
-cta_gang_CFG := -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_WARPS=8
+cta_gang_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_WARPS=8
 cta_gang_INC  = $(BASE_INC) -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/cta_gang
 cta_gang_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
 dlmem_PRJ := VX_dlmem_noc_top
-dlmem_CFG := -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
+dlmem_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
 dlmem_INC  = $(BASE_INC) -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/dlmem_noc
 dlmem_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
 dlmem_ep_PRJ := VX_dlmem_ep_top
-dlmem_ep_CFG := -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
+dlmem_ep_CFG := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
 dlmem_ep_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/dlmem_ep -I$(UNITTEST_DIR)/dlmem_noc
 dlmem_ep_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
 dlmem_xlate_PRJ := VX_dlmem_xlate_top
-dlmem_xlate_CFG := -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \
+dlmem_xlate_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \
                    -DVX_CFG_NUM_WARPS=16 -DVX_CFG_LMEM_LOG_SIZE=18
 dlmem_xlate_INC  = $(BASE_INC) -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/dlmem_xlate
 dlmem_xlate_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
@@ -101,14 +101,11 @@ gfx_PKG  = $(RTL_DIR)/fpu/VX_fpu_pkg.sv $(RTL_DIR)/dxa/VX_dxa_pkg.sv $(RTL_DIR)/
 issue_PRJ := VX_issue_top
 issue_INC  = $(BASE_INC) -I$(RTL_DIR)/core -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm $(FPU_INC) -I$(UNITTEST_DIR)/issue
 
-lmem_PRJ := VX_local_mem_top
-lmem_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(RTL_DIR)/cache -I$(UNITTEST_DIR)/local_mem
-
 mem_unit_PRJ := VX_mem_unit_top
 mem_unit_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(RTL_DIR)/core -I$(RTL_DIR)/fpu -I$(UNITTEST_DIR)/mem_unit
 
 sm_sram_PRJ := VX_sm_sram_top
-sm_sram_CFG := -DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE
+sm_sram_CFG := -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE
 sm_sram_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm -I$(RTL_DIR)/cache -I$(UNITTEST_DIR)/sm_sram
 
 om_PRJ := VX_om_core_top
@@ -139,8 +136,8 @@ tcu_PKG  = $(TCU_PKG)
 
 tensor_PRJ := VX_tensor_top
 tensor_IP  := 1
-tensor_CFG := -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE \
-              -DVX_CFG_TCU_MX_ENABLE -DVX_CFG_EXT_A_ENABLE \
+tensor_CFG := -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE \
+               -DVX_CFG_EXT_A_ENABLE \
               -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=16 -DVX_CFG_NUM_CORES=2 \
               -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_DRAM_CHANNELS=1 \
               -DVX_CFG_L2_ENABLE -DVX_CFG_L2_SIZE=262144

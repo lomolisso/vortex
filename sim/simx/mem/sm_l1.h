@@ -15,8 +15,6 @@
 
 #include <VX_config.h>
 
-#ifdef VX_CFG_H100_SM_ENABLE
-
 #include "types.h"
 #include "sm_sram.h"
 
@@ -93,4 +91,3 @@ protected:
 
 }
 
-#endif // VX_CFG_H100_SM_ENABLE

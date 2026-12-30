@@ -18,27 +18,15 @@
 #include <mempool.h>
 #include "instr_trace.h"
 #include "VX_config.h"
-#ifdef VX_CFG_H100_SM_ENABLE
 #include "mem/sm_l1.h"
-// The SM's L1 is in the core on the H100 SM path; the declarations share a
-// line with dcache_rsp_in, so a build without it preprocesses to the same text.
-#define CORE_SM_L1_API const SmL1::PerfStats& l1_perf_stats() const; void l1_flush_begin(); bool l1_flush_done() const;
-#else
-#define CORE_SM_L1_API
-#line 20
-#endif
 #ifdef VX_CFG_VM_ENABLE
 #include "mem/tlb_types.h"
 #endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 #include "dxa/dxa_bg.h"
-#ifdef VX_CFG_H100_SM_ENABLE
-#include "tcu/tcu_tbuf.h"
-#else
-#line 25
 #endif
-#else
-#line 23
+#ifdef VX_CFG_EXT_TCU_ENABLE
+#include "tcu/tcu_tbuf.h"
 #endif
 
 namespace vortex {
@@ -55,8 +43,6 @@ class LocalMemSwitch;
 class MemCoalescer;
 #ifdef VX_CFG_EXT_DXA_ENABLE
 class DxaCompl;
-#else
-#line 36
 #endif
 
 class Core : public SimObject<Core> {
@@ -100,23 +86,20 @@ public:
   std::vector<SimChannel<MemRsp>> icache_rsp_in;
 
   std::vector<SimChannel<MemReq>> dcache_req_out;
-  std::vector<SimChannel<MemRsp>> dcache_rsp_in; CORE_SM_L1_API
+  std::vector<SimChannel<MemRsp>> dcache_rsp_in;
+  const SmL1::PerfStats& l1_perf_stats() const;
+  void l1_flush_begin();
+  bool l1_flush_done() const;
 
   // Global-barrier event links, wired core <-> cluster at elaboration.
   SimEventLink<GbarArrive> gbar_arrive_out;
   SimEventLink<GbarResume> gbar_resume_in;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Warps the scheduler activated in a cycle (a CTA dispatch or a wspawn), toward the LSU.
   SimChannel<WarpMask> warp_spawn_out;
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // The progress of the core's bulk_group operations, from the socket's DXA.
   SimChannel<DxaBgCompl> BgComplIn{this, 4};
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 91
-#else
-#line 88
 #endif
 
 #ifdef VX_CFG_EXT_RASTER_ENABLE
@@ -162,7 +145,13 @@ public:
     return socket_;
   }
 
-#if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+#ifdef VX_CFG_EXT_TCU_ENABLE
+  static constexpr uint32_t LMEM_TCU_PORTS = TcuTbuf::LMEM_PORTS;
+#else
+  static constexpr uint32_t LMEM_TCU_PORTS = 0;
+#endif
+
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // LocalMem ports: the LSU's; the DLMEM ingress and the DXA completion's
   // complete_tx requests in their round-robin class; then the DXA's from
   // here, then the TCU tile buffer.
@@ -171,26 +160,15 @@ public:
   static constexpr uint32_t LMEM_DXA_PORT = LSU_NUM_REQS + 2;
   // A peer's DXA words over the DLMEM network: the last DMA port, after the
   // DXA's row ports and the TCU tile buffer.
-#ifdef VX_CFG_H100_SM_ENABLE
   static constexpr uint32_t LMEM_DXA_ROW_PORT = LMEM_DXA_PORT
       + ((VX_CFG_LMEM_PORT_BYTES > VX_CFG_MEM_BLOCK_SIZE)
          ? (VX_CFG_LMEM_PORT_BYTES / VX_CFG_MEM_BLOCK_SIZE) : 1)
-      + VX_CFG_EXT_TCU_ENABLED * TcuTbuf::LMEM_PORTS;
+      + LMEM_TCU_PORTS;
 #else
-  static constexpr uint32_t LMEM_DXA_ROW_PORT = LMEM_DXA_PORT
-      + ((VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8) > VX_CFG_MEM_BLOCK_SIZE)
-         ? (VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8) / VX_CFG_MEM_BLOCK_SIZE) : 1)
-      + VX_CFG_EXT_TCU_ENABLED;
-#endif
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 134
   // LocalMem ports: the LSU's, the DLMEM ingress in their round-robin class,
   // then the DXA's from here, then the TCU tile buffer.
   static constexpr uint32_t LMEM_INGRESS_PORT = LSU_NUM_REQS;
   static constexpr uint32_t LMEM_DXA_PORT = LSU_NUM_REQS + 1;
-#else // LocalMem ports: the LSU's, then the DXA's from here, then the TCU tile buffer.
-#line 140
-  static constexpr uint32_t LMEM_DXA_PORT = LSU_NUM_REQS;
 #endif
 
   const std::shared_ptr<LocalMem>& local_mem() const;
@@ -198,8 +176,6 @@ public:
 
   // The core's DXA completion unit.
   const std::shared_ptr<DxaCompl>& dxa_compl() const;
-#else
-#line 143
 #endif
 
   const std::shared_ptr<MemCoalescer>& mem_coalescer(uint32_t idx) const;
@@ -226,7 +202,6 @@ public:
   // Used by LsuUnit to drive the per-block load/store switch.
   const std::shared_ptr<LocalMemSwitch>& lmem_switch(uint32_t idx) const;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Both trackers' registered drained[wid]: no remote access of the warp
   // unperformed and no local access of it uncommitted.
   bool dlmem_drained(uint32_t wid) const;
@@ -234,16 +209,9 @@ public:
   // Store acks and load/AMO/SC answers from the socket's DLMEM egress, as warp ids.
   SimChannel<uint32_t>& dlmem_ack_in();
   SimChannel<uint32_t>& dlmem_done_in();
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 
   // No cp.async copy or arrive of the warp left in its block's unit.
   bool cpa_idle(uint32_t wid) const;
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 182
-#else
-#line 177
-#endif
 
   ProcessorImpl* processor() const;
 

@@ -16,7 +16,7 @@
 // Golden model of the H100 wgmma shared-memory matrix descriptor (PTX ISA
 // "Matrix Descriptor Format" and the canonical K-/MN-major layouts of the
 // swizzle modes) and of the wgmma accumulator fragment, for the tensor unit
-// built with VX_CFG_TCU_H100_ENABLE. Host tests, SimX and the RTL unit bench
+// built with VX_CFG_EXT_TCU_ENABLE. Host tests, SimX and the RTL unit bench
 // share it.
 //
 // Addresses are CTA-relative bytes (the block's local-memory slot base is

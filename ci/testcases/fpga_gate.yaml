@@ -2,14 +2,12 @@
 # past a threshold vs. a checked-in golden result
 # (ci/baselines/synthesis/xilinx/<group>.json).
 #
-# Sibling of the perf_gate (core.yaml): same discipline — golden baseline, hard
-# threshold, ratcheted improvements, results only ever re-recorded by a human —
-# but it gates what SYNTHESIS costs (timing closure, area) rather than what
-# execution costs (cycles).
+# Golden baseline, hard threshold, ratcheted improvements, results only ever
+# re-recorded by a human.
 #
 # ---------------------------------------------------------------------------
 # Two blocks, two consumers. A Vivado build is NOT a pytest case: it has no
-# driver, no sim build tree, no xlen expansion, no app. Modelling nine of them as
+# driver, no sim build tree, no app. Modelling nine of them as
 # nine cases would fake a shape they do not have AND lose the scheduler (the
 # builds must be ordered longest-first and run 2-up, which is a property of the
 # SET, not of any one build).
@@ -28,9 +26,8 @@
 # See docs/designs/continuous_integration.md §3.5.
 category: fpga_gate
 defaults:
-  # 32-bit only: synthesis results are recorded against RV32.
-  xlen:
-  - 32
+  # The recorded baselines describe an RV32 build, which the design no longer has:
+  # they must be recorded again before this gate can say anything.
   tier: fpga
   via: script
   # Any RTL change can move Fmax or area.
@@ -105,7 +102,7 @@ builds:
 
 # --- tensor ------------------------------------------------------------------
 
-# TFR tensor core with every datatype plus sparsity and WGMMA. Widest FEDP/DSP48
+# TFR tensor core with every datatype. Widest FEDP/DSP48
 # mapping in the tree, so it is the DSP + Fmax bellwether.
 - id: tcu
   group: tensor
@@ -115,7 +112,6 @@ builds:
     -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=16 -DVX_CFG_TCU_TYPE_TFR
     -DVX_CFG_TCU_FP16_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_INT8_ENABLE
     -DVX_CFG_TCU_INT4_ENABLE -DVX_CFG_TCU_TF32_ENABLE
-    -DVX_CFG_TCU_SPARSE_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE
 
 # --- graphics ----------------------------------------------------------------
 

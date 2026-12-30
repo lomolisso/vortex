@@ -24,7 +24,6 @@ public:
 		RANDOM = 0,
 		FIFO   = 1,
 		PLRU   = 2
-#line 27
 	};
 
 	struct Config {
@@ -48,12 +47,9 @@ public:
 		// Every memory agent of the device reaches this cache: a fence drains
 		// here instead of locking the inputs and walking the lines.
 		bool    fence_shared = false;
-	#ifdef VX_CFG_EXT_DLMEM_ENABLE
 		// The first level the LSU's fences reach: a CTA fence drains here, then
 		// goes on as a plain read of its line.
 		bool    fence_cta = false;
-	#endif
-#line 54
 	};
 
 	struct PerfStats {
@@ -105,7 +101,6 @@ private:
 
 	friend class SimObject<Cache>;
 };
-#ifdef VX_CFG_H100_SM_ENABLE
 
 // Register stages of the SM L1 path outside the wavefront stage; with the
 // wavefronts and the bank read they make the load-to-use time of a hit.
@@ -136,9 +131,5 @@ constexpr uint32_t L1_MISS_STAGES      = L1_SWITCH_STAGES + L1_IN_STAGES + L1_TA
 constexpr uint32_t L1_CORE_STAGES        = L1_CORE_PRE_STAGES + L1_CORE_POST_STAGES;
 constexpr uint32_t L1_PIPE_OVERHEAD      = L1_CORE_STAGES + L1_HIT_STAGES;
 constexpr uint32_t L1_MISS_PIPE_OVERHEAD = L1_CORE_STAGES + L1_MISS_STAGES;
-
-#else
-#line 104
-#endif
 
 }

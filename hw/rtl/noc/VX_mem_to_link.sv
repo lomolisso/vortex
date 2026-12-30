@@ -70,27 +70,12 @@ module VX_mem_to_link import VX_gpu_pkg::*, VX_noc_pkg::*; #(
 
     // The bytes sent, where they lie in the line.
 
-    wire [DATA_SIZE*8-1:0] bus_data;
     wire [3:0] bytes_sent = 4'($countones(bus_if.req_data.byteen & {DATA_SIZE{is_atomic}}));
     wire is_dword = bytes_sent[3];
 
 `ifdef VX_CFG_EXT_ZACAS_ENABLE
-`ifdef VX_CFG_H100_SM_ENABLE
-    // Already there.
-    assign bus_data = bus_if.req_data.data;
+    // The data already carry the comparand, in the other half of its sector.
     `UNUSED_VAR (attr.amo.amo_cmp)
-`else
-    // The comparand takes the operand's place in the other half of its sector.
-    wire is_cas = is_atomic && (attr.amo.amo_op == AMO_OP_CAS);
-    for (genvar w = 0; w < DATA_SIZE / 4; ++w) begin : g_comparand
-        wire [3:0] from = bus_if.req_data.byteen[(w ^ (NOC_SECTOR_SIZE / 8)) * 4 +: 4];
-        wire high = (w % 2 != 0) && (& bus_if.req_data.byteen[((w - (w % 2)) ^ (NOC_SECTOR_SIZE / 8)) * 4 +: 4]);
-        assign bus_data[w * 32 +: 32] = ~(is_cas && (| from)) ? bus_if.req_data.data[w * 32 +: 32]
-                                      : high ? 32'(64'(attr.amo.amo_cmp) >> 32) : 32'(attr.amo.amo_cmp);
-    end
-`endif
-`else
-    assign bus_data = bus_if.req_data.data;
 `endif
 
     wire [NOC_LINE_SIZE-1:0] line_mask;
@@ -180,7 +165,7 @@ module VX_mem_to_link import VX_gpu_pkg::*, VX_noc_pkg::*; #(
     end
 
     wire [`CLOG2(NOC_SECTORS)-1:0] sector = noc_kth_sector(hdr.smask, seq_r - NOC_LEN_WIDTH'(has_mask));
-    wire [NOC_LINE_BITS-1:0] line_data = {PLACES{bus_data}};
+    wire [NOC_LINE_BITS-1:0] line_data = {PLACES{bus_if.req_data.data}};
 
     assign req_flit.hdr  = hdr;
     assign req_flit.data = (has_mask && req_head) ? NOC_SECTOR_BITS'(line_mask)
@@ -222,12 +207,8 @@ module VX_mem_to_link import VX_gpu_pkg::*, VX_noc_pkg::*; #(
     `RUNTIME_ASSERT(~bus_if.req_valid || ~(attr.is_addr_local || attr.is_addr_om), ("%t: *** %s: 0x%0h is not for the L2", $time, INSTANCE_ID, byte_addr))
     `RUNTIME_ASSERT(~bus_if.req_valid || ~attr.is_fence || attr.is_flush, ("%t: *** %s: a fence without its flush", $time, INSTANCE_ID))
     `RUNTIME_ASSERT(~bus_if.req_valid || ~is_atomic || (~bus_if.req_data.rw && bytes_sent inside {4'd4, 4'd8}), ("%t: *** %s: an atomic of %0d bytes", $time, INSTANCE_ID, bytes_sent))
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     `RUNTIME_ASSERT(~bus_if.req_valid || ~(attr.is_addr_remote || attr.is_lacc || attr.is_fence_cta), ("%t: *** %s: an SM-to-SM or CTA request at the L2's port", $time, INSTANCE_ID))
-`endif
-`ifdef VX_CFG_H100_SM_ENABLE
     `RUNTIME_ASSERT(~bus_if.req_valid || ~(attr.is_inval || (is_atomic && attr.amo.amo_pair)), ("%t: *** %s: an L1 operation at the L2's port", $time, INSTANCE_ID))
-`endif
     `RUNTIME_ASSERT(~rsp_valid || (rsp_flit.hdr.op == NOC_DATA && rsp_flit.hdr.dst == self), ("%t: *** %s: a reply at the wrong SM", $time, INSTANCE_ID))
 
 endmodule

@@ -17,9 +17,7 @@
 #include "vortex2_internal.h"
 #include "caps.h"
 #include <dlmem_ref.h>
-#ifdef VX_CFG_H100_SM_ENABLE
 #include <smem_carveout.h>
-#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -105,29 +103,17 @@ vx_result_t cluster_info(vx_device_h dev, const vx_launch_info_t* info, ClusterI
     ci.spread = ci.dlmem && (ci.policy == VX_CLUSTER_POLICY_SPREAD
                           || (ci.policy == VX_CLUSTER_POLICY_DEFAULT && ci.k > 1));
     ci.warps = std::max<uint64_t>((block_size + ci.nt - 1) / std::max<uint64_t>(ci.nt, 1), 1);
-#ifdef VX_CFG_H100_SM_ENABLE
     // The dispatcher's bound: footprints in the launch's carve-out.
     uint32_t s_bytes = 0;
     r = vx::smem_carveout(info, &s_bytes);
     if (r != VX_SUCCESS) return r;
     const uint64_t fp = smem_cta_footprint(info->lmem_size, smem_carve_cfg());
     ci.slots = (fp == 0) ? max_ctas_sm : std::min<uint64_t>(max_ctas_sm, s_bytes / fp);
-#else
-    // The dispatcher's slot pitch: the request rounded up to a cache line, or
-    // to a local-memory row in a DXA build.
-    uint64_t align = line;
-#if VX_CFG_EXT_DXA_ENABLED
-    align = std::max<uint64_t>(align, (uint64_t)VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8));
-#endif
-    const uint64_t stride = (info->lmem_size + align - 1) / align * align;
-    ci.slots = (stride == 0) ? max_ctas_sm : std::min(max_ctas_sm, ci.lmem_cap / stride);
-#endif
     ci.per_core = (ci.warps > ci.nw) ? 0 : std::min(ci.slots, ci.nw / ci.warps);
     *out = ci;
     return VX_SUCCESS;
 }
 
-#ifdef VX_CFG_H100_SM_ENABLE
 vx_result_t smem_carveout(const vx_launch_info_t* info, uint32_t* s_bytes) {
     int32_t hint = -1;
     if (info->struct_size >= offsetof(vx_launch_info_t, smem_carveout) + sizeof(info->smem_carveout)
@@ -145,7 +131,6 @@ vx_result_t smem_carveout(const vx_launch_info_t* info, uint32_t* s_bytes) {
     *s_bytes = uint32_t(s);
     return VX_SUCCESS;
 }
-#endif
 
 } // namespace vx
 

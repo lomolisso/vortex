@@ -48,9 +48,7 @@ interface VX_kmu_bus_if import VX_gpu_pkg::*; ();
     logic                   eop;    // last beat of the message
     logic [KMU_DEST_W-1:0]  dest;   // placement hint (fragment only)
     logic [KMU_DATAW-1:0]   data;   // beat 0 = kmu_req_t; payload beats = packed stamps
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     logic                   pin;
-`endif
     logic                   ready;
 
     modport master (
@@ -59,9 +57,7 @@ interface VX_kmu_bus_if import VX_gpu_pkg::*; ();
         output eop,
         output dest,
         output data,
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         output pin,
-    `endif
         input  ready
     );
 
@@ -71,9 +67,7 @@ interface VX_kmu_bus_if import VX_gpu_pkg::*; ();
         input  eop,
         input  dest,
         input  data,
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         input  pin,
-    `endif
         output ready
     );
 

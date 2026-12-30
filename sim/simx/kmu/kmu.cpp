@@ -23,15 +23,8 @@ namespace {
 using Level = LaunchTree::Level;
 // The RTL's launch fan-out levels below the KMU, device first.
 std::vector<Level> launch_levels() {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // The chip's cluster admission is the one endpoint; it owns the levels below.
   return {Level(1)};
-#elif defined(VX_CFG_EXT_RASTER_ENABLE)
-  // The cluster registers the stream it merges with its raster engines.
-  return {Level(VX_CFG_NUM_CLUSTERS), Level(1, true), Level(NUM_SOCKETS), Level(VX_CFG_SOCKET_SIZE)};
-#else
-  return {Level(VX_CFG_NUM_CLUSTERS), Level(NUM_SOCKETS), Level(VX_CFG_SOCKET_SIZE)};
-#endif
 }
 
 } // namespace
@@ -44,16 +37,10 @@ Kmu::Kmu(const SimContext& ctx, const char* name, uint32_t num_lanes)
   , entry_(0)
   , param_(0)
   , lmem_size_(0)
-#ifdef VX_CFG_H100_SM_ENABLE
   , smem_bytes_(VX_CFG_SMEM_PER_SM_MAX)
-#else
-#line 46
-#endif
   , block_size_(0)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , policy_(KMU_POLICY_DEFAULT)
   , explicit_(false)
-#endif
   , running_(false)
   , cta_id_(0)
   , ctx_id_(0)
@@ -105,11 +92,7 @@ void Kmu::dcr_write(uint32_t addr, uint32_t value) {
   case VX_DCR_KMU_GRID_DIM_Y:    grid_dim_[1]  = value; break;
   case VX_DCR_KMU_GRID_DIM_Z:    grid_dim_[2]  = value; break;
   case VX_DCR_KMU_LMEM_SIZE:     lmem_size_    = value; break;
-#ifdef VX_CFG_H100_SM_ENABLE
   case VX_DCR_KMU_SMEM_CONFIG:  smem_bytes_   = value; break;
-#else
-#line 104
-#endif
   case VX_DCR_KMU_BLOCK_SIZE:    block_size_   = value; break;
   case VX_DCR_KMU_WARP_STEP_X:   warp_step_[0] = value; break;
   case VX_DCR_KMU_WARP_STEP_Y:   warp_step_[1] = value; break;
@@ -117,12 +100,10 @@ void Kmu::dcr_write(uint32_t addr, uint32_t value) {
   case VX_DCR_KMU_CLUSTER_DIM_X: cluster_dim_[0] = value; break;
   case VX_DCR_KMU_CLUSTER_DIM_Y: cluster_dim_[1] = value; break;
   case VX_DCR_KMU_CLUSTER_DIM_Z: cluster_dim_[2] = value; break;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   case VX_DCR_KMU_CLUSTER_POLICY:
     policy_   = value & 1;
     explicit_ = (value >> 1) & 1;
     break;
-#endif
   default: break;
   }
 }
@@ -202,11 +183,7 @@ void Kmu::next_cta(kmu_req_t* req) {
   req->grid_dim[1]  = grid_dim_[1];
   req->grid_dim[2]  = grid_dim_[2];
   req->lmem_size    = lmem_size_;
-#ifdef VX_CFG_H100_SM_ENABLE
   req->smem_bytes   = smem_bytes_;
-#else
-#line 202
-#endif
   req->block_size   = block_size_;
   req->warp_step[0] = warp_step_[0];
   req->warp_step[1] = warp_step_[1];
@@ -217,13 +194,11 @@ void Kmu::next_cta(kmu_req_t* req) {
   req->is_first_of_cluster = (intra_offset_[0] == 0)
                           && (intra_offset_[1] == 0)
                           && (intra_offset_[2] == 0);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Walk position inside the cluster (x fastest), the order the RTL counts ranks in.
   req->cluster_rank = intra_offset_[0]
                     + cluster_dim_[0] * (intra_offset_[1] + cluster_dim_[1] * intra_offset_[2]);
   req->policy       = policy_;
   req->explicit_cluster = explicit_;
-#endif
 
   // Advance the intra-cluster offset first (fills the cluster), then the
   // group_origin in (X, Y, Z) order when the inner loop wraps.

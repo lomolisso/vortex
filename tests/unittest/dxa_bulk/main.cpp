@@ -40,7 +40,7 @@
 
 using namespace vortex;
 
-#ifndef DXA_MBAR_ENABLE
+#ifndef VX_CFG_EXT_DXA_ENABLE
 #error "bulk copies need a DXA build with mbarriers"
 #endif
 

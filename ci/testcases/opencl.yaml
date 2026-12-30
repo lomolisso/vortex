@@ -1,9 +1,6 @@
 # Test cases for `opencl`, drafted from regression.sh.in (review/collapse).
 category: opencl
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: isa-1
@@ -28,9 +25,9 @@ tests:
   - simx
   - rtlsim
   app: hybridsort
-  xlen:
-  - 32
   configs: "-DVX_CFG_EXT_A_ENABLE"
+  shape:
+    l2cache: true
 # OpenCL image feature tests. These require an image-enabled PoCL-Vortex build
 # (CL_DEVICE_IMAGE_SUPPORT + the vortex scalar read/write_image builtins); point
 # POCL_PATH at that build. Sampling runs in software (no fixed-function TEX), so

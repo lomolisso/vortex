@@ -36,9 +36,7 @@
 #include "dlmem/dlmem_xlate.h"
 #include "dlmem/dlmem_wtrack.h"
 #include "vectors.h"
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include "mbar_ref.h"
-#endif
 
 using namespace vortex;
 namespace V = dlmem_xlate_vec;
@@ -616,13 +614,13 @@ constexpr uint64_t kWatchdog = 2000;
 
 void run_vectors() {
   auto& platform = SimPlatform::instance();
-  if (uint64_t(VX_MEM_DLMEM_BASE_ADDR) != V::kDlmemBase || uint64_t(VX_MEM_LMEM_BASE_ADDR) != V::kLmemBase) {
+  if (uint64_t(VX_MEM_DLMEM_BASE_ADDR) - uint64_t(VX_MEM_LMEM_BASE_ADDR) != V::kDlmemBase - V::kLmemBase) {
     fail("vectors", "the memory map moved: DLMEM base " + hex(VX_MEM_DLMEM_BASE_ADDR) + ", LMEM base "
                     + hex(VX_MEM_LMEM_BASE_ADDR) + "; recompute vectors.h");
   }
   uint32_t per_kind[4] = {0, 0, 0, 0};
   for (uint32_t n = 0; n < V::kNumVectors; ++n) {
-    const auto& v = V::kVectors[n];
+    const auto v = V::rebase(V::kVectors[n], VX_MEM_DLMEM_BASE_ADDR);
     const auto& s = V::kShapes[v.shape];
     std::string ctx = std::string("vector ") + v.name;
     auto cfg = shape_cfg(s);
@@ -1259,15 +1257,8 @@ void run_fence_hold(MemOp op) {
   if (lacc->count(2) != 2) {
     fail(ctx, "the local load counted " + std::to_string(lacc->count(2)) + " lanes, expected 2");
   }
-#ifdef VX_CFG_H100_SM_ENABLE
   lacc->CommitIn.at(0).send(WtInc{2, 1}, 1);
   lacc->CommitIn.at(1).send(WtInc{2, 1}, 1);
-#else
-#line 1262
-  lacc->CommitIn.at(0).send(2, 1);
-  lacc->CommitIn.at(1).send(2, 1);
-#endif
-#line 1264
   for (uint32_t k = 0; k < 3; ++k) {
     platform.tick();
   }
@@ -1286,14 +1277,12 @@ const char* op_name(MemOp op) {
   case MemOp::AMO_ADD: return "amo";
   case MemOp::AMO_LR:  return "lr";
   case MemOp::AMO_SC:  return "sc";
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   case MemOp::MBAR_ARRIVE:    return "mbar_arrive";
   case MemOp::MBAR_ARRIVE_TX: return "mbar_arrive_tx";
   case MemOp::MBAR_EXPECT_TX:   return "mbar_expect_tx";
   case MemOp::MBAR_COMPLETE_TX: return "mbar_complete_tx";
   case MemOp::MBAR_TEST_WAIT: return "mbar_test_wait";
   case MemOp::MBAR_TRY_WAIT:  return "mbar_try_wait";
-#endif
   default:             return "op";
   }
 }
@@ -1352,13 +1341,7 @@ void run_fence_hold_local(MemOp op) {
   };
   auto commit = [&](std::initializer_list<uint32_t> banks) {
     for (uint32_t bank : banks) {
-#ifdef VX_CFG_H100_SM_ENABLE
       lacc->CommitIn.at(bank).send(WtInc{2, 1}, 1);
-#else
-#line 1348
-      lacc->CommitIn.at(bank).send(2, 1);
-#endif
-#line 1349
     }
   };
   auto check_held = [&](uint64_t fence_id, uint64_t load_id) {
@@ -1379,11 +1362,9 @@ void run_fence_hold_local(MemOp op) {
   {
     LsuReq req = window_req(2, 2, cfg.lmem_base + 0x200, op);
     req.addrs[1] = 0x10040;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     if (memop_is_mbar(op)) {
       req.mask.reset(1);
     }
-#endif
     dut->ReqIn.at(0).send(req, 1);
   }
   step();
@@ -1535,13 +1516,7 @@ void run_rl_hold(MemOp first, MemOp rel) {
   // Commits one lane per bank for warp `wid`, then lets them land.
   auto commit_all = [&](uint32_t wid, uint32_t lanes) {
     for (uint32_t k = 0; k < lanes; ++k) {
-#ifdef VX_CFG_H100_SM_ENABLE
       lacc->CommitIn.at(k % kBanks).send(WtInc{wid, 1}, 1 + k / kBanks);
-#else
-#line 1525
-      lacc->CommitIn.at(k % kBanks).send(wid, 1 + k / kBanks);
-#endif
-#line 1526
     }
     step(3 + lanes / kBanks);
   };
@@ -1570,15 +1545,8 @@ void run_rl_hold(MemOp first, MemOp rel) {
   }
   // Both commit pulses sent at tick T: the tracker counts them at T+1, the op leaves at T+2.
   uint64_t T = cycle;
-#ifdef VX_CFG_H100_SM_ENABLE
   lacc->CommitIn.at(0).send(WtInc{2, 1}, 1);
   lacc->CommitIn.at(1).send(WtInc{2, 1}, 1);
-#else
-#line 1554
-  lacc->CommitIn.at(0).send(2, 1);
-  lacc->CommitIn.at(1).send(2, 1);
-#endif
-#line 1556
   step();
   check_held("local, in the tick of the commits", 3, 5);
   step();
@@ -1638,7 +1606,6 @@ void run_rl_hold(MemOp first, MemOp rel) {
             << " a plain AMO and a drained warp's release op do not: ok" << std::endl;
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // Arrive and tx ops on rank 1 (core 1): each leaves the next tick as a remote
 // AMO, flagged remote, at core 1's address of the word, op and rl unchanged,
 // counted by the remote tracker only. Behind the warp's unacknowledged remote
@@ -1778,7 +1745,6 @@ void run_mbar_remote() {
             << " counted as remote accesses; behind a remote store a release arrive waits for the drain, a relaxed"
             << " one does not: ok" << std::endl;
 }
-#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 // Out-of-bounds and remote aborts, each in a child process
@@ -1881,7 +1847,6 @@ void run_abort() {
     LsuReq bad = window_req(8, 2, c.addr, MemOp::ST);
     run_abort_case(c.name, c.row, bad, c.abort_on_remote, c.expect_abort, c.expect, 2);
   }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // An mbarrier op aborts on a global lane, and a wait on a remote lane,
   // whatever the stage's remote setting; arrive and tx ops on remote lanes
   // are remote accesses like any AMO, and local lanes pass.
@@ -1936,7 +1901,6 @@ void run_abort() {
     bad.amo_rl = (c.op == MemOp::MBAR_ARRIVE);
     run_abort_case(c.name, same, bad, c.abort_on_remote, !c.expect.empty(), c.expect, c.want_wt);
   }
-#endif
 }
 
 void run_abort_case(const char* name, const dlmem_ref::Row& row, const LsuReq& bad, bool abort_on_remote,
@@ -2007,28 +1971,22 @@ int main(int argc, char** argv) {
     for (MemOp op : {MemOp::ST, MemOp::LD, MemOp::AMO_ADD, MemOp::AMO_LR, MemOp::AMO_SC}) {
       run_fence_hold_local(op);
     }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     for (MemOp op : {MemOp::MBAR_ARRIVE, MemOp::MBAR_TEST_WAIT}) {
       run_fence_hold_local(op);
     }
-#endif
   }
   if (mode == "all" || mode == "rl") {
     for (MemOp op : {MemOp::ST, MemOp::LD, MemOp::AMO_ADD, MemOp::AMO_LR}) {
       run_rl_hold(op, MemOp::AMO_ADD);
     }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     for (MemOp op : {MemOp::ST, MemOp::LD, MemOp::MBAR_TEST_WAIT, MemOp::MBAR_ARRIVE}) {
       run_rl_hold(op, MemOp::MBAR_ARRIVE);
     }
     run_rl_hold(MemOp::AMO_ADD, MemOp::MBAR_ARRIVE_TX);
-#endif
   }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   if (mode == "all" || mode == "mbar-remote") {
     run_mbar_remote();
   }
-#endif
   if (mode == "all" || mode == "random") {
     run_random_all(seed, reqs, workers);
   }

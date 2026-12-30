@@ -53,7 +53,6 @@ protected:
 
 private:
   void flush_out_round();
-#line 56
 
   struct pending_req_t {
     uint32_t tag;

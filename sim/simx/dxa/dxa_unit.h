@@ -15,16 +15,8 @@
 
 #include "types.h"
 #include "instr_trace.h"
-#ifdef DXA_MBAR_ENABLE
 #include "dxa_bg.h"
-#else
-#line 17
-#endif
-#ifdef VX_CFG_H100_FE_ENABLE
 #include "bg_unit.h"
-#else
-#line 22
-#endif
 
 namespace vortex {
 
@@ -45,7 +37,6 @@ struct DxaReq {
   uint32_t cta_mask;      // multicast warp mask (>1 bit ⇒ multicast)
   uint64_t smem_addr;
   uint32_t coords[5];
-#ifdef DXA_MBAR_ENABLE
   bool     mode;          // meta[30]: complete_tx on an mbarrier
   uint32_t mbar_off;      // the mbarrier's doubleword offset in the destination's local memory
   uint32_t slot;          // the destination block's CTA slot and its generation
@@ -110,9 +101,6 @@ struct DxaReq {
   uint64_t head_at  = 0;
   bool     fetched  = false;
   bool     held     = false;
-#else
-#line 43
-#endif
 };
 
 // DXA sub-unit of the SFU. Plain (non-SimObject) class owned by SfuUnit;
@@ -130,15 +118,12 @@ public:
   // (caller retries next cycle without side effects).
   instr_trace_t* process(instr_trace_t* trace);
 
-#ifdef DXA_MBAR_ENABLE
   // Mirrors the dispatcher's slot generations and the warps' slots.
   void slot_evt(const CtaSlotEvt& e);
-#endif
 
 private:
   Core*               core_;
   SimChannel<DxaReq>& req_out_;
-#ifdef DXA_MBAR_ENABLE
 public:
   // A bulk-group event per COMMIT, WAIT and bulk_group operation, to the
   // core's bulk-group unit, and the warps' group state back from it. The
@@ -148,13 +133,9 @@ public:
 
   void bg_state(const DxaBgState& s);
   void bg_reset();
-#ifdef VX_CFG_H100_FE_ENABLE
   // A UR-form op's warp is released through the bulk-group unit when the op is accepted.
   SimChannel<DxaBgRel>   BgRelOut{req_out_.module()};
   void ur_issue(const instr_trace_t* trace);
-#else
-#line 145
-#endif
 
 private:
   bool issue_store(instr_trace_t* trace);
@@ -186,9 +167,6 @@ private:
   std::vector<uint32_t> slot_gen_  = std::vector<uint32_t>(VX_CFG_NUM_WARPS, 0);
   std::vector<dlmem_ref::Row> slot_row_ = std::vector<dlmem_ref::Row>(VX_CFG_NUM_WARPS);
   uint32_t stride_ = 0;
-#else
-#line 72
-#endif
 };
 
 } // namespace vortex

@@ -137,7 +137,6 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         end
     end
 
-`ifdef VX_CFG_H100_FE_ENABLE
     // One UR or one UR quad per cycle, overlapped with the GPR reads; counted once per instruction.
     wire [UR_SLOTS-1:0] ur_slots = scoreboard_if.data.ur_rs | UR_SLOTS'(scoreboard_if.data.ur_quad);
     wire [1:0] ur_reads = 2'(ur_slots[0]) + 2'(ur_slots[1]) + 2'(ur_slots[2]);
@@ -152,9 +151,6 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
             ur_cycles <= ur_cycles + 2'd1;
         end
     end
-`else
-    wire opd_last_fetch = pipe_ready_in && ~has_collision;
-`endif
 
     // A packet narrower than 4 lanes splits a group of 4 threads, which
     // WGATHER and DXA combine: their packets are all issued, active or not.
@@ -233,11 +229,7 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         .reset    (reset),
         .valid_in (scoreboard_if.valid),
         .ready_in (pipe_ready_in),
-    `ifdef VX_CFG_H100_FE_ENABLE
         .data_in  ({gpr_rd_valid,     pipe_mdata,     opd_more,          gpr_rd_reg,     gpr_rd_opd}),
-    `else
-        .data_in  ({gpr_rd_valid,     pipe_mdata,     has_collision,     gpr_rd_reg,     gpr_rd_opd}),
-    `endif
         .data_out ({gpr_rd_valid_st1, pipe_mdata_st1, has_collision_st1, gpr_rd_reg_st1, gpr_rd_opd_st1}),
         .valid_out(pipe_valid_st1),
         .ready_out(pipe_ready_st1)
@@ -313,17 +305,9 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
     for (genvar b = 0; b < NUM_BANKS; ++b) begin : g_gpr_rams
         wire gpr_wr_enabled;
         if (BANK_SEL_BITS != 0) begin : g_gpr_wr_enabled_bn
-        `ifdef VX_CFG_H100_FE_ENABLE
             assign gpr_wr_enabled = writeback_if.valid && writeback_if.data.wb && (gpr_wr_bank_idx == BANK_SEL_BITS'(b));
-        `else
-            assign gpr_wr_enabled = writeback_if.valid && (gpr_wr_bank_idx == BANK_SEL_BITS'(b));
-        `endif
         end else begin : g_gpr_wr_enabled_b1
-        `ifdef VX_CFG_H100_FE_ENABLE
             assign gpr_wr_enabled = writeback_if.valid && writeback_if.data.wb;
-        `else
-            assign gpr_wr_enabled = writeback_if.valid;
-        `endif
         end
 
         wire [BANK_ADDR_WIDTH-1:0] gpr_rd_addr;
@@ -361,7 +345,6 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         );
     end
 
-`ifdef VX_CFG_H100_FE_ENABLE
     localparam UR_META_W = UR_SLOTS + UR_QUAD_SLOTS + UR_SLOTS * UREG_BITS;
     wire [UR_META_W-1:0] ur_meta, ur_meta_st1, ur_meta_st2;
     assign ur_meta = {scoreboard_if.data.ur_rs, scoreboard_if.data.ur_quad,
@@ -455,7 +438,6 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
             end
         end
     end
-`endif
 
     // output buffer
     VX_elastic_buffer #(
@@ -468,11 +450,7 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         .valid_in (pipe_valid_st2),
         .ready_in (pipe_ready_st2),
         .data_in  ({pipe_mdata_st2[META_DATAW-1:2], // remove sop/eop
-                `ifdef VX_CFG_H100_FE_ENABLE
                     opd_data_st2,
-                `else
-                    opd_buffer_n_st2, // operand data
-                `endif
                     pipe_mdata_st2[1:0]}), // sop/eop
         .data_out ({
             operands_if.data.uuid,

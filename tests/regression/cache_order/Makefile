@@ -16,4 +16,7 @@ OPTS ?=
 
 KERNEL_LIB := vortex2
 
+# Global atomics run in the shared cache, so the default device has one.
+CONFIGS := $(or $(CONFIGS),-DVX_CFG_L2_ENABLE)
+
 include ../common.mk

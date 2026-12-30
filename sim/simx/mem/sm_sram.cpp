@@ -13,8 +13,6 @@
 
 #include <VX_config.h>
 
-#ifdef VX_CFG_H100_SM_ENABLE
-
 #include "sm_sram.h"
 #include "mem_block_pool.h"
 #include "amo_ops.h"
@@ -690,14 +688,12 @@ public:
 
     // Counted lanes leave a cycle after their final register: a wavefront
     // at its done cycle, an atomic and an mbarrier op at their C stage.
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (cur_done && !cur_.global && !cur_.amo && !cur_.mbar && cur_.lacc != 0)
       simobject_->CommitOut.at(0).send(WtInc{cur_.wid, cur_.lacc}, 1);
     if (lsu_fin_.v && lsu_fin_.lacc != 0)
       simobject_->CommitOut.at(1).send(WtInc{lsu_fin_.wid, lsu_fin_.lacc}, 2);
     if (mbq_fin_.v && mbq_fin_.lacc != 0)
       simobject_->CommitOut.at(2).send(WtInc{mbq_fin_.wid, mbq_fin_.lacc}, 2);
-#endif
 
     // Stage progress.
     if (cur_done && cur_.global)
@@ -861,11 +857,7 @@ private:
       it.byteen[i] = uint32_t(req.byteen.at(i) >> it.boff[i]) & ((1u << WORD) - 1);
       it.data[i] = load_word(req.data.at(i), it.boff[i]);
       auto& at = it.attr[i];
-#ifdef VX_CFG_EXT_MBAR_ENABLE
       const bool mbar = memop_is_mbar(req.op);
-#else
-      const bool mbar = false;
-#endif
       at.valid = req.is_amo() || mbar;
       at.op = req.op;
       at.uns = req.flags.amo_unsigned;
@@ -877,9 +869,7 @@ private:
     }
     it.amo = any_amo && !any_mbar;
     it.mbar = any_mbar;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     it.lacc = req.flags.lacc ? uint32_t(__builtin_popcount(it.mask)) : 0;
-#endif
     return it;
   }
 
@@ -963,7 +953,6 @@ private:
       l.attr = cur_.attr[i];
       l.attr.cmp = cmp_cur.at(i);
     }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     // Phase checks of one word read it once, as a broadcast load does: the lowest
     // pending check leads, the checks of the same word, op and token phase ride on it.
     auto is_chk = [](const HeadLane& l) {
@@ -984,10 +973,6 @@ private:
         mb_ride |= 1u << i;
       }
     }
-#else
-    (void)mb_lead;
-    (void)mb_ride;
-#endif
   }
 
   // C: per pair a 64-bit unit on the even bank and a 32-bit one on the odd;
@@ -1014,19 +999,17 @@ private:
         bool is_wait = false, wait_done = false, flip = false;
         AmoComputeResult rmw{old, old};
         if (fin) {
-#ifdef VX_CFG_EXT_MBAR_ENABLE
           if (memop_is_mbar(at.op)) {
             if (!wide_op)
               this->fail("mbarrier op is not a naturally aligned doubleword", c.row);
             const auto r = mbar_ref::apply(mbar_op_code(at.op), old, c.rhs);
             if (r.err != mbar_ref::ERR_NONE)
-              this->fail("mbarrier op error", c.row);
+              this->fail(mbar_ref::err_msg(r.err), c.row);
             is_wait = mbar_ref::is_wait(mbar_op_code(at.op));
             wait_done = is_wait && ((old >> 63) != (c.rhs >> 63));
             flip = r.flip;
             rmw = {r.new_word, r.ret_word};
           } else
-#endif
           {
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
             rmw = amo_compute_ptx(at.op, width, old, c.rhs, at.uns, at.cmp, amo_ref::SITE_LOOP);
@@ -1050,19 +1033,9 @@ private:
             }
           }
         }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
         const bool evt_v = fin && ((at.op == MemOp::MBAR_TRY_WAIT && !wait_done) || flip);
         if (evt_v)
-#ifdef VX_CFG_H100_FE_ENABLE
           simobject_->MbarEvtOut.at(bk).send(MbarBankEvt{flip, at.wid, c.row, (c.cl == A_MBAR && c.ln == cfol_ln_) ? 1 + uint32_t(__builtin_popcount(cfol_)) : 1}, 0);
-#else
-#line 1056
-          simobject_->MbarEvtOut.at(bk).send(MbarBankEvt{flip, at.wid, c.row}, 0);
-#endif
-#line 1057
-#else
-        (void)flip;
-#endif
       }
       for (uint32_t k = 0; k < 2; ++k) {
         const uint32_t bk = 2 * p + k;
@@ -1232,12 +1205,8 @@ SmSram::SmSram(const SimContext& ctx, const char* name, const Config& config)
   , CpaRspOut(config.num_blocks, this)
   , AmoIn(2, this)
   , AmoRspOut(2, this)
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   , MbarEvtOut(BANKS, this)
-#endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , CommitOut(3, this)
-#endif
   , DsmemBusyOut(this)
   , impl_(new Impl(this, config))
 {
@@ -1302,7 +1271,7 @@ public:
     n_dxa = (VX_CFG_LMEM_PORT_BYTES > BLK) ? (VX_CFG_LMEM_PORT_BYTES / BLK) : 1;
 #endif
     dxa_end_ = config.dma_begin + n_dxa;
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     tcu_end_ = config.dxa_row_port;
 #else
     tcu_end_ = config.num_reqs;
@@ -1352,7 +1321,7 @@ public:
     // The array took the row write of the last cycle: a peer's flit leaves
     // its port, a local copy's writes reach the completion unit.
     if (!dxa_wr_.empty() && ap.WrOut.at(0).size() == 0) {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       if (dxa_wr_peer_) {
         simobject_->Inputs.at(config_.dxa_row_port).pop();
       } else
@@ -1467,7 +1436,6 @@ private:
 #ifdef VX_CFG_EXT_DXA_ENABLE
     auto& ap = simobject_->ArrayPorts;
     const bool wr_free = dxa_wr_.empty() && ap.WrOut.at(0).size() == 0;
-#ifdef DXA_MBAR_ENABLE
     // A peer's copy rows go first; the ingress sends its next flit once this
     // one is in the array.
     {
@@ -1482,7 +1450,6 @@ private:
         return;
       }
     }
-#endif
     bool wr = false;
     auto g = this->gather(config_.dma_begin, dxa_end_, &wr);
     if (g.empty())
@@ -1522,7 +1489,7 @@ private:
   }
 
   void issue_dxa_compl() {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     auto& ap = simobject_->ArrayPorts;
     auto& ch = simobject_->Inputs.at(config_.dxa_compl_port);
     if (!ch.empty() && ap.AmoOut.at(0).size() == 0) {
@@ -1533,16 +1500,13 @@ private:
   }
 
   void issue_dsmem() {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     auto& ap = simobject_->ArrayPorts;
     auto& ch = simobject_->Inputs.at(config_.commit_ports);
     if (ch.empty() || ds_q_.size() >= DSQ)
       return;
     const auto& rq = ch.peek();
     bool amo = memop_is_atomic(rq.op);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     amo |= memop_is_mbar(rq.op);
-#endif
     // Reads and atomics wait until the slots written before them are in the
     // array; a write or an atomic waits for the earlier replies.
     const bool wr_busy = ds_busy_ || ap.WrOut.at(1).size() != 0;
@@ -1571,16 +1535,13 @@ private:
       if (this->issue_read(2, g))
         ds_q_.push_back({DsKind::READ, false, rsp, boff_of(rq.addr)});
     }
-#endif
   }
 
   void send_dsmem_reply() {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     if (ds_q_.empty() || !ds_q_.front().ready)
       return;
     simobject_->Outputs.at(config_.commit_ports).send(ds_q_.front().rsp, 1);
     ds_q_.pop_front();
-#endif
   }
 
   void row_reply(uint32_t c, const SmSramRowRsp& r) {
@@ -1608,7 +1569,7 @@ private:
 
   void amo_reply(uint32_t a, const MemRsp& r) {
     if (a == 0) {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       simobject_->Outputs.at(config_.dxa_compl_port).send(r, 0);
 #endif
       return;
@@ -1642,12 +1603,8 @@ LocalMem::LocalMem(const SimContext& ctx, const char* name, const Config& config
   : SimObject<LocalMem>(ctx, name)
   , Inputs(config.num_reqs, this)
   , Outputs(config.num_reqs, this)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , CommitOut(1 << config.B, this)
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   , MbarEvtOut(1 << config.B, this)
-#endif
 #ifdef VX_CFG_EXT_DXA_ENABLE
   , DxaWrOut(this, 2u << config.B)
   , DxaFreeIn(this)
@@ -1681,4 +1638,3 @@ void LocalMem::on_dxa_free(const uint32_t& free) {
 }
 #endif
 
-#endif

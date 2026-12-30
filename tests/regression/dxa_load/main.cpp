@@ -668,7 +668,7 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(dev, VX_CAPS_NUM_CORES,         &num_cores));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_WARPS,         &nw));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_THREADS,       &nt));
-  CHECK(vx_device_query(dev, VX_CAPS_LOCAL_MEM_SIZE,    &lmem_cap));
+  CHECK(vx_device_query(dev, VX_CAPS_SMEM_PER_BLOCK_OPTIN, &lmem_cap));
   CHECK(vx_device_query(dev, VX_CAPS_DLMEM_MAX_CLUSTER, &max_cluster));
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS,         &isa));
 

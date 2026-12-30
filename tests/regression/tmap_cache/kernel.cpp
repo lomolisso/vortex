@@ -104,17 +104,12 @@ INL void put(Ctx& c, uint32_t v) {
 }
 
 INL void knobs(uint32_t* o, const tc_arg_t* a) {
-#if VX_CFG_H100_FE_ENABLED
   o[0] = tmap_l2_trip(a->maps_addr, VX_CFG_L1_LINE_SIZE);
   o[1] = tmap_l2_trip(reinterpret_cast<uint64_t>(&a->map), VX_CFG_L1_LINE_SIZE);
   o[2] = VX_CFG_TMAP_L1_ENTRIES;
   o[3] = VX_CFG_TMAP_L1_REPL;
   o[4] = VX_CFG_TMAP_L2_ENTRIES;
   o[5] = VX_CFG_TMAP_L2_WAYS;
-#else
-  for (uint32_t i = 0; i < 6; ++i)
-    o[i] = 0;
-#endif
 }
 
 INL void run(Ctx& c, uint32_t block) {

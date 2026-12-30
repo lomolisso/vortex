@@ -93,9 +93,7 @@ __kernel void kernel_main(kernel_arg_t* arg) {
 }
 
 #ifdef VX_CFG_EXT_DXA_ENABLE
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <vx_mbar.h>
-#endif
 
 // -m and -c: the copy completes on an mbarrier (-m) or on a barrier event,
 // and canary words follow the tile (-c). Every thread reports ERR_* bits.
@@ -134,18 +132,15 @@ __kernel void copy_ext(ext_arg_t* xarg) {
   for (uint32_t i = tid; i < nc; i += blockDim.x) {
     canary[i] = canary_value(blockIdx.x, i);
   }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   auto mbar = reinterpret_cast<uint64_t*>(lm);
   if (xarg->mbar && tid == 0) {
     vx_mbar_init(mbar, 1);
   }
-#endif
   __syncthreads();
 
   const bool is_dxa_warp = (get_sub_group_id() == 0);
   const bool is_issuer = is_dxa_warp && (arg->elect == 0 || (tid % VX_CFG_NUM_THREADS) == 0);
   uint32_t err = 0;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   if (xarg->mbar) {
     if (tid == 0) {
       vx_mbar_arrive_tx(mbar, xarg->tx_bytes);
@@ -177,7 +172,6 @@ __kernel void copy_ext(ext_arg_t* xarg) {
       }
     }
   } else
-#endif
   {
     vortex::barrier bar(1);
     if (is_issuer) {

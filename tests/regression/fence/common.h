@@ -9,8 +9,7 @@
 #define FENCE_MODE_ORDER   3
 
 // Order mode: a message is ORDER_LINES scattered stores to lines 128 bytes
-// apart, the upper 64-byte half of each, so all of them leave a two-port L1
-// through the port that the fence and the flag do not use. No line is used twice.
+// apart, the upper 64-byte half of each. No line is used twice.
 // Two lanes store bytes 9 apart, which one request carries with a byte mask;
 // every byte between the stores must keep ORDER_FILL.
 #define ORDER_FILL    0xA5

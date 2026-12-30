@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // The SM's L1 on the slots of the unified array (SimX SmL1, golden
@@ -154,9 +152,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
         r.amo = '0;
         r.is_flush = 1'b0;
         r.is_fence = 1'b0;
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         r.is_fence_cta = 1'b0;
-    `endif
         return MEM_ATTR_WIDTH'(r);
     endfunction
 
@@ -247,15 +243,9 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     end
     mem_bus_attr_t sel_a;
     assign sel_a = mem_bus_attr_t'(sel_attr0);
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire sel_cta   = sel_a.is_fence_cta;
-`else
-    wire sel_cta   = 1'b0;
-`endif
     wire sel_fence = (sel_a.is_flush || sel_a.is_fence) && ~sel_cta;
-`ifdef VX_CFG_H100_SM_ENABLE
     wire sel_inv   = sel_a.is_inval;
-`endif
     `UNUSED_VAR (sel_a)
     wire [1:0] sel_kind = sel_fence ? K_FENCE : (sel_a.amo.amo_valid ? K_AMO : (sel_rw ? K_STORE : K_LOAD));
 
@@ -288,11 +278,9 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     reg [LANES-1:0]  in_todo;
     reg [L1_SEQ_W-1:0] seq_ctr;
     reg              in_r_cta;
-`ifdef VX_CFG_H100_SM_ENABLE
     // an invalidate ends after the valid clear and answers here
     reg              in_r_inv;
     reg              t2_inv;
-`endif
     reg              in_r_host;
     reg              t2_host;
 
@@ -1174,14 +1162,10 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
                 emit_push = ~eg_full;
                 t2_done = emit_push && amo_emit_last;
             end
-        `ifdef VX_CFG_H100_SM_ENABLE
             P_INV: begin
                 inval_start = ~inv_wait;
                 t2_done = t2_inv && inv_wait && ~inval_busy;
             end
-        `else
-            P_INV: inval_start = ~inv_wait;
-        `endif
             P_PUSH: begin
                 fence_push = ~eg_full;
                 t2_done = fence_push;
@@ -1417,10 +1401,8 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
             in_valid    <= 1'b0;
             in_todo     <= '0;
             in_r_cta    <= 1'b0;
-        `ifdef VX_CFG_H100_SM_ENABLE
             in_r_inv    <= 1'b0;
             t2_inv      <= 1'b0;
-        `endif
             in_r_host   <= 1'b0;
             t2_host     <= 1'b0;
             fn_host     <= 1'b0;
@@ -1450,9 +1432,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
                 in_valid       <= 1'b1;
                 in_r.kind      <= sel_cta ? K_LOAD : sel_kind;
                 in_r_cta       <= sel_cta;
-            `ifdef VX_CFG_H100_SM_ENABLE
                 in_r_inv       <= sel_inv;
-            `endif
                 in_r_host      <= hf_sel;
                 in_r.nc        <= sel_a.is_addr_io;
                 in_r.blk       <= arb_idx;
@@ -1479,9 +1459,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
                 t2_last  <= in_last;
                 t2_r     <= in_r;
                 t2_host  <= in_r_host;
-            `ifdef VX_CFG_H100_SM_ENABLE
                 t2_inv   <= in_r_inv;
-            `endif
                 t2_bv    <= iss_v;
                 t2_bl    <= iss_l;
                 t2_res   <= '0;
@@ -1589,12 +1567,10 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
             if (mem_rsp_fire && rsp_special && ~rsp_amo) begin
                 fn_got <= 1'b1;
             end
-        `ifdef VX_CFG_H100_SM_ENABLE
             if (t2_valid && t2_done && (t2_phase == P_INV)) begin
                 inv_wait <= 1'b0;
                 fn_got   <= 1'b1;
             end
-        `endif
             amo_out <= amo_out + AMO_OUT_W'(emit_push) - AMO_OUT_W'(amo_rsp);
 
             // fills
@@ -1686,4 +1662,3 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif // VX_CFG_H100_SM_ENABLE

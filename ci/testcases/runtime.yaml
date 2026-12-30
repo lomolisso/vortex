@@ -9,9 +9,6 @@
 #   3. `make -C tests/runtime run-simx` — build + run the test binaries.
 category: runtime
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: isa-1

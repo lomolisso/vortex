@@ -64,9 +64,10 @@ int main(int argc, char** argv) {
   RT_CHECK(vx_device_query(device, VX_CAPS_NUM_CORES,       &num_cores));
   RT_CHECK(vx_device_query(device, VX_CAPS_NUM_WARPS,       &num_warps));
   RT_CHECK(vx_device_query(device, VX_CAPS_NUM_THREADS,     &num_threads));
-  RT_CHECK(vx_device_query(device, VX_CAPS_LOCAL_MEM_SIZE,  &local_mem_size));
+  RT_CHECK(vx_device_query(device, VX_CAPS_SMEM_PER_SM,     &local_mem_size));
 
-  // Reserve half of local memory per CTA so only max_concurrent CTAs fit per core.
+  // Split the shared memory an SM gives to blocks, which is less than the local
+  // memory's window, so that exactly max_concurrent CTAs fit per core.
   uint32_t lmem_size  = (uint32_t)(local_mem_size / max_concurrent);
   uint32_t lmem_words = lmem_size / sizeof(uint32_t);
   uint32_t num_ctas   = (uint32_t)num_cores * ctas_per_core;

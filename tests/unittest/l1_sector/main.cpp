@@ -30,10 +30,6 @@
 using namespace vortex;
 using namespace l1h100_cases;
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "the l1_sector twin tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t NB = VX_CFG_NUM_LSU_BLOCKS;
 constexpr uint32_t NL = VX_CFG_NUM_LSU_LANES;
 constexpr uint32_t BLOCK = VX_CFG_MEM_BLOCK_SIZE;

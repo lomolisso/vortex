@@ -1,9 +1,6 @@
 # Test cases for `scope`, drafted from regression.sh.in (review/collapse).
 category: scope
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: nightly
 tests:
 - id: demo-1

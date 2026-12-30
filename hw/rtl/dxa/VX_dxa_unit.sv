@@ -22,7 +22,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     VX_execute_if.slave     execute_if,
     VX_result_if.master     result_if,
-`ifdef DXA_MBAR_ENABLE
     input wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0] cta_warp_slot,
     input wire [`VX_CFG_NUM_WARPS-1:0][DXA_CTA_GEN_W-1:0] cta_slot_gen,
     // The issuing block's DLMEM peer row and the launch's slot bases.
@@ -37,12 +36,9 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     input wire [`VX_CFG_NUM_WARPS-1:0]               bg_stall_op,
     input wire [`VX_CFG_NUM_WARPS-1:0]               bg_stall_commit,
     input wire [`VX_CFG_NUM_WARPS-1:0][DXA_BG_SEQ_W-1:0] bg_seq,
-`ifdef VX_CFG_H100_FE_ENABLE
     // A UR-form op's warp, released at the op's accept.
     output wire                                      rel_valid,
     output wire [NW_WIDTH-1:0]                       rel_wid,
-`endif
-`endif
     VX_dxa_req_bus_if.master dxa_req_bus_if
 );
     `UNUSED_SPARAM (INSTANCE_ID)
@@ -133,10 +129,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign dxa_req_data_in.core_id   = NC_WIDTH'(CORE_ID);
     assign dxa_req_data_in.uuid      = execute_if.data.header.uuid;
     assign dxa_req_data_in.wid       = execute_if.data.header.wid;
-`ifndef DXA_MBAR_ENABLE
-    assign dxa_req_data_in.smem_addr = lmem_rel_byte_addr[DXA_SMEM_ADDR_W-1:0];
-`endif
-`ifdef DXA_MBAR_ENABLE
     // A bulk copy names no descriptor and no box: an mbarrier-mode meta of
     // descriptor 0, zero coordinates and no multicast. A tensor load
     // (funct3 2) packs two coordinates per lane and its descriptor slot and
@@ -196,16 +188,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign dxa_req_data_in.offs[0]   = is_tload ? lane1_rs2[31:16] : 16'd0;
     assign dxa_req_data_in.offs[1]   = is_tload ? lane1_rs2[47:32] : 16'd0;
     assign dxa_req_data_in.offs[2]   = is_tload ? lane1_rs2[63:48] : 16'd0;
-`else
-    assign dxa_req_data_in.meta      = lane1_rs1[31:0];
-    assign dxa_req_data_in.coords[0] = lane2_rs1[31:0];
-    assign dxa_req_data_in.coords[1] = lane3_rs1[31:0];
-    assign dxa_req_data_in.coords[2] = lane0_rs2[31:0];
-    assign dxa_req_data_in.coords[3] = lane1_rs2[31:0];
-    assign dxa_req_data_in.coords[4] = lane2_rs2[31:0];
-    assign dxa_req_data_in.cta_mask  = lane3_rs2[`VX_CFG_NUM_WARPS-1:0];
-`endif
-`ifdef DXA_MBAR_ENABLE
     // A DLMEM window address names a block of the issuer's cluster, as the LSU's
     // aperture decodes it: rank r maps to peer r of the issuing block's row. A
     // block on this core takes the local path at its slot's base, any other
@@ -453,7 +435,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                                           : (~st_dloc_ok || (st_dloc_slot == issue_slot)))
                                : (~dst_win || ((dst_peer.core == DLMEM_CORE_W'(MY_CORE)) && (dst_peer.slot == issue_slot)));
     wire mb_misalign = (mb_ptr[2:0] != '0);
-`endif
     // smem_addr (LMEM byte width) and meta/coords (32-bit ABI) take low bits;
     // high bits unused when XLEN exceeds the field width
     `UNUSED_VAR (lmem_rel_byte_addr)
@@ -468,7 +449,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // dxa_req_arb and this unit. Barrier transaction registration is
     // handled by software via vx_barrier.h::expect_tx.
     wire dxa_buf_ready, wb_ready;
-`ifdef DXA_MBAR_ENABLE
     // A bulk_group operation waits while its warp's open group is full or
     // every group slot is taken; a commit while every slot is taken.
     wire bg_stall = (st_bg && bg_stall_op[execute_if.data.header.wid])
@@ -476,29 +456,19 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                      && bg_stall_commit[execute_if.data.header.wid]);
     wire send_ready = (is_bgop || dxa_buf_ready) && ~bg_stall;
     wire accept = (send_ready || ~is_send) && wb_ready;
-`else
-    wire accept = (dxa_buf_ready || ~is_send) && wb_ready;
-`endif
     wire fire   = execute_if.valid && accept;
 
     assign execute_if.ready = accept;
 
-`ifdef DXA_MBAR_ENABLE
     assign bg_evt_valid = fire && is_send && ((st_bg && ~st_drop && ~tm_drop) || is_bgop);
     assign bg_evt.wid   = execute_if.data.header.wid;
     assign bg_evt.kind  = is_bgop ? (execute_if.data.op_args.dxa.bg_kind + 2'd1) : DXA_BG_KIND_OP;
     assign bg_evt.n     = is_bgop ? execute_if.data.op_args.dxa.bg_n : 5'd0;
-`endif
 
-`ifdef DXA_MBAR_ENABLE
-`ifdef VX_CFG_H100_FE_ENABLE
     wire ur_fire = fire && is_send && execute_if.data.op_args.dxa.ur_form;
     assign rel_valid = ur_fire;
     assign rel_wid   = execute_if.data.header.wid;
-`endif
-`endif
 
-`ifdef DXA_MBAR_ENABLE
     wire bulk_fire  = fire && is_send && is_bulk;
     wire issue_fire = fire && is_send && ~is_raw && ~is_bpf && ~is_store && ~is_bgop && ~is_tmop;
     wire ld_fire    = fire && is_send && (is_tload || is_bload) && ~is_pf && ~tm_bad;
@@ -623,7 +593,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                       && (bk_size > (`VX_CFG_XLEN'(peer_stride) - (st_dst_lmem_x - st_dblk_lo)))),
         ("%t: *** %s DXA box exceeds the destination block: wid=%0d dst=0x%0h size=%0d stride=0x%0h",
          $time, INSTANCE_ID, execute_if.data.header.wid, lane1_rs1, lane2_rs1, peer_stride))
-`endif
 
     VX_elastic_buffer #(
         .DATAW   ($bits(dxa_req_data_t)),
@@ -632,11 +601,7 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     ) dxa_req_buf (
         .clk       (clk),
         .reset     (reset),
-    `ifdef DXA_MBAR_ENABLE
         .valid_in  (fire && is_send && ~is_bgop && ~st_drop && ~tm_drop),
-    `else
-        .valid_in  (fire && is_send),
-    `endif
         .ready_in  (dxa_buf_ready),
         .data_in   (dxa_req_data_in),
         .valid_out (dxa_req_bus_if.req_valid),
@@ -672,7 +637,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                 dxa_req_bus_if.req_data.coords[0], dxa_req_bus_if.req_data.coords[1],
                 dxa_req_bus_if.req_data.coords[2], dxa_req_bus_if.req_data.coords[3],
                 dxa_req_bus_if.req_data.coords[4]))
-        `ifdef DXA_MBAR_ENABLE
             if (dxa_req_bus_if.req_data.remote) begin
                 `TRACE(1, ("%t: %s dxa-req-remote: wid=%0d, dst_core=%0d, dst_slot=%0d, mbar_off=0x%0h\n",
                     $time, INSTANCE_ID, dxa_req_bus_if.req_data.wid, dxa_req_bus_if.req_data.dst_core,
@@ -683,7 +647,6 @@ module VX_dxa_unit import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
                     $time, INSTANCE_ID, dxa_req_bus_if.req_data.wid, dxa_req_bus_if.req_data.mc_mask,
                     dxa_req_bus_if.req_data.smem_addr, dxa_req_bus_if.req_data.mbar_off))
             end
-        `endif
         end
     end
 `endif

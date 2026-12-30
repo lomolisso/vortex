@@ -20,10 +20,8 @@ INL bool try_wait(uint64_t* obj, uint32_t parity, uint32_t hint) {
 }
 
 INL void knobs(uint32_t* o) {
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   o[0] = VX_CFG_MBAR_SUSPEND_CYCLES;
-#endif
-  o[1] = VX_CFG_H100_FE_ENABLED;
+  o[1] = 1;
 }
 
 } // namespace

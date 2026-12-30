@@ -1,9 +1,7 @@
 #include <vx_spawn2.h>
 #include <vx_intrinsics.h>
-#if VX_CFG_EXT_DLMEM_ENABLED
 #include <vx_dlmem.h>
-#endif
-#if VX_CFG_EXT_DXA_ENABLED && VX_CFG_EXT_MBAR_ENABLED
+#if VX_CFG_EXT_DXA_ENABLED
 #include <vx_mbar.h>
 #include <vx_dxa.h>
 #define SP_HAS_TMA 1
@@ -116,7 +114,6 @@ INL void tma_run(const kernel_arg_t* arg, char* own, uint32_t rank, uint32_t* ph
 }
 #endif
 
-#if VX_CFG_EXT_DLMEM_ENABLED
 // Rank 0's shared memory in FILLWR: mbarrier, stop counters, stream windows,
 // TMA destination, stream rows, TMA completion cycles, DSMEM arrival window.
 #define FW_DONE_OFF 64
@@ -293,7 +290,6 @@ INL void fill_write(const kernel_arg_t* arg, char* own, uint32_t rank, uint32_t 
   if (rank == 1 && wid == 0 && lane == 0 && arg->n == SP_BG_DSMEM)
     out[arg->extra + 0] = (uint64_t)*sent * 16 * vx_num_threads() * 8;
 }
-#endif
 
 __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
   const uint32_t lane = vx_thread_id();
@@ -355,7 +351,6 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
     return;
   }
 
-#if VX_CFG_EXT_DLMEM_ENABLED
   char* own = reinterpret_cast<char*>(__local_mem());
   const uint32_t rank = vx_cluster_block_rank();
   vx_cluster_sync();
@@ -441,5 +436,4 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
   vx_fence_cluster();
   record(arg, t0, vx_rdcycle());
   vx_cluster_sync();
-#endif
 }

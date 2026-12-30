@@ -58,9 +58,6 @@
 # See docs/designs/continuous_integration.md §3.5.
 category: asic_gate
 defaults:
-  # 32-bit only: synthesis results are recorded against RV32.
-  xlen:
-  - 32
   tier: asic
   via: script
   # Any RTL change can move Fmax or area.

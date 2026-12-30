@@ -23,7 +23,7 @@ module VX_dlmem_socket_switch #(
     parameter SOCKET_IDX  = 0,
     parameter DATAW       = 1,
     parameter DST_W       = 1,
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // 1: the socket's DXA row egress is one more input, after the uplink.
     // Nothing is addressed to it, so it has no output.
     parameter ROW_IN      = 0,
@@ -36,7 +36,7 @@ module VX_dlmem_socket_switch #(
     VX_dlmem_bus_if.slave   core_in_if [SOCKET_SIZE],
     VX_dlmem_bus_if.master  core_out_if [SOCKET_SIZE],
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     VX_dlmem_bus_if.slave   row_in_if,
 `endif
 
@@ -49,7 +49,7 @@ module VX_dlmem_socket_switch #(
     localparam UPLINK     = SOCKET_SIZE;
     localparam SEL_W      = `LOG2UP(NUM_PORTS);
     localparam PKT_W      = DST_W + DATAW;
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     localparam NUM_IN     = NUM_PORTS + ROW_IN;
     localparam ROW_PORT   = NUM_PORTS;
 `endif
@@ -65,7 +65,7 @@ module VX_dlmem_socket_switch #(
         in_socket = ((32'(dst) / SOCKET_SIZE) == SOCKET_IDX);
     endfunction
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     wire [NUM_IN-1:0]                valid_in;
     wire [NUM_IN-1:0][PKT_W-1:0]     data_in;
     wire [NUM_IN-1:0][SEL_W-1:0]     sel_in;
@@ -130,7 +130,7 @@ module VX_dlmem_socket_switch #(
             ("%t: dlmem switch %0d: packet on the uplink of a single-socket cluster", $time, SOCKET_IDX))
     end
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     if (ROW_IN != 0) begin : g_row_in
         wire [DST_W-1:0] row_dst = row_in_if.dst;
         assign valid_in[ROW_PORT] = row_in_if.valid;
@@ -155,7 +155,7 @@ module VX_dlmem_socket_switch #(
     // MAX_FANOUT 0: one flat arbiter per output at any port count, so a hop
     // stays one registered stage; the fan-out tree adds a stage above 12 ports.
     VX_stream_xbar #(
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .NUM_INPUTS  (NUM_IN),
     `else
         .NUM_INPUTS  (NUM_PORTS),

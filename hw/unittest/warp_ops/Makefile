@@ -8,10 +8,6 @@ DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 
-ifeq ($(filter -DVX_CFG_H100_FE_ENABLE,$(CONFIGS)),)
-override CONFIGS += -DVX_CFG_H100_FE_ENABLE
-endif
-
 CXXFLAGS := -I$(SRC_DIR) -I$(VORTEX_HOME)/hw/unittest/common -I$(SW_COMMON_DIR)
 CXXFLAGS += -I$(VORTEX_HOME)/tests/unittest/warp_ops
 CXXFLAGS += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw

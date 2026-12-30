@@ -19,9 +19,7 @@
 #include "cluster.h"
 #include "partition.h"
 #include "kmu.h"
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include "cta_admit.h"
-#endif
 
 namespace vortex {
 
@@ -94,9 +92,7 @@ private:
   }
 
   Kmu::Ptr    kmu_;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   AdmitUnit::Ptr admit_;
-#endif
   std::vector<Partition::Ptr> partitions_;
   std::vector<Cluster::Ptr> clusters_;
   Memory::Ptr memsim_;
@@ -117,6 +113,7 @@ private:
   // kmu_->start()). reset() clears it so a back-to-back kernel launch
   // via cycle() re-dispatches the KMU.
   bool is_cycle_initialized_;
+  uint64_t flush_cycles_ = 0;   // spent writing back the caches after launches
 };
 
 }

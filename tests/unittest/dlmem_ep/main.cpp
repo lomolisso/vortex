@@ -25,7 +25,7 @@
 #include "mem_block_pool.h"
 #include "dlmem_ep_bench.h"
 #include <iterator>
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 // The row-flit schedule the RTL testbench runs, shared with it.
 #include "../../../hw/unittest/dlmem_ep/dlmem_rows_bench.h"
 #endif
@@ -376,7 +376,7 @@ private:
   std::vector<std::vector<bool>> slot_store_;
 };
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 // The same endpoints and networks driven by the row-flit bench: each socket's
 // row port is its request switch's DXA input, each core's ingress writes a data
 // word on its DMA output and a completion on its local-memory output. The
@@ -923,7 +923,7 @@ bool same_lat(const std::vector<ep::LatRow>& a, const std::vector<ep::LatRow>& b
 
 void usage() {
   std::cout << "usage: dlmem_ep_test [--mode=random|hotspot|storeflood|loadflood|backpressure|lrsc|latency|all"
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
                "|rows|rows-random|rows-retired"
 #endif
                "|async|async-random]\n"
@@ -949,7 +949,7 @@ int main(int argc, char** argv) {
       return (arg.compare(0, n, k) == 0) ? arg.c_str() + n : nullptr;
     };
     if (auto v = val("--mode=")) {
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       if (std::string(v).compare(0, 4, "rows") == 0) {
         row_mode = v;
         continue;
@@ -994,7 +994,7 @@ int main(int argc, char** argv) {
     }
   }
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   if (!row_mode.empty()) {
     std::cout << "dlmem_ep rows: sockets=" << rows::NUM_SOCKETS << " socket_size=" << rows::SOCKET_SIZE
               << " banks=" << rows::NBANKS << " warps=" << rows::NW << " workers=" << SIMX_NUM_WORKERS << std::endl;

@@ -6,12 +6,12 @@ PROJECT := dxa_tmap_core
 SIMX_DIR := $(ROOT_DIR)/sim/simx
 DESTDIR  := $(SIMX_DIR)/dxa_tmap_core
 
-# The descriptor cache's map entries with one DXA worker, then with two, whose
+# The descriptor cache's map entries with one DXA worker, then with two (a TPC), whose
 # arbiter tags the port's requests. Each builds in its own directory.
 CASES := base dxa2
-DXA_MBAR_CONFIGS := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE
+DXA_MBAR_CONFIGS := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE
 base_CONFIGS := $(DXA_MBAR_CONFIGS)
-dxa2_CONFIGS := $(DXA_MBAR_CONFIGS) -DVX_CFG_NUM_DXA_CORES=2
+dxa2_CONFIGS := $(DXA_MBAR_CONFIGS) -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_L2_ENABLE
 
 case_args = CONFIGS="$(CONFIGS) $($(1)_CONFIGS)" DESTDIR=$(DESTDIR)/$(1)
 

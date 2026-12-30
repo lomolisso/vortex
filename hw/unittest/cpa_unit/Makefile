@@ -8,11 +8,6 @@ DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 
-# cp.async exists only in mbarrier builds: always build with the knobs on.
-ifeq ($(filter -DVX_CFG_EXT_MBAR_ENABLE,$(CONFIGS)),)
-override CONFIGS += -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE
-endif
-
 CXXFLAGS := -I$(SRC_DIR) -I$(VORTEX_HOME)/hw/unittest/common -I$(SW_COMMON_DIR)
 CXXFLAGS += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw
 

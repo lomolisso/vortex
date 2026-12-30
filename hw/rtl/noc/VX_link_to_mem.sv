@@ -108,23 +108,6 @@ module VX_link_to_mem import VX_gpu_pkg::*, VX_noc_pkg::*; #(
         assign bus_if.req_data.addr = ($bits(bus_if.req_data.addr))'(hdr.addr);
     end
 
-`ifdef VX_CFG_EXT_ZACAS_ENABLE
-    wire [`VX_CFG_XLEN-1:0] amo_cmp;
-`ifdef VX_CFG_H100_SM_ENABLE
-    // The atomic unit reads it from the data.
-    assign amo_cmp = '0;
-`else
-    // An element starts at `first`, its comparand in the other half of the sector.
-    localparam OPERAND_BITS = `CLOG2(NOC_SECTOR_SIZE / 4);
-    wire [OPERAND_BITS-1:0] cmp_word = (hdr.aux.first[NOC_BYTE_WIDTH-1:2]) ^ OPERAND_BITS'(NOC_SECTOR_SIZE / 8);
-    wire [NOC_SECTOR_SIZE/4-1:0][31:0] cmp_sector = line_data[first_sector];
-    wire is_dword = (hdr.aux.esize == 2'd2);
-    wire [63:0] cmp_pair = {is_dword ? cmp_sector[cmp_word | OPERAND_BITS'(1)] : 32'd0, cmp_sector[cmp_word]};
-    assign amo_cmp = `VX_CFG_XLEN'(cmp_pair) & {`VX_CFG_XLEN{is_atomic && (hdr.aux.aop == 5'(AMO_OP_CAS))}};
-    `UNUSED_VAR (cmp_pair)
-`endif
-`endif
-
     localparam CID_WIDTH = `UP(`CLOG2(NUM_TOTAL_CORES));
     wire [CID_WIDTH-1:0] cid = CID_WIDTH'(32'(hdr.rqst.part) * NOC_PART_SMS + 32'(hdr.rqst.index));
 
@@ -142,9 +125,6 @@ module VX_link_to_mem import VX_gpu_pkg::*, VX_noc_pkg::*; #(
         if (is_atomic) begin
             attr.amo.amo_op       = amo_op_e'(hdr.aux.aop);
             attr.amo.amo_unsigned = (hdr.aux.ekind == NOC_ELEM_UNSIGNED);
-        `ifdef VX_CFG_EXT_ZACAS_ENABLE
-            attr.amo.amo_cmp      = amo_cmp;
-        `endif
         end
     end
 

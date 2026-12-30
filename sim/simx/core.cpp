@@ -27,7 +27,6 @@
 #include "cache.h"
 #include "local_mem.h"
 #include "local_mem_switch.h"
-#include "dxa_core.h"
 #include "lsu_mem_adapter.h"
 #include "scoreboard.h"
 #include "operands.h"
@@ -51,29 +50,14 @@
 #include "mem/mmu.h"
 #include <mem.h>
 #endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include "cta_gang.h"
 #include "dlmem/dlmem_xlate.h"
 #include "dlmem/dlmem_wtrack.h"
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include "mbar_waiters.h"
-#endif
-#else
-#line 58
-#endif
 #ifdef VX_CFG_EXT_DXA_ENABLE
+#include "dxa_core.h"
 #include "dxa_compl.h"
-#ifdef DXA_MBAR_ENABLE
 #include "bg_unit.h"
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 63
-#else
-#line 60
-#endif
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 61
-#else
-#line 58
 #endif
 
 using namespace vortex;
@@ -157,29 +141,15 @@ public:
     // DMA ports win a bank lowest first, so DXA beats the TCU as in the RTL's
     // DMA arbiter.
     snprintf(sname, 100, "%s-lmem", name.c_str());
-    uint32_t lmem_tcu_port = LMEM_DXA_PORT
-        + VX_CFG_EXT_DXA_ENABLED * DxaCore::LMEM_PORTS_PER_CORE;
-    uint32_t lmem_num_reqs = lmem_tcu_port + VX_CFG_EXT_TCU_ENABLED;
-#if defined(VX_CFG_H100_SM_ENABLE) && defined(VX_CFG_EXT_TCU_ENABLE)
-    lmem_num_reqs = lmem_tcu_port + VX_CFG_EXT_TCU_ENABLED * TcuTbuf::LMEM_PORTS;
-#else
-#line 162
+    uint32_t lmem_tcu_port = LMEM_DXA_PORT;
+#ifdef VX_CFG_EXT_DXA_ENABLE
+    lmem_tcu_port += DxaCore::LMEM_PORTS_PER_CORE;
 #endif
-#ifdef DXA_MBAR_ENABLE
-#ifdef VX_CFG_H100_SM_ENABLE
-    static_assert(LMEM_DXA_ROW_PORT == LMEM_DXA_PORT + DxaCore::LMEM_PORTS_PER_CORE + VX_CFG_EXT_TCU_ENABLED * TcuTbuf::LMEM_PORTS,
+    uint32_t lmem_num_reqs = lmem_tcu_port + LMEM_TCU_PORTS;
+#ifdef VX_CFG_EXT_DXA_ENABLE
+    static_assert(LMEM_DXA_ROW_PORT == LMEM_DXA_PORT + DxaCore::LMEM_PORTS_PER_CORE + LMEM_TCU_PORTS,
                   "the DXA row port follows the DXA's and the TCU's");
-#else
-#line 164
-    static_assert(LMEM_DXA_ROW_PORT == LMEM_DXA_PORT + DxaCore::LMEM_PORTS_PER_CORE + VX_CFG_EXT_TCU_ENABLED,
-                  "the DXA row port follows the DXA's and the TCU's");
-#line 165
-#endif
     lmem_num_reqs = LMEM_DXA_ROW_PORT + 1;
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 148
-#else
-#line 143
 #endif
     local_mem_ = LocalMem::Create(sname, LocalMem::Config{
       (1 << VX_CFG_LMEM_LOG_SIZE),
@@ -188,19 +158,11 @@ public:
       LMEM_DXA_PORT,
       log2ceil(VX_CFG_LMEM_NUM_BANKS),
       false
-    #ifdef VX_CFG_EXT_DLMEM_ENABLE
       , LSU_NUM_REQS
-    #endif
-    #ifdef VX_CFG_EXT_MBAR_ENABLE
       , LSU_NUM_REQS
-    #endif
-    #ifdef DXA_MBAR_ENABLE
+    #ifdef VX_CFG_EXT_DXA_ENABLE
       , LMEM_DXA_COMPL_PORT
       , LMEM_DXA_ROW_PORT
-    #elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-    #line 156
-    #else
-    #line 153
     #endif
     });
 
@@ -218,7 +180,6 @@ public:
     }
 
     // connect lmem switch to per-block adapters
-#ifdef VX_CFG_H100_SM_ENABLE
     // The SM's one array, after the local memory's client ports and the LSU
     // switches, so it takes their accesses in the cycle they present them.
     snprintf(sname, 100, "%s-sm_sram", name.c_str());
@@ -238,16 +199,12 @@ public:
       }
       sm_sram_->DsmemBusyOut.bind(&ap.DsmemBusyIn);
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     for (uint32_t k = 0; k < 3; ++k) {
       sm_sram_->CommitOut.at(k).bind(&local_mem_->CommitOut.at(k));
     }
-  #endif
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     for (uint32_t i = 0; i < SmSram::BANKS; ++i) {
       sm_sram_->MbarEvtOut.at(i).bind(&local_mem_->MbarEvtOut.at(i));
     }
-  #endif
     smem_cfg_out_ = std::make_unique<SimChannel<SmSramCfg>>(simobject_);
     smem_cfg_out_->bind(&sm_sram_->CfgIn);
     for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
@@ -272,14 +229,6 @@ public:
     sm_sram_->FillDoneOut.bind(&sm_l1_->FillDoneIn);
     sm_l1_->MemReqOut.bind(&simobject_->dcache_req_out.at(0));
     simobject_->dcache_rsp_in.at(0).bind(&sm_l1_->MemRspIn);
-#else
-#line 209
-    for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
-      lmem_switch_.at(b)->ReqOutLmem.bind(&lsu_lmem_adapter.at(b)->ReqIn);
-      lsu_lmem_adapter.at(b)->RspOut.bind(&lmem_switch_.at(b)->RspInLmem);
-    }
-#endif
-#line 213
 
     // connect per-block lmem adapters to local memory ports
     for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
@@ -289,77 +238,6 @@ public:
       }
     }
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#line 222
-    // Per-channel request/response endpoints facing the dcache ports.
-    std::vector<SimChannel<MemReq>*> dc_req_out(VX_CFG_NUM_LSU_BLOCKS * DCACHE_CHANNELS);
-    std::vector<SimChannel<MemRsp>*> dc_rsp_in(VX_CFG_NUM_LSU_BLOCKS * DCACHE_CHANNELS);
-
-    if ((VX_CFG_NUM_LSU_LANES > 1) && (DCACHE_WORD_SIZE > LSU_WORD_SIZE)) {
-      // connect memory coalescer; its memory side drives the dcache
-      // channels directly (combinational lane fan-out/fan-in).
-      for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
-        lmem_switch_.at(b)->ReqOutDC.bind(&mem_coalescers_.at(b)->ReqIn);
-        mem_coalescers_.at(b)->RspOut.bind(&lmem_switch_.at(b)->RspInDC);
-        for (uint32_t c = 0; c < DCACHE_CHANNELS; ++c) {
-          dc_req_out.at(b * DCACHE_CHANNELS + c) = &mem_coalescers_.at(b)->ReqOut.at(c);
-          dc_rsp_in.at(b * DCACHE_CHANNELS + c) = &mem_coalescers_.at(b)->RspIn.at(c);
-        }
-      }
-    } else {
-      // bypass memory coalescer: per-block lane adapter (channel-fused
-      // pass-through when DCACHE_CHANNELS == 1)
-      std::vector<LsuMemAdapter::Ptr> lsu_dcache_adapter(VX_CFG_NUM_LSU_BLOCKS);
-      for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
-        snprintf(sname, 100, "%s-lsu_dcache_adapter%d", name.c_str(), b);
-        lsu_dcache_adapter.at(b) = LsuMemAdapter::Create(sname, DCACHE_CHANNELS, 1, port0_fence_delay(b));
-        lmem_switch_.at(b)->ReqOutDC.bind(&lsu_dcache_adapter.at(b)->ReqIn);
-        lsu_dcache_adapter.at(b)->RspOut.bind(&lmem_switch_.at(b)->RspInDC);
-        for (uint32_t c = 0; c < DCACHE_CHANNELS; ++c) {
-          dc_req_out.at(b * DCACHE_CHANNELS + c) = &lsu_dcache_adapter.at(b)->ReqOut.at(c);
-          dc_rsp_in.at(b * DCACHE_CHANNELS + c) = &lsu_dcache_adapter.at(b)->RspIn.at(c);
-        }
-      }
-    }
-
-  #ifdef VX_CFG_VM_ENABLE
-    // Per-core L1 TLB stages: hits translate in place, misses park in
-    // the miss station and resolve through the shared cluster TLB/PTW
-    // over the TlbMissOut/TlbFillIn channels (bound at cluster level).
-    uint32_t cores_per_cluster = NUM_SOCKETS * VX_CFG_SOCKET_SIZE;
-    uint32_t local_core = simobject_->id() % cores_per_cluster;
-    snprintf(sname, 100, "%s-dcache_mmu", name.c_str());
-    dcache_mmu_ = Mmu::Create(sname, VX_CFG_DCACHE_NUM_REQS,
-                              VX_CFG_DTLB_SIZE, local_core * 2 + 0, false);
-
-    // Per-core icache MMU (1 port). Fetch reads/writes its upstream
-    // channels (ReqIn[0]/RspOut[0]) directly; the downstream side is
-    // bound to the Core's icache port below.
-    snprintf(sname, 100, "%s-icache_mmu", name.c_str());
-    icache_mmu_ = Mmu::Create(sname, 1,
-                              VX_CFG_ITLB_SIZE, local_core * 2 + 1, true);
-
-    // LSU memory side -> dcache MMU -> core's dcache port
-    for (uint32_t p = 0; p < VX_CFG_NUM_LSU_BLOCKS * DCACHE_CHANNELS; ++p) {
-      dc_req_out.at(p)->bind(&dcache_mmu_->ReqIn.at(p));
-      dcache_mmu_->RspOut.at(p).bind(dc_rsp_in.at(p));
-      dcache_mmu_->ReqOut.at(p).bind(&simobject_->dcache_req_out.at(p));
-      simobject_->dcache_rsp_in.at(p).bind(&dcache_mmu_->RspIn.at(p));
-    }
-
-    // icache MMU downstream side -> core's icache port. Upstream side
-    // (ReqIn[0]/RspOut[0]) is consumed directly by fetch() in on_tick.
-    icache_mmu_->ReqOut.at(0).bind(&simobject_->icache_req_out.at(0));
-    simobject_->icache_rsp_in.at(0).bind(&icache_mmu_->RspIn.at(0));
-  #else
-    // No-VM: direct passthrough.
-    for (uint32_t p = 0; p < VX_CFG_NUM_LSU_BLOCKS * DCACHE_CHANNELS; ++p) {
-      dc_req_out.at(p)->bind(&simobject_->dcache_req_out.at(p));
-      simobject_->dcache_rsp_in.at(p).bind(dc_rsp_in.at(p));
-    }
-  #endif
-#endif
-#line 289
 
     // initialize dispatchers
     dispatchers_.at((int)FUType::ALU) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, VX_CFG_DISPATCH_QUEUE_SIZE, VX_CFG_NUM_ALU_BLOCKS, VX_CFG_NUM_ALU_LANES);
@@ -390,23 +268,7 @@ public:
       auto& tbuf = tcu_unit_->tbuf();
       tbuf->lmem_req_out.bind(&local_mem_->Inputs.at(lmem_tcu_port));
       local_mem_->Outputs.at(lmem_tcu_port).bind(&tbuf->lmem_rsp_in);
-#if defined(VX_CFG_H100_SM_ENABLE) && !defined(VX_CFG_TCU_H100_ENABLE)
-      for (uint32_t k = 1; k < TcuTbuf::LMEM_PORTS; ++k) {
-        tbuf->lmem_row_req_out.at(k - 1).bind(&local_mem_->Inputs.at(lmem_tcu_port + k));
-        local_mem_->Outputs.at(lmem_tcu_port + k).bind(&tbuf->lmem_row_rsp_in.at(k - 1));
-      }
-#else
-#line 318
-#endif
     }
-  #ifdef TCU_META_ENABLE
-    // Bind the TCU metadata AGU to the LSU block-0 client port.
-    {
-      auto lsu = std::static_pointer_cast<LsuUnit>(func_units_.at((int)FUType::LSU));
-      tcu_unit_->agu_req_out.bind(&lsu->TcuReqIn);
-      lsu->TcuRspOut.bind(&tcu_unit_->agu_rsp_in);
-    }
-  #endif
   #endif
 
     // commit queues — per-iw, per-FU staging fed at runtime in commit() by
@@ -421,7 +283,6 @@ public:
       }
     }
 
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Every LSU request and fence crosses the aperture translation on its way
     // to the switch; the TCU metadata client bypasses it, as no window address
     // ever reaches it.
@@ -436,14 +297,10 @@ public:
     // after them for the same reason.
     snprintf(sname, 100, "%s-lmem_acc_track", name.c_str());
     lmem_acc_track_ = DlmemWTrack::Create(sname, VX_CFG_NUM_LSU_BLOCKS, VX_CFG_NUM_WARPS, DLMEM_LACC_LIMIT,
-#line 357
                                           VX_CFG_LMEM_NUM_BANKS);
-#line 358
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     snprintf(sname, 100, "%s-mbar_waiters", name.c_str());
     mbar_waiters_ = MbarWaiterTable::Create(sname, VX_CFG_LMEM_NUM_BANKS, VX_CFG_NUM_LSU_BLOCKS,
                                             VX_CFG_MBAR_SUSPEND_CYCLES);
-  #endif
     {
       auto lsu = std::static_pointer_cast<LsuUnit>(func_units_.at((int)FUType::LSU));
       for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
@@ -454,7 +311,7 @@ public:
         lsu->UnlockOut.at(b).bind(&scheduler_->UnlockIn.at(b));
       }
       simobject_->warp_spawn_out.bind(&lsu->SpawnIn);
-    #if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
+    #ifdef VX_CFG_EXT_TCU_ENABLE
       for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
         tcu_unit_->UnlockOut.at(b).bind(&scheduler_->UnlockIn.at(VX_CFG_NUM_LSU_BLOCKS + b));
       }
@@ -462,8 +319,6 @@ public:
       for (uint32_t i = 0; i < VX_CFG_LMEM_NUM_BANKS; ++i) {
         local_mem_->CommitOut.at(i).bind(&lmem_acc_track_->CommitIn.at(i));
       }
-#line 381
-    #ifdef VX_CFG_EXT_MBAR_ENABLE
       for (uint32_t i = 0; i < VX_CFG_LMEM_NUM_BANKS; ++i) {
         local_mem_->MbarEvtOut.at(i).bind(&mbar_waiters_->BankEvtIn.at(i));
       }
@@ -477,7 +332,6 @@ public:
         snprintf(sname, 100, "%s-cpa%d", name.c_str(), b);
         auto cpa = CpaUnit::Create(sname, b);
         cpa_units_.push_back(cpa);
-#ifdef VX_CFG_H100_SM_ENABLE
         // cp.async lanes go to the array's fill class.
         lsu->CpaIssueOut.at(b).bind(&cpa->IssueIn);
         lsu->CpaRspOut.at(b).bind(&cpa->RspIn);
@@ -485,40 +339,17 @@ public:
         cpa->UnlockOut.bind(&scheduler_->UnlockIn.at(Scheduler::CPA_UNLOCK_BASE + b));
         cpa->ReqOut.bind(&sm_sram_->CpaReqIn.at(b));
         sm_sram_->CpaRspOut.at(b).bind(&cpa->AckIn);
-#else
-#line 395
-        snprintf(sname, 100, "%s-cpa_adapter%d", name.c_str(), b);
-        auto adapter = LsuMemAdapter::Create(sname, LSU_CHANNELS, 1);
-        lsu->CpaIssueOut.at(b).bind(&cpa->IssueIn);
-        lsu->CpaRspOut.at(b).bind(&cpa->RspIn);
-        cpa->StatusOut.bind(&lsu->CpaStatusIn.at(b));
-        cpa->UnlockOut.bind(&scheduler_->UnlockIn.at(Scheduler::CPA_UNLOCK_BASE + b));
-        cpa->ReqOut.bind(&adapter->ReqIn);
-        adapter->RspOut.bind(&cpa->AckIn);
-        for (uint32_t c = 0; c < LSU_CHANNELS; ++c) {
-          const uint32_t port = lmem_num_reqs + b * LSU_CHANNELS + c;
-          adapter->ReqOut.at(c).bind(&local_mem_->Inputs.at(port));
-          local_mem_->Outputs.at(port).bind(&adapter->RspIn.at(c));
-        }
-#endif
-#line 408
       }
-    #endif
-    #ifdef DXA_MBAR_ENABLE
+    #ifdef VX_CFG_EXT_DXA_ENABLE
       for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
         dlmem_xlate_->PfRspOut.at(b).bind(&lsu->PfRspIn.at(b));
       }
-    #else
-    #line 355
     #endif
     }
     dlmem_xlate_->set_drained_query([wtrack = dlmem_wtrack_.get(), lacc = lmem_acc_track_.get()](uint32_t wid) {
       return wtrack->drained(wid) && lacc->drained(wid);
     });
     scheduler_->peer_wr_out().bind(&dlmem_xlate_->PeerWrIn);
-  #else
-  #line 336
-  #endif
   #ifdef VX_CFG_EXT_DXA_ENABLE
     // Created after the local memory, so it sees a bank's DXA commit in the
     // cycle the bank makes it.
@@ -527,7 +358,6 @@ public:
     local_mem_->DxaWrOut.bind(&dxa_compl_->WrIn);
     dxa_compl_->TxbarOut.bind(&scheduler_->barrier_unit().TxbarIn);
     dxa_compl_->FreeOut.bind(&local_mem_->DxaFreeIn);
-  #ifdef DXA_MBAR_ENABLE
     dxa_compl_->ReqOut.bind(&local_mem_->Inputs.at(LMEM_DXA_COMPL_PORT));
     local_mem_->Outputs.at(LMEM_DXA_COMPL_PORT).bind(&dxa_compl_->RspIn);
     {
@@ -535,37 +365,26 @@ public:
       auto cta = scheduler_->cta_dispatcher();
       cta->DxaSlotOut.at(0).bind(&dxa_compl_->SlotIn);
       cta->DxaSlotOut.at(1).bind(&sfu->dxa_slot_in);
-    #ifdef VX_CFG_TCU_H100_ENABLE
+    #ifdef VX_CFG_EXT_TCU_ENABLE
       cta->DxaSlotOut.at(3).bind(&tcu_unit_->SlotIn);
-    #elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-    #line 438
-    #else
-    #line 352
     #endif
       // Created after the SFU, so it takes the DXA unit's group events in
       // their cycle.
       snprintf(sname, 100, "%s-bg_unit", name.c_str());
       bg_unit_ = BgUnit::Create(sname);
-      sfu->dxa_unit().BgEvtOut.bind(&bg_unit_->EvtIn); VX_FE_ONLY(sfu->dxa_unit().BgRelOut.bind(&bg_unit_->RelIn);)
+      sfu->dxa_unit().BgEvtOut.bind(&bg_unit_->EvtIn);
+      sfu->dxa_unit().BgRelOut.bind(&bg_unit_->RelIn);
       bg_unit_->StateOut.bind(&sfu->dxa_unit().BgStateIn);
       bg_unit_->UnlockOut.bind(&scheduler_->UnlockIn.at(Scheduler::BG_UNLOCK));
       simobject_->BgComplIn.bind(&bg_unit_->ComplIn);
     }
-  #elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-  #line 379
-  #else
-  #line 354
-  #endif
-  #elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-  #line 361
-  #else
-  #line 336
   #endif
 
     this->reset();
   }
 
-  void reset() { LMEM_SMEM_CFG_RESET
+  void reset() {
+    smem_cfg_dirty_ = true;
     for (auto& arb : ibuffer_arbs_) {
       arb.reset();
     }
@@ -583,14 +402,7 @@ public:
     pending_ifetches_ = 0;
 
     std::fill(ibuf_inflight_.begin(), ibuf_inflight_.end(), 0);
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     active_warps_.reset();
-  #ifdef TCU_META_ENABLE
-    std::fill(xreg_busy_.begin(), xreg_busy_.end(), std::array<uint32_t, 2>{0, 0});
-  #endif
-  #else
-  #line 358
-  #endif
 
     // perf_stats_ deliberately survives: these are the MPM counters, which are
     // free-running from device reset. A kernel launch re-enters reset() here but
@@ -599,7 +411,8 @@ public:
     // per-launch counts where the device reports a running total.
   }
 
-  void tick() { LMEM_SMEM_CFG_TICK
+  void tick() {
+    this->smem_cfg_send();
     this->commit();
     this->execute();
     this->issue();
@@ -607,7 +420,10 @@ public:
     this->fetch();
     this->schedule();
 
-    ++perf_stats_.cycles;
+    // mcycle stands still while the core has no warp, as in the RTL: the write-back
+    // of the caches after a launch is no part of the kernel's time.
+    if (scheduler_->running() || !pending_instrs_.empty())
+      ++perf_stats_.cycles;
     DPN(2, std::flush);
   }
 
@@ -617,7 +433,6 @@ public:
     // profiling
     perf_stats_.active_warps += scheduler_->active_warps().count();
     perf_stats_.stalled_warps += scheduler_->stalled_warps().count();
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Warps activated since the last cycle, by a CTA dispatch or a wspawn: the
     // LSU clears their release state.
     auto spawned = scheduler_->active_warps() & ~active_warps_;
@@ -625,9 +440,6 @@ public:
     if (spawned.any()) {
       simobject_->warp_spawn_out.send(spawned, 1);
     }
-  #else
-  #line 384
-  #endif
 
     scheduler_->dispatch_cta();  // the CTA launch does not wait on fetch
     if (fetch_latch_.full())
@@ -773,9 +585,7 @@ public:
       trace->log_once(false);
     }
 
-#ifdef VX_CFG_H100_FE_ENABLE
     if (decoder_->fe_prefix(trace->wid, trace->code)) { scheduler_->advance_pc(trace, 4); scheduler_->resume(trace->wid); if (ibuf_inflight_.at(trace->wid) > 0) { --ibuf_inflight_.at(trace->wid); } pending_instrs_.remove(trace); trace->~instr_trace_t(); trace_pool_.deallocate(trace, 1); decode_latch_.pop(); return; }
-#endif // Decode fills the trace from the instruction bits; RVC (low 2 bits != 11) is expanded and stamped in IntrBrArgs.is_rvc.
     auto instr = decoder_->decode(trace->code, trace->uuid);
     DP(1, "Instr: " << *instr << " (#" << trace->uuid << ")");
     trace->instr_ptr   = instr;
@@ -849,14 +659,6 @@ public:
         auto uop_trace = seq->get(trace);  // the cached uop or the next; none in a macro-op's setup cycle
         if (uop_trace == nullptr) continue;
 
-      #if defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(TCU_META_ENABLE)
-        if (this->xreg_busy(uop_trace)) {
-          any_scrb_blocked = true;
-          continue;
-        }
-      #elif !defined(VX_CFG_EXT_DLMEM_ENABLE)
-      #line 605
-      #endif
         if (scoreboard_->in_use(uop_trace)) {
           auto uses = scoreboard_->get_uses(uop_trace);
           if (!uop_trace->log_once(true)) {
@@ -931,16 +733,9 @@ public:
             // update scoreboard
             scoreboard_->reserve(uop_trace);
           }
-        #ifdef VX_CFG_EXT_DLMEM_ENABLE
-        #ifdef TCU_META_ENABLE
-          this->xreg_reserve(uop_trace);
-        #endif
           // A release's CFENCE: a barrier waits for its commit.
           if (uop_trace != trace && !trace->instr_ptr->is_macro_op())
             pending_instrs_.push_back(uop_trace);
-        #else
-        #line 679
-        #endif
           // Update FU lock state: 10=acquire, 01=release. The lock keeps a
           // uop sequence contiguous at its functional unit, but the operand
           // collectors and their arbiter can reorder warps between issue
@@ -1103,11 +898,6 @@ public:
       }
 
       if (trace->eop) {
-      #if defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(TCU_META_ENABLE)
-        this->xreg_release(trace);
-      #elif !defined(VX_CFG_EXT_DLMEM_ENABLE)
-      #line 842
-      #endif
         // instruction mix profiling
         switch (trace->fu_type) {
         case FUType::ALU: ++perf_stats_.alu_instrs; break;
@@ -1135,36 +925,26 @@ public:
 
   // ----- Public-facing API (called from outer Core trampolines) -----
 
-  bool running() const { LMEM_SM_L1_RUNNING
+  bool running() const {
+    // the L1's queued misses and write-throughs hold the core, as its busy does in the RTL
+    if (sm_l1_->busy()) return true;
     if (scheduler_->running() || !pending_instrs_.empty()) {
       return true;
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A committed access can still wait in the translation stage, for a remote
     // ack or for its local bank commit.
     if (!dlmem_xlate_->empty() || !dlmem_wtrack_->empty() || !lmem_acc_track_->empty()) {
       return true;
     }
-  #endif
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     // cp.async work a warp left behind holds the core, as an exit waits for it.
     for (uint32_t w = 0; w < VX_CFG_NUM_WARPS; ++w) {
       if (!this->cpa_idle(w))
         return true;
     }
-  #ifdef DXA_MBAR_ENABLE
+  #ifdef VX_CFG_EXT_DXA_ENABLE
     // A grid ends only once its bulk writes are performed.
     if (bg_unit_ && bg_unit_->wr_pending())
       return true;
-  #else
-  #line 954
-  #endif
-  #elif defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_DXA_ENABLE)
-  #line 967
-  #elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-  #line 946
-  #else
-  #line 880
   #endif
   #ifdef VX_CFG_VM_ENABLE
     // Parked translations hold no in-flight channel packet, so they are
@@ -1220,9 +1000,7 @@ public:
 
   bool lsu_drained() const {
     bool drained = std::static_pointer_cast<LsuUnit>(func_units_.at((int)FUType::LSU))->drained();
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     drained = drained && dlmem_xlate_->empty();
-  #endif
     return drained;
   }
 
@@ -1310,102 +1088,25 @@ public:
   }
 #endif
 
-#if defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(TCU_META_ENABLE)
-  // The scoreboard's two special registers: XREG_0 (fflags, sparse metadata)
-  // and XREG_1 (frm, MX metadata). Only the fences read them, so a release
-  // waits for earlier TCU_LD writebacks; their writers are counted from issue
-  // to the commit of their last packet.
-  static uint32_t xreg_writes(const instr_trace_t* trace) {
-    if (auto tcu = std::get_if<TcuType>(&trace->op_type)) {
-      if (*tcu != TcuType::TCU_LD)
-        return 0;
-      return (std::get<IntrTcuArgs>(trace->instr_ptr->get_args()).fmt_d & 0x10) ? 2 : 1;
-    }
-    if (auto fpu = std::get_if<FpuType>(&trace->op_type)) {
-      switch (*fpu) {
-      case FpuType::FSGNJ:
-      case FpuType::FCLASS:
-      case FpuType::FMVXW:
-      case FpuType::FMVWX:
-        return 0;
-      default:
-        return 1;
-      }
-    }
-    if (auto csr = std::get_if<CsrType>(&trace->op_type)) {
-      auto args = std::get<IntrCsrArgs>(trace->instr_ptr->get_args());
-      bool write = (*csr == CsrType::CSRRW)
-                || (args.is_imm ? (args.imm != 0) : (trace->src_regs[0].idx != 0));
-      if (!write)
-        return 0;
-      return ((args.csr == VX_CSR_FFLAGS || args.csr == VX_CSR_FCSR) ? 1 : 0)
-           | ((args.csr == VX_CSR_FRM || args.csr == VX_CSR_FCSR) ? 2 : 0);
-    }
-    return 0;
-  }
-
-  static uint32_t xreg_reads(const instr_trace_t* trace) {
-    auto lsu = std::get_if<LsuType>(&trace->op_type);
-    return (lsu && (*lsu == LsuType::FENCE || *lsu == LsuType::CFENCE)) ? 3 : 0;
-  }
-
-  bool xreg_busy(const instr_trace_t* trace) const {
-    uint32_t reads = xreg_reads(trace);
-    auto& busy = xreg_busy_.at(trace->wid);
-    bool stall = ((reads & 1) && busy[0] != 0) || ((reads & 2) && busy[1] != 0);
-    if (stall && !const_cast<instr_trace_t*>(trace)->log_once(true)) {
-      DT(4, simobject_->name() << " *** xreg-stall: xregs=" << busy[0] << "," << busy[1] << ", " << *trace);
-    }
-    return stall;
-  }
-
-  void xreg_reserve(const instr_trace_t* trace) {
-    uint32_t writes = xreg_writes(trace);
-    auto& busy = xreg_busy_.at(trace->wid);
-    busy[0] += (writes & 1);
-    busy[1] += (writes >> 1) & 1;
-  }
-
-  void xreg_release(const instr_trace_t* trace) {
-    uint32_t writes = xreg_writes(trace);
-    auto& busy = xreg_busy_.at(trace->wid);
-    __assert(busy[0] >= (writes & 1) && busy[1] >= ((writes >> 1) & 1), "xreg release underflow");
-    busy[0] -= (writes & 1);
-    busy[1] -= (writes >> 1) & 1;
-  }
-#endif
-
   const std::shared_ptr<LocalMem>& local_mem() const { return local_mem_; }
   const std::shared_ptr<MemCoalescer>& mem_coalescer(uint32_t idx) const { return mem_coalescers_.at(idx); }
   const std::shared_ptr<LocalMemSwitch>& lmem_switch(uint32_t idx) const { return lmem_switch_.at(idx); }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   bool dlmem_drained(uint32_t wid) const { return dlmem_wtrack_->drained(wid) && lmem_acc_track_->drained(wid); }
   SimChannel<uint32_t>& dlmem_ack_in() { return dlmem_wtrack_->DecIn; }
   SimChannel<uint32_t>& dlmem_done_in() { return dlmem_wtrack_->DoneIn; }
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   bool cpa_idle(uint32_t wid) const {
     for (auto& cpa : cpa_units_) {
       if (!cpa->idle(wid))
         return false;
     }
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     // Nor with a bulk_group operation still reading its source in the block.
     if (bg_unit_ && bg_unit_->rd_pending(wid))
       return false;
-#else
-#line 1185
 #endif
     return true;
   }
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_DXA_ENABLE)
-#line 1185
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1164
-#else
-#line 1098
-#endif
 
 #ifdef VX_CFG_VM_ENABLE
   // Device satp (from the DCR, via Cluster::set_mmu_satp) fans out to both
@@ -1448,10 +1149,6 @@ private:
   PoolAllocator<Instr, 64> instr_pool_;
   Decoder::Ptr decoder_;
   std::vector<Sequencer::Ptr> sequencers_;
-#if defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(TCU_META_ENABLE)
-  // Per warp: in-flight writers of XREG_0 and XREG_1.
-  std::vector<std::array<uint32_t, 2>> xreg_busy_ = std::vector<std::array<uint32_t, 2>>(VX_CFG_NUM_WARPS, {0, 0});
-#endif
   uint32_t    mpm_class_;
   Scheduler::Ptr scheduler_;
 
@@ -1497,7 +1194,6 @@ private:
   Mmu::Ptr dcache_mmu_;
   Mmu::Ptr icache_mmu_;
 #endif
-#ifdef VX_CFG_H100_SM_ENABLE
   SmSram::Ptr sm_sram_;
   std::unique_ptr<SimChannel<SmSramCfg>> smem_cfg_out_;
   SmL1::Ptr sm_l1_;
@@ -1528,39 +1224,19 @@ public:
   }
 
 private:
-#endif
-#line 1403
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   DlmemXlate::Ptr dlmem_xlate_;
   DlmemWTrack::Ptr dlmem_wtrack_;
   DlmemWTrack::Ptr lmem_acc_track_;
   // The scheduler's active warps as of the last cycle.
   WarpMask active_warps_;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   MbarWaiterTable::Ptr mbar_waiters_;
   std::vector<CpaUnit::Ptr> cpa_units_;
-#else
-#line 1289
-#endif
-#else
-#line 1245
-#endif
 #ifdef VX_CFG_EXT_DXA_ENABLE
   DxaCompl::Ptr dxa_compl_;
-#ifdef DXA_MBAR_ENABLE
   BgUnit::Ptr bg_unit_;
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1292
-#else
-#line 1247
-#endif
 
 public:
   const DxaCompl::Ptr& dxa_compl() const { return dxa_compl_; }
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1267
-#else
-#line 1245
 #endif
 };
 
@@ -1574,13 +1250,11 @@ Core::Core(const SimContext& ctx,
   : SimObject(ctx, name)
   , icache_req_out(1, this)
   , icache_rsp_in(1, this)
-  , dcache_req_out(CORE_DCACHE_PORTS, this)
-  , dcache_rsp_in(CORE_DCACHE_PORTS, this)
+  , dcache_req_out(1, this)
+  , dcache_rsp_in(1, this)
   , gbar_arrive_out(this)
   , gbar_resume_in(this)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   , warp_spawn_out(this)
-#endif
 #ifdef VX_CFG_EXT_RASTER_ENABLE
   , fwd_arm_in(this)
   , fwd_done_out(this)
@@ -1640,12 +1314,10 @@ void Core::global_barrier_resume(uint32_t bar_id) {
 }
 
 void Core::on_gbar_resume(const GbarResume& msg) {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (msg.kind == GBAR_KIND_CBAR) {
     impl_->scheduler()->barrier_unit().cluster_release(msg.gang_id, msg.epoch);
     return;
   }
-#endif
   this->global_barrier_resume(msg.bar_id);
 }
 
@@ -1671,16 +1343,12 @@ bool Core::setTmask(uint32_t wid, const ThreadMask& tmask) {
   return impl_->scheduler()->setTmask(wid, tmask);
 }
 
-int Core::dcr_write(uint32_t addr, uint32_t value) { LMEM_SMEM_CONFIG_HOOK(addr, value)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
+int Core::dcr_write(uint32_t addr, uint32_t value) {
+  // the core latches a launch's carve-out into its array
+  if (addr == VX_DCR_KMU_SMEM_CONFIG) impl_->smem_config(value);
   // The KMU's launch DCRs also reach every core, for its identity CSRs.
   impl_->csr_unit().dcr_write(addr, value);
   return 0;
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 1363
-#else
-#line 1355
-#endif
   __unused(addr);
   __unused(value);
   // KMU DCRs are handled at ProcessorImpl level and never reach here.
@@ -1735,7 +1403,6 @@ const std::shared_ptr<LocalMemSwitch>& Core::lmem_switch(uint32_t idx) const {
   return impl_->lmem_switch(idx);
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 bool Core::dlmem_drained(uint32_t wid) const {
   return impl_->dlmem_drained(wid);
 }
@@ -1747,21 +1414,10 @@ SimChannel<uint32_t>& Core::dlmem_ack_in() {
 SimChannel<uint32_t>& Core::dlmem_done_in() {
   return impl_->dlmem_done_in();
 }
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 
 bool Core::cpa_idle(uint32_t wid) const {
   return impl_->cpa_idle(wid);
 }
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_DXA_ENABLE)
-#line 1482
-#elif defined(VX_CFG_EXT_DLMEM_ENABLE)
-#line 1451
-#elif defined(VX_CFG_EXT_DXA_ENABLE)
-#line 1430
-#else
-#line 1422
-#endif
 
 #ifdef VX_CFG_VM_ENABLE
 Core::MmuPerfStats Core::mmu_perf_stats() const {
@@ -1795,7 +1451,6 @@ const std::shared_ptr<DxaCompl>& Core::dxa_compl() const {
   return impl_->dxa_compl();
 }
 #endif
-#ifdef VX_CFG_H100_SM_ENABLE
 
 const SmL1::PerfStats& Core::l1_perf_stats() const {
   return impl_->sm_l1()->perf_stats();
@@ -1808,4 +1463,3 @@ void Core::l1_flush_begin() {
 bool Core::l1_flush_done() const {
   return impl_->sm_l1()->flush_done();
 }
-#endif

@@ -124,8 +124,8 @@ static __attribute__((noinline)) void run_store_amo(kernel_arg_t* arg) {
   const bool lr = (arg->mode == MODE_STORE_LR);
   uint8_t* buf = (uint8_t*)arg->buf_addr;
   uint32_t* out = (uint32_t*)arg->out_addr;
-  const uint32_t s_off = (tid * dw) % lb;
-  const uint32_t r_off = (dw >= 16) ? (s_off + 8) : ((s_off + lb / 2) % lb);
+  const uint32_t s_off = tid * store_amo_step(nt, lb, dw);
+  const uint32_t r_off = (s_off + ((dw >= 16) ? 8 : (lb / 2))) % lb;
   // result lines stay resident, so result stores never take bank MSHR entries
   for (uint32_t j = 0; j < iters * nt; j += 16) {
     (void)*(volatile uint32_t*)&out[j];

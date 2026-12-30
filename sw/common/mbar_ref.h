@@ -61,6 +61,13 @@ constexpr const char* MSG_REMOTE    = "remote mbarrier wait is not supported";
 constexpr const char* MSG_NOCOMPLETE = "mbarrier.arrive.noComplete would complete the phase";
 constexpr const char* MSG_DROPZERO   = "mbarrier.arrive_drop would leave no expected arrivals";
 
+// The text of the lowest error bit set.
+constexpr const char* err_msg(uint32_t err) {
+  return (err & ERR_UNDERFLOW)  ? MSG_UNDERFLOW
+       : (err & ERR_TX_RANGE)   ? MSG_TX_RANGE
+       : (err & ERR_NOCOMPLETE) ? MSG_NOCOMPLETE : MSG_DROPZERO;
+}
+
 constexpr uint32_t COUNT_BITS = 20;
 constexpr uint32_t TX_BITS    = 21;
 constexpr uint64_t COUNT_MAX  = (uint64_t(1) << COUNT_BITS) - 1;

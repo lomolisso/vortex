@@ -380,7 +380,7 @@ int main(int argc, char** argv) {
     li.cluster_dim[0] = 2;
     li.cluster_dim[1] = 1;
     li.cluster_dim[2] = 1;
-    li.cluster_policy = VX_CLUSTER_POLICY_SINGLE_CORE;
+    li.cluster_policy = VX_CLUSTER_POLICY_SPREAD;
   }
 
   vx_event_h launch_ev = nullptr, ev0 = nullptr, ev1 = nullptr;

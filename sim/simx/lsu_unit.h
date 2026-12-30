@@ -19,21 +19,8 @@
 #include "func_unit.h"
 #include "instr.h"
 #include "VX_config.h"
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include <deque>
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include "cpa_unit.h"
-#else
-#line 24
-#endif
-
-// The TCU metadata SRAM is present when any metadata-consuming mode (MX or
-// sparse) is enabled. Internal derived macro — not a VX_CFG_* knob; same
-// derivation as tcu_unit.h.
-#if defined(VX_CFG_TCU_MX_ENABLE) || defined(VX_CFG_TCU_SPARSE_ENABLE)
-#define TCU_META_ENABLE
-#endif
 
 namespace vortex {
 
@@ -88,15 +75,6 @@ public:
 	LsuUnit(const SimContext& ctx, const char* name, Core*);
 	~LsuUnit();
 
-#ifdef TCU_META_ENABLE
-	// TCU metadata client port on block 0: TCU_LD load requests arbitrate
-	// with the LSU's own traffic into lmem_switch; response fragments return
-	// here with the client's own tag restored.
-	SimChannel<LsuReq> TcuReqIn;
-	SimChannel<LsuRsp> TcuRspOut;
-#endif
-
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 	// Per-block requests and fences toward the aperture translation stage.
 	std::vector<SimChannel<LsuReq>> XlateReqOut;
 
@@ -109,8 +87,6 @@ public:
 	// UnlockOut's delay: the scheduler's stall register, so the warp can be picked
 	// this many cycles after the commit takes the result.
 	static constexpr uint32_t ACQ_UNLOCK_DELAY = 1;
-#endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 	// Per block: the warp of a try_wait, sent as the commit takes its last result.
 	std::vector<SimChannel<uint32_t>> MbarRetireOut;
 
@@ -125,23 +101,14 @@ public:
 	std::vector<SimChannel<CpaStatus>> CpaStatusIn;
 
 	// A cp.async read's memory tag, past the pending table's: its copy slot and packet.
-#ifdef VX_CFG_H100_SM_ENABLE
 	static constexpr uint32_t CPA_TAG_BASE = 2 * VX_CFG_LSU_PENDING_SIZE;
-#else
-#line 128
-	static constexpr uint32_t CPA_TAG_BASE = VX_CFG_LSU_PENDING_SIZE;
-#endif
-#line 129
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
 	// Per block: a proxy fence's answer from the translation stage, which
 	// yields to the switch's responses.
 	std::vector<SimChannel<LsuRsp>> PfRspIn;
 private:
 	void process_pfence_rsp(uint32_t b);
 public:
-#else
-#line 115
 #endif
 
 	// Returns true when all LSU blocks have no in-flight requests.
@@ -162,16 +129,10 @@ private:
 	// Per-cycle handlers.
 	void process_response_step(uint32_t b);
 	void process_request_step(uint32_t b);
-#if (defined(DXA_MBAR_ENABLE) && defined(TCU_META_ENABLE)) || (defined(DXA_MBAR_ENABLE))
-#line 156
-#else
-#line 134
-#endif
 
 	// Drain Inputs[b] into req_queue.
 	void ingest_inputs(uint32_t b);
 
-#ifdef VX_CFG_H100_SM_ENABLE
 	// Reads whose active lanes all stay on the shared-memory side (local memory,
 	// the DSMEM window) hold their own LSU_PENDING_SIZE credits, so they never wait
 	// for the entries global misses hold; the rest keep the global credit, which
@@ -214,10 +175,7 @@ private:
 
 	// Whether the next packet of the trace at the head of block b finds its class's credit spent.
 	bool class_full(uint32_t b, instr_trace_t* trace);
-#endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 	static bool is_acquire_amo(const instr_trace_t* trace);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 	static bool is_try_wait(const instr_trace_t* trace);
 
 	// cp.async: the checks of a copy lane, which return the address it reads.
@@ -227,9 +185,6 @@ private:
 	void process_cpa_copy(uint32_t b, instr_trace_t* trace);
 	// commit_group, wait_group and the arrive: no memory access, retired at issue.
 	void process_cpa_ctrl(uint32_t b, instr_trace_t* trace);
-#else
-#line 143
-#endif
 
 	// Called for every result beat sent to Outputs[b].
 	void mark_unlock(uint32_t b, instr_trace_t* beat, bool is_final);
@@ -239,10 +194,6 @@ private:
 
 	// Runs a CFENCE packet at the head of block b.
 	void process_cfence(uint32_t b, instr_trace_t* trace);
-#line 151
-#else
-#line 153
-#endif
 
   struct mem_addr_size_t {
 		uint64_t addr;
@@ -264,10 +215,7 @@ private:
 		bool        is_tcu     = false;
 		uint32_t    client_tag = 0;
 		bool        is_fence   = false;
-	#ifdef VX_CFG_EXT_DLMEM_ENABLE
 		bool        gload      = false;  // a global read packet, counted in gload_
-	#endif
-#line 178
 	};
 
 	// Per-block LSU state. Each member is a named hardware sub-block.
@@ -279,13 +227,7 @@ private:
 		// (Not a miss-status table — the cache has its own MSHR for that.)
 		// Sized by the outstanding pool (MLP depth), decoupled from the
 		// input staging queue above.
-#ifdef VX_CFG_H100_SM_ENABLE
 		PendTable<pending_req_t>  pending_reqs;
-#else
-#line 189
-		HashTable<pending_req_t>  pending_reqs{VX_CFG_LSU_PENDING_SIZE};
-#endif
-#line 190
 		FenceController           fence;
 		std::vector<mem_addr_size_t> addr_list;
 		uint32_t                  remain_addrs = 0;
@@ -301,9 +243,7 @@ private:
 
 	std::array<lsu_state_t, VX_CFG_NUM_LSU_BLOCKS> states_;
 	uint64_t pending_loads_;
-#line 205
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 	// Packets of each warp's acquire AMO answered so far; a warp has at most one,
 	// since it stays stalled until the last is released.
 	std::vector<uint32_t> aq_done_;
@@ -311,7 +251,6 @@ private:
 	std::array<std::vector<instr_trace_t*>, VX_CFG_NUM_LSU_BLOCKS> unlock_beats_;
 	// Per block, in Outputs' queue order: the warp each result releases, or -1.
 	std::array<std::deque<int32_t>, VX_CFG_NUM_LSU_BLOCKS> out_unlock_;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 	// The same for try_waits: last results not yet delivered, then the warp each
 	// result in Outputs retires, or -1. A warp has at most one try_wait or
 	// acquire AMO in flight, so both share aq_done_.
@@ -333,9 +272,6 @@ private:
 	bool pending_full(uint32_t b) const {
 		return states_.at(b).pending_reqs.size() + cpa_reads_.at(b) >= VX_CFG_LSU_PENDING_SIZE;
 	}
-#else
-#line 220
-#endif
 	// Per warp: a global write was sent since its last fence answered, and its
 	// global read packets (loads, LR, AMOs) still waiting for their response.
 	// Both are registers: a CFENCE sees this cycle's updates the next cycle.
@@ -345,10 +281,6 @@ private:
 	std::vector<bool>     gdirty_;
 	std::vector<uint32_t> gload_;
 	std::vector<uint32_t> gload_dec_;
-#line 228
-#else
-#line 230
-#endif
 };
 
 }

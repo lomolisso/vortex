@@ -2,7 +2,6 @@
 # regression.sh --unittest delegation (sw + hw unit tests).
 category: unittest
 defaults:
-  xlen: [32, 64]
   tier: smoke
 tests:
   - id: sw
@@ -30,7 +29,6 @@ tests:
   # loaded latency and the H100 reference values (H100REF lines) are printed.
   - id: sw-dram-sim
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/dram_sim run"
     touches: [sim/common/dram_sim.h, sim/common/dram_sim.cpp, sim/common/dram, sw/common/vx_dram_map.h,
               third_party/ramulator, tests/unittest/dram_sim, VX_config.toml]
@@ -55,10 +53,10 @@ tests:
   # Local memory banks, built with A, A+Zacas and atomics off. With atomics, a
   # DMA access at every cycle offset of an atomic's bank occupancy and across an
   # LR/SC window; every build then runs a randomized golden-model stress (atomics
-  # off: load/store/DMA only). The `hw` lane only builds local_mem without atomics.
-  # Then the LSU's global/local switch at 1, 2 and 4 LSU lanes: every request
+  # off: load/store/DMA only). 
+  # Then the LSU's global/local switch: every request
   # reaches each side it has lanes on exactly once, under independent back-pressure.
-  # At XLEN 64 also the mbarrier banks (with the arrive_drop / noComplete
+  # Also the mbarrier banks (with the arrive_drop / noComplete
   # operand flags against mbar_ref and their asserts, and the cp.async inputs
   # sharing each bank round-robin) and the mbarrier waiter table.
   - id: hw-lmem
@@ -66,16 +64,22 @@ tests:
     run: "make -C hw/unittest run-lmem"
     touches: [hw/rtl/mem, hw/rtl/cache/VX_amo_unit.sv, hw/rtl/cache/VX_amo_alu.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/core/VX_mem_unit.sv,
-              hw/unittest/local_mem, hw/unittest/lmem_switch, hw/unittest/mem_unit,
+              hw/unittest/sm_sram, hw/unittest/lmem_switch, hw/unittest/mem_unit,
               hw/unittest/Makefile, sw/common/mbar_ref.h, hw/rtl/dlmem/VX_mbar_waiters.sv,
-              hw/unittest/mbar_waiters, hw/rtl/mem/VX_local_mem.sv, hw/rtl/core/VX_lsu_slice.sv]
+              hw/unittest/mbar_waiters, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_lsu_slice.sv]
+  # The split of a warp into packets for a unit with fewer lanes than threads:
+  # every instruction leaves once, whole and with its own operands.
+  - id: hw-lane-dispatch
+    via: script
+    run: "make -C hw/unittest run-lane-dispatch"
+    touches: [hw/rtl/core/VX_lane_dispatch.sv, hw/rtl/libs/VX_nz_iterator.sv, hw/unittest/lane_dispatch,
+              hw/rtl/VX_gpu_pkg.sv, hw/unittest/Makefile]
   # The cp.async completion unit (RV64, mbarriers): per-warp completion FIFO
   # full, out-of-order store acks, group boundaries and wait_group, the
   # mbarrier arrive only after the data, and zero fill, over five warp,
   # thread and LSU-lane shapes and two seeds each.
   - id: hw-cpa-unit
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-cpa-unit"
     touches: [hw/rtl/core/VX_cpa_unit.sv, hw/unittest/cpa_unit, hw/rtl/VX_gpu_pkg.sv, hw/unittest/Makefile]
   # The bulk async-group unit (RV64, DXA with mbarriers): directed timing of
@@ -84,14 +88,13 @@ tests:
   # against out-of-order read and write completions, at 4, 8 and 16 warps.
   - id: hw-bg-unit
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-bg-unit"
     touches: [hw/rtl/core/VX_bg_unit.sv, hw/unittest/bg_unit, hw/rtl/dxa/VX_dxa_pkg.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/unittest/Makefile, hw/rtl/dlmem/VX_dlmem_pkg.sv, hw/rtl/libs, hw/unittest/common.mk]
   # CTA dispatcher and KMU: slot placement across launches, each launch opening
-  # at slot 0 as SimX's does, with 4 and 8 CTA slots. In the xlen-64 tree the
-  # same benches also run in DLMEM builds: the cluster rank on every launch beat
-  # and through the dispatcher's CSR port. The `hw` lane only builds them.
+  # at slot 0 as SimX's does, with 4 and 8 CTA slots. The same
+  # benches check the cluster rank on every launch beat and through the
+  # dispatcher's CSR port. The `hw` lane only builds them.
   - id: hw-cta
     via: script
     run: "make -C hw/unittest run-cta"
@@ -103,7 +106,6 @@ tests:
   # against vx_hier.h. The sw lane runs the SimX admission alone.
   - id: hw-cluster-dispatch
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-cluster-dispatch"
     touches: &cluster_dispatch_touches
              [hw/rtl/dlmem, hw/rtl/VX_kmu.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/interfaces/VX_kmu_bus_if.sv,
@@ -112,7 +114,6 @@ tests:
               tests/unittest/Makefile, VX_config.toml]
   - id: sw-cluster-dispatch
     via: script
-    xlen: [64]
     run: "make -C tests/unittest run-cluster-dispatch"
     touches: *cluster_dispatch_touches
   # Distributed local memory units (RV64 only): the cluster network at every
@@ -120,7 +121,6 @@ tests:
   # units the later steps add.
   - id: hw-dlmem
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-dlmem"
     touches: [hw/rtl/dlmem, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs/VX_stream_xbar.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, hw/rtl/VX_socket.sv,
@@ -171,7 +171,6 @@ tests:
   # sw/common/tcu_desc_ref.h, with a coverage check per mode, major and size.
   - id: hw-tcu-tbuf
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-tcu-tbuf"
     touches: [hw/rtl/tcu/VX_tcu_tbuf.sv, hw/rtl/tcu/VX_tcu_abuf.sv, hw/rtl/tcu/VX_tcu_bbuf.sv,
               hw/rtl/tcu/VX_tcu_smem_addr.sv, hw/rtl/tcu/VX_tcu_pkg.sv, hw/rtl/VX_gpu_pkg.sv,
@@ -208,7 +207,6 @@ tests:
   # the throughput of 4 KB copies, aligned and misaligned, at both read latencies.
   - id: hw-dxa-bulk
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-dxa-bulk"
     touches: &dxa_bulk_bench_touches [hw/rtl/dxa, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
               hw/rtl/dlmem/VX_dlmem_pkg.sv, hw/unittest/dxa_core, hw/unittest/Makefile,
@@ -218,38 +216,26 @@ tests:
   # multicast vectors (masks 0b11 and 0b1010, a multicast global bulk load) run.
   - id: hw-dxa-bulk-mc
     via: script
-    xlen: [64]
-    run: "make -C hw/unittest/dxa_core clean && make -C hw/unittest/dxa_core CONFIGS='-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4' && make -C hw/unittest/dxa_core run CONFIGS='-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4' && make -C hw/unittest/dxa_core clean"
+    run: "make -C hw/unittest/dxa_core clean && make -C hw/unittest/dxa_core CONFIGS='-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4' && make -C hw/unittest/dxa_core run CONFIGS='-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4' && make -C hw/unittest/dxa_core clean"
     touches: *dxa_bulk_bench_touches
   # Float and inc/dec atomics (RV64 only): the float unit against amo_ref at
   # three latencies, the last-level cache bank and the local-memory banks with
   # the new ops (a float op at a bank aborts at the site assert), the DLMEM
   # endpoints and translation with the 5-bit op, then core and memory-unit lint.
-  # The DXA bench at 32 lanes with the H100 knob: a 256-byte local-memory
+  # The DXA bench at 32 lanes with the TCU: a 256-byte local-memory
   # word, every swizzle as two 128-byte rows per word, with a block base 128
   # bytes off a word.
   - id: hw-dxa-bulk-h100
     via: script
-    xlen: [64]
-    run: "make -C hw/unittest/dxa_core clean && make -C hw/unittest/dxa_core CONFIGS='-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_H100_ENABLE' && make -C hw/unittest/dxa_core run CONFIGS='-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_H100_ENABLE' && make -C hw/unittest/dxa_core clean"
-    touches: *dxa_bulk_bench_touches
-  # The bench with the H100 front end (no SM path): each worker pipelines its
-  # G->S copies, so streamed copies write disjoint bytes and complete in any
-  # order, the stores of one bulk group overlap, and a launch also empties the
-  # level-2 tensor-map cache, which reads the parameter window.
-  - id: hw-dxa-bulk-fe
-    via: script
-    xlen: [64]
-    run: "make -C hw/unittest/dxa_core clean && make -C hw/unittest/dxa_core CONFIGS='-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE' && make -C hw/unittest/dxa_core run CONFIGS='-DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE' && make -C hw/unittest/dxa_core clean"
+    run: "make -C hw/unittest/dxa_core clean && make -C hw/unittest/dxa_core CONFIGS='-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE' && make -C hw/unittest/dxa_core run CONFIGS='-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_EXT_TCU_ENABLE' && make -C hw/unittest/dxa_core clean"
     touches: *dxa_bulk_bench_touches
   - id: hw-fpamo
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-fpamo"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/dlmem, hw/rtl/core/VX_decode.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/syn/hardfloat.mk,
               third_party/hardfloat, sw/common/amo_ref.h, hw/unittest/amo_fpu,
-              hw/unittest/cache, hw/unittest/local_mem, hw/unittest/dlmem_ep,
+              hw/unittest/cache, hw/unittest/sm_sram, hw/unittest/dlmem_ep,
               hw/unittest/dlmem_xlate, hw/unittest/Makefile, hw/unittest/common.mk,
               tests/unittest/dlmem_ep]
   # The FPAMO golden model: hand vectors, then every row of the H100
@@ -307,7 +293,6 @@ tests:
   # equal to the encoder's map).
   - id: sw-dxa-tmap
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/dxa_tmap run"
     touches: [sw/common/dxa_tmap.h, sw/common/dxa_meta.h, sw/common/dxa_ref.h, sw/common/amo_ref.h,
               sw/runtime/include/dxa.h, tests/unittest/dxa_tmap]
@@ -320,7 +305,6 @@ tests:
   # PTX u32 saturation rule, and __logf / lg2.approx on 4096 H100 samples.
   - id: sw-cuda-fp
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/cuda_fp run"
     touches: [sw/common/vx_cuda_fp.h, tests/unittest/cuda_fp]
 # The wgmma descriptor golden: the PTX descriptor fields and asserts, the descriptors
@@ -334,14 +318,12 @@ tests:
   # The SimX twin of the bulk async-group unit, with the same cycle rules.
   - id: sw-bg-unit
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/bg_unit run"
     touches: [sim/simx/bg_unit.h, sim/simx/bg_unit.cpp, sim/simx/dxa/dxa_bg.h, sim/simx/Makefile,
               tests/unittest/bg_unit, tests/unittest/Makefile]
   # The SimX twin of the DXA descriptor cache's map entries, with one and two workers.
   - id: sw-dxa-tmap-core
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/dxa_tmap_core run"
     touches: [sim/simx/dxa, sim/simx/socket.cpp, sim/simx/decode.cpp, sim/simx/types.h, sim/simx/Makefile,
               sw/common/dxa_tmap.h, sw/common/dxa_ref.h, sw/common/dxa_meta.h, tests/unittest/dxa_tmap_core,
@@ -349,7 +331,6 @@ tests:
   # The SimX twin of the line reader at 4, 8 and 16 banks.
   - id: sw-dxa-bulk
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/dxa_bulk run"
     touches: [sim/simx/dxa, sim/simx/types.h, sim/simx/Makefile, tests/unittest/dxa_bulk, tests/unittest/Makefile]
   # DXA completion (RV64, DXA with mbarriers): the RTL completion unit in both
@@ -359,19 +340,17 @@ tests:
   # committed at the bank.
   - id: hw-dxa-completion
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-dxa-completion"
     touches: [hw/rtl/dxa, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem/VX_dlmem_pkg.sv,
               hw/rtl/libs/VX_fifo_queue.sv, hw/unittest/dxa_completion, hw/unittest/Makefile,
               sw/common/mbar_ref.h]
   - id: sw-dxa-compl
     via: script
-    xlen: [64]
     run: "make -C tests/unittest/dxa_compl run"
-    touches: [sim/simx/dxa, sim/simx/mem/local_mem, sim/simx/types.h, sim/simx/Makefile,
+    touches: [sim/simx/dxa, sim/simx/mem/sm_sram, sim/simx/types.h, sim/simx/Makefile,
               sim/simx/cta_dispatcher, sim/simx/barrier_unit, tests/unittest/dxa_compl,
               tests/unittest/Makefile, sw/common/mbar_ref.h]
-  # The H100 SM path (RV64, VX_CFG_H100_SM_ENABLE). Each RTL bench runs its SimX
+  # The SM's memory path. Each RTL bench runs its SimX
   # twin on the same cases; the shared-memory port and L1 timing CSVs must be
   # identical. The SM array's shared class: wavefronts over 4-B banks with
   # broadcast, atomic passes and every read's latency against
@@ -382,7 +361,6 @@ tests:
   # cp.async arrive from the copy unit's port beside an LSU op on one word.
   - id: hw-lmem-banks
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-lmem-banks"
     touches: &e12_smem_touches [hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lsu_mem_if.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/libs, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, hw/unittest/sm_sram, hw/unittest/Makefile,
@@ -390,8 +368,7 @@ tests:
               sw/common/mbar_ref.h, hw/rtl/cache/VX_amo_alu.sv]
   - id: sw-smem-bank
     via: script
-    xlen: [64]
-    run: "make -C tests/unittest/smem_bank run CONFIGS='-DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE'"
+    run: "make -C tests/unittest/smem_bank run CONFIGS='-DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE'"
     touches: *e12_smem_touches
   # Every client of the SM array's ports at once (row reads of TCU, DXA and
   # DSMEM, DXA row writes, one-lane atomics of DXA and DSMEM, LSU loads,
@@ -399,13 +376,11 @@ tests:
   # with non-default priority levels.
   - id: hw-sm-sram
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-sm-sram"
     touches: *e12_smem_touches
   - id: sw-sm-sram
     via: script
-    xlen: [64]
-    run: "make -C tests/unittest/smem_bank run CONFIGS='-DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE' OPTS='--unified --seed=11 --random=4000'"
+    run: "make -C tests/unittest/smem_bank run CONFIGS='-DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE' OPTS='--unified --seed=11 --random=4000'"
     touches: *e12_smem_touches
   # The SM's L1 on the unified array (VX_sm_l1 + VX_sm_sram): sector fills,
   # word-valid store allocate, in-set and age-list victims, atomic clears,
@@ -414,7 +389,6 @@ tests:
   # overlapped store/evict/fill hazards against a flat memory; both index hashes.
   - id: hw-cache-l1h100
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-l1h100"
     touches: &e12_l1_touches [hw/rtl/mem/VX_sm_l1.sv, hw/rtl/mem/VX_sm_l1_tags.sv, hw/rtl/mem/VX_sm_l1_slots.sv,
               hw/rtl/mem/VX_sm_sram.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h,
@@ -423,8 +397,7 @@ tests:
               tests/unittest/l1_sector, VX_config.toml]
   - id: sw-l1-sector
     via: script
-    xlen: [64]
-    run: "make -C tests/unittest/l1_sector run CONFIGS='-DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE'"
+    run: "make -C tests/unittest/l1_sector run CONFIGS='-DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE'"
     touches: *e12_l1_touches
   # The SM port: every leave cycle against sm_port_ref.h's SmEgressRef, each
   # stream's rate against its structural formula (one 32-B flit per cycle, a
@@ -435,15 +408,13 @@ tests:
   # also splits items into memory blocks).
   - id: hw-sm-port
     via: script
-    xlen: [64]
     run: "make -C hw/unittest run-sm-port"
     touches: &e12_port_touches [hw/rtl/mem/VX_sm_port.sv, hw/rtl/mem/VX_sm_ingress.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/dlmem/VX_dlmem_pkg.sv, hw/rtl/libs, sw/common/sm_port_ref.h, hw/unittest/sm_port,
               hw/unittest/Makefile, sim/simx/mem/sm_port.h, tests/unittest/sm_port, VX_config.toml]
   - id: sw-sm-port
     via: script
-    xlen: [64]
-    run: "make -C tests/unittest/sm_port run CONFIGS='-DVX_CFG_H100_SM_ENABLE -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_DLMEM_ENABLE'"
+    run: "make -C tests/unittest/sm_port run CONFIGS='-DVX_CFG_NUM_THREADS=32'"
     touches: *e12_port_touches
   # The on-chip network's link, packet format and the adapters to today's memory
   # bus: the link cycle for cycle against link_ref.h in RTL and SimX, the format
@@ -464,7 +435,7 @@ tests:
     run: "make -C hw/unittest run-noc-adapter"
     touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, hw/unittest/noc_adapter,
               hw/unittest/Makefile, VX_config.toml, sim/simx/mem/noc_adapter.h, sim/simx/mem/noc_link.h, tests/unittest/noc_adapter]
-  # The front end's PEs (benches and twins build with VX_CFG_H100_FE_ENABLE): the uniform
+  # The front end's PEs (benches and twins): the uniform
   # datapath (UR file, scoreboard UR mask, operand substitution, uniform PE) and the warp-op
   # unit, each bench's CSV equal to its SimX twin's, the twins equal to their goldens.
   - id: hw-uniform

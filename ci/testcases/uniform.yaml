@@ -1,11 +1,10 @@
-# Uniform registers of the H100 front end (VX_CFG_H100_FE_ENABLE): the per-warp UR file
+# Uniform registers of the H100 front end: the per-warp UR file
 # in the operand stage, R2UR/UR2R, the uniform ALU, S2UR and the UPFX operand prefix
 # that lets any ALU or FPU source slot read a UR. Results against sw/common/uniform_ref.h
 # and the GPR form of the same instruction; latencies from the units' structure.
 category: uniform
 defaults:
-  xlen: [64]
-  configs: "-DVX_CFG_H100_FE_ENABLE"
+  configs: ""
   tier: smoke
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_scoreboard.sv,
             hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_opc_unit.sv, hw/rtl/core/VX_csr_unit.sv,
@@ -21,22 +20,12 @@ tests:
     app: uniform_regs
     drivers: [simx, rtlsim]
     args: "-m a -n 128"
-  - id: ur-alu-x32
-    app: uniform_regs
-    xlen: [32]
-    drivers: [simx]
-    args: "-m a -n 128"
 
   # UPFX on every ALU, M and FPU class and every used slot: bit-exact with the GPR form,
   # and the prefixed block retires as many instructions as the plain one.
   - id: ur-operand
     app: uniform_regs
     drivers: [simx, rtlsim]
-    args: "-m o"
-  - id: ur-operand-x32
-    app: uniform_regs
-    xlen: [32]
-    drivers: [simx]
     args: "-m o"
 
   # Dependent U-ALU chain, S2UR -> consumer, back-to-back S2URs of one and of two warps:
@@ -55,7 +44,6 @@ tests:
   - id: parity-ur
     check: model_parity
     app: uniform_regs
-    xlen: [64]
     args: "-m x"
 
   # Configurations the front end refuses: a UR count other than 64 (one register per 6-bit index),

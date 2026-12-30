@@ -61,16 +61,8 @@ void warp_t::reset() {
 
 Scheduler::Scheduler(const SimContext& ctx, const char* name, Core* core)
     : SimObject<Scheduler>(ctx, name)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     , UnlockIn(NUM_UNLOCKS, SimChannel<uint32_t>(this))
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     , MbarUnlockIn(this)
-#else
-#line 63
-#endif
-#else
-#line 66
-#endif
     , core_(core)
     , warps_(VX_CFG_NUM_WARPS, VX_CFG_NUM_THREADS)
     , ipdom_size_(VX_CFG_NUM_THREADS - 1)
@@ -88,12 +80,8 @@ Scheduler::Scheduler(const SimContext& ctx, const char* name, Core* core)
 #ifdef VX_CFG_EXT_RASTER_ENABLE
   fwd_is_fragment_.assign(VX_CFG_NUM_WARPS, false);
 #endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   UnlockIn.emplace_back(this);
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-#line 88
-#else
-#line 83
 #endif
 }
 
@@ -125,7 +113,6 @@ void Scheduler::on_reset() {
   // their do_reset() directly.
 }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 void Scheduler::on_tick() {
   bool busy = false;
   for (auto& in : UnlockIn) {
@@ -142,7 +129,6 @@ void Scheduler::on_tick() {
     }
     busy |= (in.size() != 0);
   }
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   while (!MbarUnlockIn.empty()) {
     const auto& mask = MbarUnlockIn.peek();
     for (uint32_t wid = 0; wid < VX_CFG_NUM_WARPS; ++wid) {
@@ -158,17 +144,10 @@ void Scheduler::on_tick() {
     MbarUnlockIn.pop();
   }
   busy |= (MbarUnlockIn.size() != 0);
-#else
-#line 130
-#endif
   if (!busy) {
     this->tick_sleep();
   }
 }
-#endif
-#ifndef VX_CFG_EXT_MBAR_ENABLE
-#line 135
-#endif
 
 void Scheduler::activate_warp(uint32_t wid, const cta_warp_record_t& rec) {
   auto& warp = warps_[wid];
@@ -199,9 +178,7 @@ void Scheduler::activate_warp(uint32_t wid, const cta_warp_record_t& rec) {
   warp.cta_csrs.entry         = rec.entry;
   warp.cta_csrs.lmem_addr     = rec.lmem_addr;
   warp.cta_csrs.cluster_size  = rec.cluster_size;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   warp.cta_csrs.cluster_rank  = rec.cluster_rank;
-#endif
 
   while (!warp.ipdom_stack.empty()) warp.ipdom_stack.pop();
 
@@ -228,13 +205,11 @@ void Scheduler::dispatch_cta() {
   if (cta_dispatcher_->step(active_warps_, &wid, &rec)) {
     activate_warp(wid, rec);
   }
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t slot;
   CbarSlot info;
   if (cta_dispatcher_->take_cbar_wr(&slot, &info)) {
     barrier_unit_->slot_admit(slot, info);
   }
-#endif
 }
 
 instr_trace_t* Scheduler::schedule(const WarpMask& warp_mask) {
@@ -361,13 +336,9 @@ bool Scheduler::setTmask(uint32_t wid, const ThreadMask& tmask) {
       ++fwd_retired_;
     }
 #endif
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     barrier_unit_->warp_exit(wid, cta_dispatcher_->warp_slot(wid));
     if (auto done = cta_dispatcher_->warp_done(wid))
       barrier_unit_->send_cta_done(*done);
-#else
-    cta_dispatcher_->warp_done(wid);
-#endif
     return false;
   }
   return true;

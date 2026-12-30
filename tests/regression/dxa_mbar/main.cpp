@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
   uint64_t nw = 0, nt = 0, lmem_cap = 0, isa = 0;
   CHECK(vx_device_query(dev, VX_CAPS_NUM_WARPS,      &nw));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_THREADS,    &nt));
-  CHECK(vx_device_query(dev, VX_CAPS_LOCAL_MEM_SIZE, &lmem_cap));
+  CHECK(vx_device_query(dev, VX_CAPS_SMEM_PER_BLOCK_OPTIN, &lmem_cap));
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS,      &isa));
 
   if (!(isa & VX_ISA_EXT_DLMEM) || !(isa & VX_ISA_STD_A) || !(isa & VX_ISA_EXT_DXA)) {
@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
   const uint32_t pbank     = (copies > 1) ? mbank : (probe_off / sizeof(uint64_t)) % nb;
   const uint32_t scr_off   = (LM_TILE + copies * box + row - 1) / row * row;
   uint64_t lmem_bytes      = (uint64_t)scr_off + (uint64_t)(contend + 1) * row;
-  // retired: the block takes all of local memory, so the next one reuses its slot.
+  // retired: the block takes all the shared memory a block may have, so the next one reuses its slot.
   if (neg == NEG_RETIRED)
     lmem_bytes = lmem_cap;
   const uint32_t stride = (uint32_t)((lmem_bytes + VX_CFG_MEM_BLOCK_SIZE - 1) / VX_CFG_MEM_BLOCK_SIZE

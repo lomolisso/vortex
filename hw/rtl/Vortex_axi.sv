@@ -94,6 +94,12 @@ module Vortex_axi import VX_gpu_pkg::*; #(
     localparam VX_MEM_TAG_A_WIDTH  = VX_MEM_TAG_WIDTH + `MAX(SUB_LDATAW, 0);
     localparam VX_MEM_ADDR_A_WIDTH = VX_MEM_ADDR_WIDTH - SUB_LDATAW;
 
+    // Read IDs per port when the tag does not fit the AXI ID (debug builds). A
+    // platform with fewer ID bits than that gets every ID it has.
+    localparam MAX_FILLS  = VX_MEM_MAX_FILLS * `UP(VX_MEM_DATA_WIDTH / AXI_DATA_WIDTH);
+    localparam TID_BITS   = AXI_TID_WIDTH - `CLOG2(VX_MEM_PORTS);
+    localparam NUM_RD_IDS = 1 << `MIN(TID_BITS, `CLOG2(MAX_FILLS));
+
     `STATIC_ASSERT (`IS_POW2(`VX_CFG_DRAM_CHANNELS), ("invalid parameter"))
     `STATIC_ASSERT (`VX_MEM_STACK_BASE_ADDR < `VX_CFG_GLOBAL_MEM_SIZE, ("the stack must lie in global memory"))
 `ifdef VX_CFG_XLEN_64
@@ -212,6 +218,7 @@ module Vortex_axi import VX_gpu_pkg::*; #(
         .NUM_BANKS_OUT  (AXI_NUM_BANKS),
         .INTERLEAVE     (`VX_CFG_DRAM_INTERLEAVE),
         .BANK_SEL_SHIFT (`VX_CFG_DRAM_INTERLEAVE_SHIFT),
+        .TAG_BUFFER_SIZE(NUM_RD_IDS),
         .REQ_OUT_BUF    ((VX_MEM_PORTS > 1) ? 2 : 0),
         .RSP_OUT_BUF    ((VX_MEM_PORTS > 1 || AXI_NUM_BANKS > 1) ? 2 : 0)
     ) axi_adapter (

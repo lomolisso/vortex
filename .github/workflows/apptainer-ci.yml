@@ -66,7 +66,7 @@ jobs:
       - name: Setup third party
         run: make -C third_party > /dev/null
 
-  # Build + a representative pytest smoke (regression on simx, xlen 32) inside
+  # Build + a representative pytest smoke (regression on simx) inside
   # the container.
   smoke:
     needs: [container, setup]
@@ -97,8 +97,8 @@ jobs:
             --env CCACHE_DISABLE=1 \
             miscs/apptainer/vortex.sif bash <<'EOF'
               set -e
-              mkdir -p build32 && cd build32
-              ../configure --tooldir=$APPTAINER_TOOLDIR --xlen=32
+              mkdir -p build64 && cd build64
+              ../configure --tooldir=$APPTAINER_TOOLDIR --xlen=64
               make software -s
               # Build only the regression category the smoke actually runs.
               # `make tests` also builds the opencl category, which links
@@ -106,7 +106,7 @@ jobs:
               # in the container -- and the smoke never runs those tests.
               make -C tests regression -s
               chmod -R +x .
-              VX_XLEN=32 python3 -m pytest ci -m "regression and simx" --strict-markers -v
+              VX_XLEN=64 python3 -m pytest ci -m "regression and simx" --strict-markers -v
           EOF
 
   complete:

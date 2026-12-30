@@ -73,10 +73,6 @@ using namespace vortex::smem_bank_ref;
     exit(-1);                                                   \
   } while (false)
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "smem_bank tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 const char* kernel_file = "kernel.vxbin";
 int  mode = 0;
 bool check_free = false;
@@ -124,11 +120,7 @@ static SmemCfg knob_cfg() {
   SmemCfg c;
   c.banks      = VX_CFG_LMEM_NUM_BANKS;
   c.bank_bytes = VX_CFG_LMEM_BANK_BYTES;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   c.pipe       = smem_pipe_stages(VX_CFG_NUM_OPCS, true);
-#else
-  c.pipe       = smem_pipe_stages(VX_CFG_NUM_OPCS, false);
-#endif
   return c;
 }
 

@@ -383,11 +383,7 @@ public:
     if (opts_.mode == "rl" || opts_.mode == "all") {
       this->run_rl();
     }
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     if (opts_.mode == "mbar" || opts_.mode == "all") {
-  #else
-    if (opts_.mode == "mbar") {
-  #endif
       this->run_mbar();
     }
     if (opts_.mode == "mbar-remote") {
@@ -452,12 +448,10 @@ private:
   // marked later keeps the opcode drawn here).
   Bits rand_attr() {
     Bits at = this->rand_bits(attr_w_);
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     const uint64_t op = get_bits(at, kAttrAmoOp, kAmoOpBits);
     if (op >= kMbarArrive && op <= kMbarTryWait) {
       set_bits(at, kAttrAmoOp + 3, 1, 0);
     }
-  #endif
     return at;
   }
 
@@ -754,7 +748,7 @@ private:
       }
       set_bits(t->wr_stride, 0, lmem_log_ + 1, wr_stride_);
     }
-  #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+  #ifdef VX_CFG_EXT_DXA_ENABLE
     dxa_slot_ = below(nw_);
     set_bits(t->dxa_rd_slot, 0, nw_w_, dxa_slot_);
   #endif
@@ -765,7 +759,7 @@ private:
     for (uint32_t b = 0; b < nb_; ++b) {
       const auto& o = offer_[b];
       set_bits(t->in_valid, b, 1, o.has_value());
-  #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+  #ifdef VX_CFG_EXT_DXA_ENABLE
       set_bits(t->in_pfence, b, 1, o.has_value() && o->pfence);
   #endif
       set_bits(t->out_ready, b, 1, ready_[b]);
@@ -893,7 +887,7 @@ private:
         this->fail(strf("slot_base[%u] = 0x%" PRIx64 ", expected 0x%" PRIx64, s, got, want));
       }
     }
-  #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+  #ifdef VX_CFG_EXT_DXA_ENABLE
     // The DXA read port: any slot's row, the same bases and stride.
     {
       const TblRow& row = rows_[dxa_slot_];
@@ -1096,7 +1090,7 @@ private:
         if (in_ready) {
           o->entry_cycle = cycle_;
           o->tag_eff = get_field(t->in_tag_eff, b * tag_w_, tag_w_);
-          if (get_bits(o->tag_eff, 0, 1) != o->fence || get_bits(o->tag_eff, 1, 1) != o->rl) {
+          if (get_bits(t->in_fence_eff, b, 1) != o->fence || get_bits(t->in_rl_eff, b, 1) != o->rl) {
             this->fail(strf("block %u: merged tag lost the fence or release bit", b));
           }
           this->expect(*o);
@@ -1288,7 +1282,7 @@ private:
     std::printf("random: %" PRIu64 " cycles, %" PRIu64 " requests in, %" PRIu64 " out, %" PRIu64 " fences, "
                 "%" PRIu64 " row writes, %" PRIu64 " stalled output cycles, max occupancy %zu\n",
                 cycle_, n_in_, n_out_, n_fence_, n_writes_, n_stall_, max_occ_);
-  #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+  #ifdef VX_CFG_EXT_DXA_ENABLE
     std::printf("random: %" PRIu64 " DXA port reads of a written row\n", n_dxa_reads_);
   #endif
     std::printf("random: %" PRIu64 " fences held for %" PRIu64 " cycles, %" PRIu64 " right behind their warp's "
@@ -1357,14 +1351,14 @@ private:
   void run_directed() {
 #if XLATE_HAVE_VECTORS
     using namespace dlmem_xlate_vec;
-    if (kDlmemBase != cfg_.dlmem_base || kLmemBase != cfg_.lmem_base) {
-      this->fail("the vector table's DLMEM/LMEM bases differ from VX_types.h");
+    if (cfg_.dlmem_base - cfg_.lmem_base != kDlmemBase - kLmemBase) {
+      this->fail("the distance of the DLMEM and LMEM bases differs from the vector table's");
       return;
     }
     uint32_t ran = 0, skipped = 0;
     lane0_ = true;
     for (uint32_t n = 0; n < kNumVectors; ++n) {
-      const Vector& v = kVectors[n];
+      const Vector v = rebase(kVectors[n], cfg_.dlmem_base);
       const Shape& sh = kShapes[v.shape];
       ref::Cfg vc = cfg_;
       vc.ncc         = sh.ncc;
@@ -1588,7 +1582,7 @@ private:
       std::printf("fence: a store-flagged fence counted no local access\n");
     }
 
-  #if defined(VX_CFG_EXT_DXA_ENABLE) && defined(VX_CFG_EXT_MBAR_ENABLE)
+  #ifdef VX_CFG_EXT_DXA_ENABLE
     // A proxy fence behind a plain local store whose commit is withheld, and
     // a load of another warp behind it: held as a fence is, then taken in the
     // cycle lmem_acc_drained rises and answered by the stage a cycle later,
@@ -1826,7 +1820,6 @@ private:
   // held behind its warp's earlier local access like a release AMO, and the
   // other ops are not.
   void run_mbar() {
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     this->drain();
     this->rl_table(false);
     const uint32_t w = 0;
@@ -1859,13 +1852,9 @@ private:
                   kMbarArrive + 1, kMbarArrive + 4);
     this->rl_case("plain local-memory store, then an arrive", false, cfg_.lmem_base + 16, w, w2, 0,
                   kMbarArrive, kMbarArrive + 3);
-  #else
-    this->fail("mbar mode needs an mbarrier build");
-  #endif
   }
 
   void run_mbar_remote() {
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     if (ncc_ < 2 || maxc_ < 2) {
       this->fail("mbar-remote mode needs a cluster of at least two cores");
       return;
@@ -1886,7 +1875,8 @@ private:
         q.mask = ref::low_mask(nl_);
         q.rl = rl;
         for (uint32_t i = 0; i < nl_; ++i) {
-          q.addr[i] = (rank1 + 8 * i) >> 3;
+          // The table's slots hold 64 bytes.
+          q.addr[i] = (rank1 + 8 * (i % 8)) >> 3;
           set_bits(q.attr[i], attr_local_pos_, 1, 0);
         }
         this->mark_mbar(q, op);
@@ -1917,14 +1907,10 @@ private:
                   kMbarArrive + 1, true);
     this->rl_case("remote store, then a remote arrive and expect_tx", true, rank1 + 8, 0, w2, 0, kMbarArrive,
                   kMbarExpectTx, true);
-  #else
-    this->fail("mbar modes need an mbarrier build");
-  #endif
   }
 
   // One mbarrier op on a global or a remote lane; the build's assert must abort.
   void run_mbar_neg(bool remote, uint32_t op) {
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     const bool two = (ncc_ >= 2 && maxc_ >= 2);
     if (remote && !two) {
       this->fail("mbar-remote-wait modes need a cluster of at least two cores");
@@ -1941,17 +1927,11 @@ private:
     std::fflush(stdout);
     this->offer_all({q}, 6);
     this->fail("the mbarrier op on a " + std::string(remote ? "remote" : "global") + " lane did not abort the run");
-  #else
-    (void)remote;
-    (void)op;
-    this->fail("mbar modes need an mbarrier build");
-  #endif
   }
 
   // A wait on rank 1 of a row whose rank 1 is another slot of this core: the
   // lane stays local, and the stage's assert must abort.
   void run_mbar_samecore_wait() {
-  #ifdef VX_CFG_EXT_MBAR_ENABLE
     TblRow r;
     r.k = 2;
     r.peers.assign(maxc_, ref::Peer{my_core_, 0});
@@ -1968,9 +1948,6 @@ private:
     std::fflush(stdout);
     this->offer_all({q}, 6);
     this->fail("the wait on another block of the same core did not abort the run");
-  #else
-    this->fail("mbar modes need an mbarrier build");
-  #endif
   }
 
   ///////////////////////////////////////////////////////////////////////////

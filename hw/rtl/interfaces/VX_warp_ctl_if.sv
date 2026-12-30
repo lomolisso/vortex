@@ -40,17 +40,13 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
     // the CUDA __syncthreads / OpenCL barrier(CLK_LOCAL_MEM_FENCE) contract.
     wire lsu_sched_drained;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Valid with bar_addr: the phase read targets the slot's cluster barrier.
     wire bar_cluster;
     // Per warp: no remote DLMEM access in flight and every local access committed.
     wire [`VX_CFG_NUM_WARPS-1:0] dlmem_drained;
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // Per warp: no cp.async copy or arrive, nor a bulk_group source read, left; an exit
     // waits for it, a barrier does not.
     wire [`VX_CFG_NUM_WARPS-1:0] cpa_idle;
-`endif
 
     // Return IPDOM stack address
     wire [NW_WIDTH-1:0] dvstack_wid;
@@ -81,13 +77,9 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
 
         input  warp_pending_alm_empty,
         input  lsu_sched_drained,
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         output bar_cluster,
         input  dlmem_drained,
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         input  cpa_idle,
-    `endif
 
         output dvstack_wid,
         input  dvstack_ptr
@@ -114,13 +106,9 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
 
         output warp_pending_alm_empty,
         output lsu_sched_drained,
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         input  bar_cluster,
         output dlmem_drained,
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         output cpa_idle,
-    `endif
 
         input dvstack_wid,
         output dvstack_ptr

@@ -57,9 +57,7 @@ struct cta_csrs_t {
   uint64_t entry;
   uint64_t lmem_addr;
   uint32_t cluster_size;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t cluster_rank;
-#endif
 
   cta_csrs_t()
     : cta_id(0)
@@ -68,9 +66,7 @@ struct cta_csrs_t {
     , entry(0)
     , lmem_addr(0)
     , cluster_size(1)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     , cluster_rank(0)
-#endif
   {
     thread_idx[0] = thread_idx[1] = thread_idx[2] = 0;
     block_idx[0]  = block_idx[1]  = block_idx[2]  = 0;
@@ -120,35 +116,21 @@ struct warp_t {
 // live here.
 class Scheduler : public SimObject<Scheduler> {
 public:
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Per LSU block: the warp of an acquire AMO whose result has committed; then,
   // with wgmma groups, per TCU block: the warp whose wait_group is satisfied.
   std::vector<SimChannel<uint32_t>> UnlockIn;
-#if defined(VX_CFG_EXT_MBAR_ENABLE) && defined(VX_CFG_TCU_WGMMA_ENABLE)
+#ifdef VX_CFG_EXT_TCU_ENABLE
   static constexpr uint32_t NUM_UNLOCKS = 2 * VX_CFG_NUM_LSU_BLOCKS + VX_CFG_NUM_TCU_BLOCKS;
-#elif defined(VX_CFG_EXT_MBAR_ENABLE)
-  static constexpr uint32_t NUM_UNLOCKS = 2 * VX_CFG_NUM_LSU_BLOCKS;
 #else
-#line 130
-  static constexpr uint32_t NUM_UNLOCKS = VX_CFG_NUM_LSU_BLOCKS;
+  static constexpr uint32_t NUM_UNLOCKS = 2 * VX_CFG_NUM_LSU_BLOCKS;
 #endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // Last, per LSU block: the warp whose cp.async wait_group is satisfied.
   static constexpr uint32_t CPA_UNLOCK_BASE = NUM_UNLOCKS - VX_CFG_NUM_LSU_BLOCKS;
   // The warps the mbarrier waiter table releases, already past their stall register.
   SimChannel<WarpMask> MbarUnlockIn;
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // After the others: the warp whose bulk wait_group is satisfied.
   static constexpr uint32_t BG_UNLOCK = NUM_UNLOCKS;
-#else
-#line 133
-#endif
-#else
-#line 135
-#endif
-#line 134
-#else
-#line 136
 #endif
 
   Scheduler(const SimContext& ctx, const char* name, Core* core);
@@ -169,10 +151,8 @@ public:
 
   CtaDispatcher* cta_dispatcher() const { return cta_dispatcher_.get(); }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // The dispatcher's peer-row output, passed up for the core to bind.
   SimChannel<dlmem_ref::RowWrite>& peer_wr_out() { return cta_dispatcher_->PeerWrOut; }
-#endif
 
 #ifdef VX_CFG_EXT_RASTER_ENABLE
   // ----- Fragment Work Distributor (FWD) -----
@@ -230,9 +210,7 @@ public:
 
 protected:
   void on_reset();
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   void on_tick();
-#endif
 
 private:
   struct wspawn_t {

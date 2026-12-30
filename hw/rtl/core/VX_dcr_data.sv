@@ -28,11 +28,9 @@ module VX_dcr_data import VX_gpu_pkg::*; #(
 
     // DCR-triggered cache flush
     VX_dcr_flush_if.master  dcr_flush_if
-`ifdef VX_CFG_H100_SM_ENABLE
     ,
     // The SM array's split for the current launch
     output smem_cfg_t       smem_cfg
-`endif
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
@@ -124,7 +122,6 @@ module VX_dcr_data import VX_gpu_pkg::*; #(
     assign dcr_bus_if.rsp_valid = rsp_valid_r;
     assign dcr_bus_if.rsp_data  = rsp_data_r;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // The KMU's launch DCRs, kept here as the KMU keeps them, for the cluster identity CSRs.
     reg [2:0][CLUSTER_SIZE_W-1:0] cluster_dim_r;
     reg [`VX_CFG_LMEM_LOG_SIZE:0] lmem_size_r;
@@ -152,9 +149,7 @@ module VX_dcr_data import VX_gpu_pkg::*; #(
     assign dcr_csr_if.cluster_dim      = cluster_dim_r;
     assign dcr_csr_if.lmem_size        = lmem_size_r;
     assign dcr_csr_if.cluster_explicit = cluster_explicit_r;
-`endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // A new split may only be written while the SM is idle and its L1 drained (the runtime writes it between launches).
     localparam S_W = `CLOG2(`VX_CFG_SM_SRAM_BYTES + 1);
     localparam L1_AVAIL_BYTES = `VX_CFG_SM_SRAM_BYTES - `VX_CFG_L1_RESERVE_BYTES;
@@ -185,7 +180,6 @@ module VX_dcr_data import VX_gpu_pkg::*; #(
                                         && (smem_cfg_s % S_W'(SM_SRAM_ROW_BYTES)) == 0),
                     ("%t: *** %s invalid shared-memory split 0x%0h", $time, INSTANCE_ID, dcr_bus_if.req_data.data))
     assign smem_cfg = smem_cfg_r;
-`endif
 
 `ifdef DBG_TRACE_PIPELINE
     always @(posedge clk) begin

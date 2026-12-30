@@ -33,17 +33,9 @@
 using namespace vortex;
 using namespace sm_port_cases;
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "the sm_port twin tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t BLOCK = VX_CFG_MEM_BLOCK_SIZE;
 constexpr uint32_t NSRC  = 2;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 constexpr bool DLMEM = true;
-#else
-constexpr bool DLMEM = false;
-#endif
 
 static_assert(LINE % BLOCK == 0, "an SM port line is whole memory blocks");
 
@@ -103,9 +95,7 @@ private:
     Rates r;
     std::deque<std::pair<uint64_t, MemRsp>> mem_rsp;
     std::deque<uint32_t> served;
-    #ifdef VX_CFG_EXT_DLMEM_ENABLE
     uint32_t rsp_tag = 0;
-    #endif
     uint32_t tag = 1;
     uint64_t last_uuid = 0;
     size_t next[NSRC] = {};
@@ -122,7 +112,6 @@ private:
         port->MemRspIn.send(mem_rsp.front().second, 0);
         mem_rsp.pop_front();
       }
-    #ifdef VX_CFG_EXT_DLMEM_ENABLE
       if (s.dsm_req && port->DsmReqIn.empty()) {
         DlmemReqPkt p;
         p.tag = tag & 0xff;
@@ -146,7 +135,6 @@ private:
         DlmemReqPkt p;
         port->ArrReqIn.send(p, 0);
       }
-    #endif
       platform.tick();
       while (!port->MemReqOut.empty()) {
         MemReq q = port->MemReqOut.peek();
@@ -173,7 +161,6 @@ private:
           port->SrcRspOut.at(i).pop();
         }
       }
-    #ifdef VX_CFG_EXT_DLMEM_ENABLE
       while (!port->DsmReqOut.empty()) {
         if (win) r.dsm_req += 1;
         port->DsmReqOut.pop();
@@ -189,7 +176,6 @@ private:
           r.arr_msgs += 1;
         port->ArrReqOut.pop();
       }
-    #endif
     }
     for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.dsm_req, &r.dsm_rsp, &r.fill_sectors, &r.arr_msgs})
       *v /= WINDOW;

@@ -351,7 +351,6 @@ int main(int argc, char** argv) {
         fail("bulk reduce word " + std::to_string(i));
     }
   } else if (opt_kernel == K_VISIBLE_L1) {
-#if VX_CFG_H100_SM_ENABLED && VX_CFG_H100_FE_ENABLED
     std::printf("L1 visibility: issuing lane %u of %lu, %u-byte bulk stores over L1-resident lines\n", lane, nt,
                 VL1_WBYTES);
     launch(arg, 1, (uint32_t)nt, out, dump);
@@ -392,9 +391,6 @@ int main(int argc, char** argv) {
       if (g[i] != want)
         fail("visibility buffer word " + std::to_string(i));
     }
-#else
-    fail("-k3 needs the H100 SM path and the front end (VX_CFG_H100_SM_ENABLE, VX_CFG_H100_FE_ENABLE)");
-#endif
   } else {
     const uint32_t threads = (uint32_t)nt * opt_warps;
     for (uint32_t c = 0; c < C_COUNT; ++c) {

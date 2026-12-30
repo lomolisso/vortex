@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // An SM port's line requests as memory-block requests: one block request per
@@ -218,4 +216,3 @@ module VX_sm_mem_adapter import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif // VX_CFG_H100_SM_ENABLE

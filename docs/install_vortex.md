@@ -27,7 +27,7 @@
    $ cd vortex
    $ mkdir -p build
    $ cd build
-   $ ../configure --xlen=32 --tooldir=$HOME/tools
+   $ ../configure --xlen=64 --tooldir=$HOME/tools
    $ ./ci/toolchain_install.sh
    $ make -s
    $ make install
@@ -40,7 +40,7 @@
    sourcing is required and multiple Vortex trees can coexist on one
    machine without a global `~/.bashrc` clobber.
 
-   Useful configure options: `--xlen={32,64}` selects the ISA width and
+   Useful configure options: `--xlen=64` is the only supported ISA width and
    `--prefix=<path>` the install location. Two SimX build knobs are plain
    config defines, passed like any `VX_CFG_*` option through `CONFIGS`:
    `-DSIMX_MT=<T>` runs the simulator on `T` host threads (default: serial
@@ -113,7 +113,7 @@ Note: depending on the system, some of the toolchain may need to be recompiled f
    $ cd vortex
    $ mkdir -p build
    $ cd build
-   $ ../configure --xlen=32 --tooldir=$HOME/tools
+   $ ../configure --xlen=64 --tooldir=$HOME/tools
    $ ./ci/toolchain_install.sh
    $ make -s
    $ make install

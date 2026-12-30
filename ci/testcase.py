@@ -7,20 +7,19 @@ dependency (only PyYAML), so the lightweight ci.yml plan job and the pytest
 harness (ci/test_runner.py) both build on it. See docs/designs/continuous_integration.md.
 
 A *case* (class Spec) is one declarative test. A testcases file lists entries per
-category; an entry with `drivers: [...]` expands to one case per driver. `xlen` is
-an outer dimension — cases are filtered against the ambient build tree's XLEN,
-never expanded here (build32/ and build64/ are separate trees).
+category; an entry with `drivers: [...]` expands to one case per driver. The GPU is XLEN 64
+only; `xlen` still filters cases against the ambient build tree's XLEN.
+Cases of deleted designs are kept in ci/testcases/retired/, which is not loaded.
 
   testcase.py lint
       validate every case; exit non-zero on any error
-  testcase.py matrix [--drivers=simx,rtlsim] [--tier=smoke,full] [--xlen=32] [--changed-from=REF]
+  testcase.py matrix [--drivers=simx,rtlsim] [--tier=smoke,full] [--changed-from=REF]
       JSON (category x driver x xlen) cells for the GitHub matrix
   testcase.py select --changed-from=REF
       categories whose touches[] intersect the diff (path-scaling)
 """
 
 import argparse
-import copy
 import glob
 import json
 import os
@@ -38,7 +37,7 @@ _DRIVER_TO_MARKER = {"xrt": "xrtsim", "opae": "opaesim"}
 _DRIVER_TO_SIMDIR = {"simx": "simx", "rtlsim": "rtlsim", "xrt": "xrtsim", "opae": "opaesim"}
 VALID_DRIVERS = set(_DRIVER_TO_SIMDIR)
 VALID_VIA = {"blackbox", "make-run", "script"}
-VALID_CHECK = {"model_parity", "perf_gate"}
+VALID_CHECK = {"model_parity"}
 
 # Tiers that must be asked for BY NAME. An empty --tier means "everything" (the
 # nightly), and everything is what ci.yml's matrix can run as a CELL -- these
@@ -73,7 +72,7 @@ class Spec:
         self.tier = entry.get("tier", defaults.get("tier", "smoke"))
         self.needs = list(entry.get("needs", defaults.get("needs", [])))
         self.touches = list(entry.get("touches", defaults.get("touches", [])))
-        self.xlens = [int(x) for x in entry.get("xlen", defaults.get("xlen", [32, 64]))]
+        self.xlens = [int(x) for x in entry.get("xlen", defaults.get("xlen", [64]))]
         self.configs = _merge_configs(defaults.get("configs", ""), entry)
         # Known-issue marker: a non-empty reason flags this case as a tracked
         # expected-failure (pytest xfail). The case still runs and reports, but
@@ -86,16 +85,6 @@ class Spec:
         # driver (it elaborates the RTL, so build/matrix placement is right) and
         # the runner drives simx as the second leg itself.
         self.check = entry.get("check", "")
-        # The check gates are validated against RV32 rtlsim, so they are pinned
-        # to xlen 32 whatever the category file's default (which still governs
-        # that file's functional cases): 64-bit coverage cannot creep in per file.
-        # A model_parity case may opt in with its OWN `xlen`, for a feature that
-        # exists only at XLEN 64; a file default never un-pins. perf_gate stays
-        # at 32 (lint rejects an entry-level xlen there), its baselines are RV32.
-        self.entry_xlen = "xlen" in entry
-        if self.check == "perf_gate" or (self.check == "model_parity"
-                                         and not self.entry_xlen):
-            self.xlens = [32]
         self.tolerance = float(entry.get("tolerance",
                                          defaults.get("tolerance", DEFAULT_PARITY_TOLERANCE)))
         self.authored_drivers = ("driver" in entry) or ("drivers" in entry)
@@ -201,45 +190,35 @@ def _shape_flags(shape):
     return flags
 
 
-def _expand_threads(entry):
-    """Expand `shape.threads: [a, b]` into one entry per warp width.
+class UniqueKeyLoader(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys, so a second `shape:` would silently
+    replace the first one."""
 
-    Cycle counts are strongly warp-width dependent — a benchmark can be healthy
-    at one width and regress (or not even render) at another — so a perf case
-    sweeps widths rather than pinning the default. Each width is its own case,
-    with its own baseline, so a regression at one width cannot hide behind
-    another. A scalar (or absent) `threads` is left alone.
-    """
-    threads = entry.get("shape", {}).get("threads")
-    if not isinstance(threads, list):
-        return [entry]
-    expanded = []
-    for nt in threads:
-        variant = copy.deepcopy(entry)
-        variant["shape"]["threads"] = nt
-        variant["id"] = "{}-nt{}".format(entry["id"], nt)
-        expanded.append(variant)
-    return expanded
+    def construct_mapping(self, node, deep=False):
+        keys = [k.value for k, _ in node.value if k.tag != "tag:yaml.org,2002:merge"]
+        for key in keys:
+            if keys.count(key) > 1:
+                raise ValueError("{}: key '{}' given twice".format(node.start_mark, key))
+        return super().construct_mapping(node, deep)
 
 
 def load_category(path):
     """Expand one testcases YAML file into concrete cases."""
     with open(path) as fh:
-        doc = yaml.safe_load(fh)
+        doc = yaml.load(fh, Loader=UniqueKeyLoader)
     category = doc["category"]
     defaults = doc.get("defaults", {})
     cases = []
-    for raw in doc.get("tests", []):
-        for entry in _expand_threads(raw):
-            # via:script cases may be driverless (host/synthesis); everything else
-            # has a driver or a drivers list. A check: case is never driver-expanded
-            # — it is one case pinned to rtlsim that runs both drivers itself.
-            if entry.get("check"):
-                drivers = ["rtlsim"]
-            else:
-                drivers = entry.get("drivers") or ([entry["driver"]] if "driver" in entry else [None])
-            for driver in drivers:
-                cases.append(Spec(category, entry, driver, defaults))
+    for entry in doc.get("tests", []):
+        # via:script cases may be driverless (host/synthesis); everything else
+        # has a driver or a drivers list. A check: case is never driver-expanded
+        # — it is one case pinned to rtlsim that runs both drivers itself.
+        if entry.get("check"):
+            drivers = ["rtlsim"]
+        else:
+            drivers = entry.get("drivers") or ([entry["driver"]] if "driver" in entry else [None])
+        for driver in drivers:
+            cases.append(Spec(category, entry, driver, defaults))
     return cases
 
 
@@ -249,8 +228,8 @@ def _reject_rtl_xrt_duplicates(cases):
     strictly contains rtlsim's: authoring the same (app, configs, shape, args)
     point on both buys runtime, not coverage. Suites that need the integration
     layer author the xrt leg; the cheap breadth sweep authors rtlsim. Checks
-    are exempt -- model_parity and perf_gate pin rtlsim as the cycle-truth
-    substrate, which is a role, not a coverage claim."""
+    are exempt -- model_parity pins rtlsim as the cycle-truth substrate, which
+    is a role, not a coverage claim."""
     seen = {}
     for c in cases:
         if c.check or c.driver not in ("rtlsim", "xrt"):
@@ -437,8 +416,8 @@ def cmd_lint(args):
     cases = load_all()
     errors, seen = [], {}
 
-    # A file is named after the SUITE it holds. A check (`perf_gate`,
-    # `model_parity`) is a marker carried by cases across many suites, never a
+    # A file is named after the SUITE it holds. A check
+    # (`model_parity`) is a marker carried by cases across many suites, never a
     # file or a category: a name collision would let a category rename decide
     # whether a gate runs at all.
     for path in sorted(glob.glob(os.path.join(TESTCASES_DIR, "*.yaml"))):
@@ -485,9 +464,6 @@ def cmd_lint(args):
                               "(the runner drives simx and rtlsim)".format(c.id))
             if not (0.0 < c.tolerance < 1.0):
                 errors.append("{}: tolerance must be in (0, 1)".format(c.id))
-            if c.check == "perf_gate" and c.entry_xlen:
-                errors.append("{}: perf_gate cases must not set xlen (the gate "
-                              "and its baselines are xlen 32)".format(c.id))
     if errors:
         for e in errors:
             sys.stderr.write("LINT ERROR: " + e + "\n")

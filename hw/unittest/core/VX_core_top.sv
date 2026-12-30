@@ -28,7 +28,6 @@ module VX_core_top import VX_gpu_pkg::*;
     input wire                              clk,
     input wire                              reset,
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // The SM's one bus of line requests and refills, sized as VX_core's.
     output wire                             dcache_req_valid,
     output wire                             dcache_req_rw,
@@ -43,21 +42,6 @@ module VX_core_top import VX_gpu_pkg::*;
     input wire  [DCACHE_MEM_DATA_SIZE*8-1:0] dcache_rsp_data,
     input wire  [SM_L1_MEM_TAG_WIDTH-1:0]   dcache_rsp_tag,
     output wire                             dcache_rsp_ready,
-`else
-    output wire [DCACHE_NUM_REQS-1:0]       dcache_req_valid,
-    output wire [DCACHE_NUM_REQS-1:0]       dcache_req_rw,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_WORD_SIZE-1:0] dcache_req_byteen,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_ADDR_WIDTH-1:0] dcache_req_addr,
-    output wire [DCACHE_NUM_REQS-1:0][MEM_ATTR_WIDTH-1:0] dcache_req_attr,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_WORD_SIZE*8-1:0] dcache_req_data,
-    output wire [DCACHE_NUM_REQS-1:0][DCACHE_TAG_WIDTH-1:0] dcache_req_tag,
-    input  wire [DCACHE_NUM_REQS-1:0]       dcache_req_ready,
-
-    input wire  [DCACHE_NUM_REQS-1:0]       dcache_rsp_valid,
-    input wire  [DCACHE_NUM_REQS-1:0][DCACHE_WORD_SIZE*8-1:0] dcache_rsp_data,
-    input wire  [DCACHE_NUM_REQS-1:0][DCACHE_TAG_WIDTH-1:0] dcache_rsp_tag,
-    output wire [DCACHE_NUM_REQS-1:0]       dcache_rsp_ready,
-`endif
 
     output wire                             icache_req_valid,
     output wire                             icache_req_rw,
@@ -76,13 +60,11 @@ module VX_core_top import VX_gpu_pkg::*;
     output wire [NB_WIDTH-1:0]              gbar_req_id,
     output wire [NC_WIDTH-1:0]              gbar_req_size_m1,
     output wire [NC_WIDTH-1:0]              gbar_req_core_id,
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // CTA_DONE events ride the same request bus
     output wire [1:0]                       gbar_req_kind,
     output wire [GANG_ID_W-1:0]             gbar_req_gang_id,
     output wire                             gbar_req_epoch,
     output wire [NW_WIDTH-1:0]              gbar_req_slot,
-`endif
     input wire                              gbar_req_ready,
     input wire                              gbar_rsp_valid,
     input wire [NB_WIDTH-1:0]               gbar_rsp_id,
@@ -105,20 +87,16 @@ module VX_core_top import VX_gpu_pkg::*;
     assign gbar_req_id              = gbar_bus_if.req_data.id;
     assign gbar_req_size_m1         = gbar_bus_if.req_data.size_m1;
     assign gbar_req_core_id         = gbar_bus_if.req_data.core_id;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign gbar_req_kind            = gbar_bus_if.req_data.kind;
     assign gbar_req_gang_id         = gbar_bus_if.req_data.gang_id;
     assign gbar_req_epoch           = gbar_bus_if.req_data.epoch;
     assign gbar_req_slot            = gbar_bus_if.req_data.slot;
-`endif
     assign gbar_bus_if.req_ready    = gbar_req_ready;
     assign gbar_bus_if.rsp_valid    = gbar_rsp_valid;
     assign gbar_bus_if.rsp_data.id  = gbar_rsp_id;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign gbar_bus_if.rsp_data.kind    = 1'b0;
     assign gbar_bus_if.rsp_data.gang_id = '0;
     assign gbar_bus_if.rsp_data.epoch   = 1'b0;
-`endif
     assign gbar_rsp_ready = gbar_bus_if.rsp_ready;
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
@@ -137,9 +115,7 @@ module VX_core_top import VX_gpu_pkg::*;
     assign dxa_lmem_bus_if.req_valid = 1'b0;
     assign dxa_lmem_bus_if.req_data  = '0;
     assign dxa_lmem_bus_if.rsp_ready = 1'b1;
-`ifdef VX_CFG_H100_SM_ENABLE
     `UNUSED_VAR ({dxa_lmem_bus_if.req_ready, dxa_lmem_bus_if.rsp_valid, dxa_lmem_bus_if.rsp_data})
-`endif
 `endif
 
     // Graphics cluster-bus tie-offs. VX_core exposes these interfaces to the
@@ -180,11 +156,8 @@ module VX_core_top import VX_gpu_pkg::*;
     assign kmu_bus_if.eop   = 1'b0;
     assign kmu_bus_if.dest  = '0;
     assign kmu_bus_if.data  = '0;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign kmu_bus_if.pin   = 1'b0;
-`endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A lone core has no DLMEM peers: the networks stay idle.
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
@@ -209,7 +182,6 @@ module VX_core_top import VX_gpu_pkg::*;
     assign dlmem_rsp_in_if.dst   = '0;
     `UNUSED_VAR (dlmem_req_in_if.ready)
     `UNUSED_VAR (dlmem_rsp_in_if.ready)
-`endif
 
     VX_dcr_bus_if dcr_bus_if();
 
@@ -219,7 +191,6 @@ module VX_core_top import VX_gpu_pkg::*;
     assign dcr_rsp_valid = dcr_bus_if.rsp_valid;
     assign dcr_rsp_data  = dcr_bus_if.rsp_data.data;
 
-`ifdef VX_CFG_H100_SM_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE (DCACHE_MEM_DATA_SIZE),
         .TAG_WIDTH (SM_L1_MEM_TAG_WIDTH)
@@ -238,28 +209,6 @@ module VX_core_top import VX_gpu_pkg::*;
     assign dcache_bus_if[0].rsp_data.tag = dcache_rsp_tag;
     assign dcache_bus_if[0].rsp_data.data = dcache_rsp_data;
     assign dcache_rsp_ready = dcache_bus_if[0].rsp_ready;
-`else
-    VX_mem_bus_if #(
-        .DATA_SIZE (DCACHE_WORD_SIZE),
-        .TAG_WIDTH (DCACHE_TAG_WIDTH)
-    ) dcache_bus_if[DCACHE_NUM_REQS]();
-
-    for (genvar i = 0; i < DCACHE_NUM_REQS; ++i) begin
-        assign dcache_req_valid[i] = dcache_bus_if[i].req_valid;
-        assign dcache_req_rw[i] = dcache_bus_if[i].req_data.rw;
-        assign dcache_req_byteen[i] = dcache_bus_if[i].req_data.byteen;
-        assign dcache_req_addr[i] = dcache_bus_if[i].req_data.addr;
-        assign dcache_req_attr[i] = dcache_bus_if[i].req_data.attr;
-        assign dcache_req_data[i] = dcache_bus_if[i].req_data.data;
-        assign dcache_req_tag[i] = dcache_bus_if[i].req_data.tag;
-        assign dcache_bus_if[i].req_ready = dcache_req_ready[i];
-
-        assign dcache_bus_if[i].rsp_valid = dcache_rsp_valid[i];
-        assign dcache_bus_if[i].rsp_data.tag = dcache_rsp_tag[i];
-        assign dcache_bus_if[i].rsp_data.data = dcache_rsp_data[i];
-        assign dcache_rsp_ready[i] = dcache_bus_if[i].rsp_ready;
-    end
-`endif
 
     VX_mem_bus_if #(
         .DATA_SIZE (ICACHE_WORD_SIZE),
@@ -321,7 +270,7 @@ module VX_core_top import VX_gpu_pkg::*;
         .dxa_req_bus_if (dxa_req_bus_if),
         .dxa_lmem_bus_if(dxa_lmem_bus_if),
     `endif
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         `UNUSED_PIN (dxa_slot_stride),
         .dxa_bg_compl_valid (1'b0),
         .dxa_bg_compl   ('0),
@@ -338,12 +287,10 @@ module VX_core_top import VX_gpu_pkg::*;
     `endif
 
         .kmu_bus_if     (kmu_bus_if),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .dlmem_req_out_if (dlmem_req_out_if),
         .dlmem_req_in_if  (dlmem_req_in_if),
         .dlmem_rsp_out_if (dlmem_rsp_out_if),
         .dlmem_rsp_in_if  (dlmem_rsp_in_if),
-    `endif
         .busy           (busy)
     );
 

@@ -16,16 +16,9 @@
 #include <memory>
 #include "types.h"
 #include "dxa_unit.h"
-#ifdef DXA_MBAR_ENABLE
 #include "dlmem/dlmem_types.h"
 #include "dxa_bg.h"
-#ifdef VX_CFG_H100_FE_ENABLE
 #include "tmap_l2.h"
-#endif
-#line 22
-#else
-#line 18
-#endif
 
 namespace vortex {
 
@@ -47,12 +40,8 @@ public:
     uint64_t lmem_writes    = 0;
     uint64_t total_latency  = 0;
     uint64_t noslot_stalls  = 0;
-#ifdef DXA_MBAR_ENABLE
     uint64_t tmap_hits      = 0;  // tensor-map lookups at the queue head
     uint64_t tmap_misses    = 0;
-#else
-#line 39
-#endif
 
     PerfStats& operator+=(const PerfStats& rhs) {
       transfers     += rhs.transfers;
@@ -61,12 +50,8 @@ public:
       lmem_writes   += rhs.lmem_writes;
       total_latency += rhs.total_latency;
       noslot_stalls += rhs.noslot_stalls;
-#ifdef DXA_MBAR_ENABLE
       tmap_hits     += rhs.tmap_hits;
       tmap_misses   += rhs.tmap_misses;
-#else
-#line 47
-#endif
       return *this;
     }
   };
@@ -80,24 +65,16 @@ public:
   std::vector<SimChannel<MemReq>>  gmem_req_out;
   std::vector<SimChannel<MemRsp>>  gmem_rsp_in;
   MemArbiter::Ptr                  gmem_arb_;
-#if defined(VX_CFG_H100_SM_ENABLE) && defined(VX_CFG_H100_FE_ENABLE)
 
   // Per SM, the engine's requests its port's request FIFO took (SmPort::TmaAccOut).
   std::vector<SimChannel<MemReq>>  gmem_acc_in;
-#endif
-#line 61
 
   // LMEM row width the RTL drains per cycle: one DXA write beat covers the
-  // full banked row (DXA_LMEM_WORD_SIZE = LMEM_NUM_BANKS * XLEN/8). The
-  // LocalMem model's byteen scope is one VX_CFG_MEM_BLOCK_SIZE block, so a
+  // full banked row (DXA_LMEM_WORD_SIZE = LMEM_PORT_BYTES). The
+  // shared-memory model's byteen scope is one VX_CFG_MEM_BLOCK_SIZE block, so a
   // row beat is emitted as LMEM_PORTS_PER_CORE same-cycle block writes on
   // adjacent input ports (one per row half).
-#ifdef VX_CFG_H100_SM_ENABLE
   static constexpr uint32_t LMEM_ROW_SIZE = VX_CFG_LMEM_PORT_BYTES;
-#else
-  static constexpr uint32_t LMEM_ROW_SIZE =
-      VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
-#endif
   static constexpr uint32_t LMEM_PORTS_PER_CORE =
       (LMEM_ROW_SIZE > VX_CFG_MEM_BLOCK_SIZE)
           ? (LMEM_ROW_SIZE / VX_CFG_MEM_BLOCK_SIZE) : 1;
@@ -111,7 +88,6 @@ public:
   // Per core, the raw barriers of copies finished without a write, to its
   // DXA completion unit.
   std::vector<SimChannel<uint32_t>> compl_release_out;
-#ifdef DXA_MBAR_ENABLE
 
   // The row egress: the flits of copies into a block on another core of the
   // cluster, posted into the socket's DLMEM request switch, one per cycle.
@@ -128,18 +104,10 @@ public:
   // Per core: the progress of its warps' bulk_group operations, at most one
   // event a cycle, to the core's bulk-group unit.
   std::vector<SimChannel<DxaBgCompl>> BgComplOut;
-#ifdef DXA_TMAP_L2_ENABLE
 
   // The cluster's level-2 tensor-map cache.
   SimChannel<TmapL2Req> tmap_l2_req_out;
   SimChannel<TmapL2Rsp> tmap_l2_rsp_in;
-#endif
-#line 121
-#else
-#line 81
-#endif
-#else
-#line 76
 #endif
 
   DxaCore(const SimContext& ctx, const char* name, Socket* socket);

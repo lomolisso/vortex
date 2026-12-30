@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // One SRAM array per SM holding shared memory (rows from 0 up) and the L1's
@@ -85,7 +83,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     output wire [2:0]                            acc_commit_valid,
     output wire [2:0][NW_WIDTH-1:0]              acc_commit_wid,
     output wire [2:0][`CLOG2(`VX_CFG_NUM_LSU_LANES+1)-1:0] acc_commit_cnt
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     ,
     // Per bank: a try_wait that found its phase open (flip = 0), or an
     // mbarrier op that completed the phase of the word at row (flip = 1).
@@ -93,11 +90,8 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0]                    mbar_evt_flip,
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0][NW_WIDTH-1:0]      mbar_evt_wid,
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0][SM_SRAM_ROW_W-1:0] mbar_evt_row
-`ifdef VX_CFG_H100_FE_ENABLE
     ,
     output wire [`VX_CFG_LMEM_NUM_BANKS-1:0][`CLOG2(`VX_CFG_NUM_THREADS + 1)-1:0] mbar_evt_lanes
-`endif
-`endif
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
@@ -186,21 +180,13 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         for (genvar i = 0; i < LANES; ++i) begin : g_lanes
             mem_bus_attr_t lane_attr;
             assign lane_attr = mem_bus_attr_t'(lsu_if[b].req_data.user[i]);
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             assign lane_lacc[i] = lane_on[i] && lane_attr.is_lacc;
-        `else
-            assign lane_lacc[i] = 1'b0;
-        `endif
             assign sh_item[b].row[i]  = `SM_SRAM_LANE_ROW(lsu_if[b].req_data.addr[i]);
             assign sh_item[b].bank[i] = `SM_SRAM_LANE_BANK(lsu_if[b].req_data.addr[i]);
             assign lane_amo[i]  = lane_on[i] && lane_attr.amo.amo_valid;
             assign lane_cas[i]  = lane_amo[i] && (lane_attr.amo.amo_op == AMO_OP_CAS);
             assign sh_item[b].attr[i] = attr_no_cmp(lane_attr.amo);
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
-            assign lane_mbar[i] = lane_amo[i] && (lane_attr.amo.amo_op >= AMO_OP_MBAR_ARRIVE);
-        `else
-            assign lane_mbar[i] = 1'b0;
-        `endif
+            assign lane_mbar[i] = lane_amo[i] && amo_op_is_mbar(lane_attr.amo.amo_op);
             `UNUSED_VAR (lane_attr)
         end
         assign sh_item[b].amo  = (|lane_amo) && ~(|lane_mbar);
@@ -488,11 +474,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         for (genvar i = 0; i < LANES; ++i) begin : g_attr
             mem_bus_attr_t lane_attr;
             assign lane_attr = mem_bus_attr_t'(cpa_if[b].req_data.user[i]);
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
-            assign lane_mbar[i] = cpa_in_mask[b][i] && lane_attr.amo.amo_valid && (lane_attr.amo.amo_op >= AMO_OP_MBAR_ARRIVE);
-        `else
-            assign lane_mbar[i] = 1'b0;
-        `endif
+            assign lane_mbar[i] = cpa_in_mask[b][i] && lane_attr.amo.amo_valid && amo_op_is_mbar(lane_attr.amo.amo_op);
             assign cpa_item[b].attr[i] = attr_no_cmp(lane_attr.amo);
             `UNUSED_VAR (lane_attr)
         end
@@ -733,7 +715,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     wire [LANES-1:0]  mb_ride;
     wire [LANE_W-1:0] mb_lead;
     wire              mb_lead_v;
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire [LANES-1:0] mb_chk;
     for (genvar i = 0; i < LANES; ++i) begin : g_mb_chk
         assign mb_chk[i] = (ah_cnt[2][i] != '0)
@@ -750,11 +731,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
                          && (ah_wide[2][i] == ah_wide[2][mb_lead])
                          && (ah_data[2][i][WORD*8-1] == ah_data[2][mb_lead][WORD*8-1]);
     end
-`else
-    assign mb_ride   = '0;
-    assign mb_lead   = '0;
-    assign mb_lead_v = 1'b0;
-`endif
 
     // Per pair: the held winner and this cycle's lanes on its two banks.
     reg  [PAIRS-1:0]                 hold_v_r;
@@ -994,15 +970,11 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             wire wide_op = (k == 0) && is_wide;
             wire [63:0] old = wide_op ? {fwd[2*p+1], fwd[2*p]} : 64'(fwd[bk]);
             wire [63:0] ret_w;
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             wire mflip;
             wire [3:0] merr;
-        `endif
             VX_amo_alu #(
                 .DATA_WIDTH (k == 0 ? 64 : 32)
-            `ifdef VX_CFG_EXT_MBAR_ENABLE
                 , .MBAR_ENABLE (k == 0 ? 1 : 0)
-            `endif
             ) alu (
                 .op          (at.amo_op),
                 .is_unsigned (at.amo_unsigned),
@@ -1010,30 +982,33 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
                 .old_word    (old),
                 .rhs         (c_rhs[bk]),
                 .cmp         (c_cmp[bk]),
-            `ifdef VX_CFG_EXT_MBAR_ENABLE
                 .mbar_flip   (mflip),
                 .mbar_err    (merr),
-            `endif
                 .new_word    (new_w[k]),
                 .ret_word    (ret_w)
             );
             wire fin   = c_own[bk];
             wire is_lr = (at.amo_op == AMO_OP_LR);
             wire is_sc = (at.amo_op == AMO_OP_SC);
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             wire is_wait = (at.amo_op == AMO_OP_MBAR_TEST_WAIT) || (at.amo_op == AMO_OP_MBAR_TRY_WAIT);
             assign c_wait_done[bk] = is_wait && (old[63] != c_rhs[bk][63]);
             assign c_evt_v[bk]     = fin && ((at.amo_op == AMO_OP_MBAR_TRY_WAIT && ~c_wait_done[bk]) || mflip);
             assign c_evt_flip[bk]  = fin && mflip;
-            `RUNTIME_ASSERT(~(fin && (at.amo_op >= AMO_OP_MBAR_ARRIVE) && ~wide_op),
+            `RUNTIME_ASSERT(~(fin && amo_op_is_mbar(at.amo_op) && ~wide_op),
                 ("%t: *** %s bank%0d: mbarrier op is not a naturally aligned doubleword", $time, INSTANCE_ID, bk))
-            `RUNTIME_ASSERT(~(fin && (|merr)),
-                ("%t: *** %s bank%0d: mbarrier op error 0x%0h row=0x%0h", $time, INSTANCE_ID, bk, merr, c_row[bk]))
-        `else
-            wire is_wait = 1'b0;
-            assign c_wait_done[bk] = 1'b0;
-            assign c_evt_v[bk]     = 1'b0;
-            assign c_evt_flip[bk]  = 1'b0;
+            `RUNTIME_ASSERT(~(fin && merr[0]),
+                ("%t: *** %s bank%0d: mbarrier pending underflow: row=0x%0h", $time, INSTANCE_ID, bk, c_row[bk]))
+            `RUNTIME_ASSERT(~(fin && merr[1]),
+                ("%t: *** %s bank%0d: mbarrier tx out of range: row=0x%0h", $time, INSTANCE_ID, bk, c_row[bk]))
+            `RUNTIME_ASSERT(~(fin && merr[2]),
+                ("%t: *** %s bank%0d: mbarrier.arrive.noComplete would complete the phase: row=0x%0h", $time, INSTANCE_ID, bk, c_row[bk]))
+            `RUNTIME_ASSERT(~(fin && merr[3]),
+                ("%t: *** %s bank%0d: mbarrier.arrive_drop would leave no expected arrivals: row=0x%0h", $time, INSTANCE_ID, bk, c_row[bk]))
+        `ifdef VX_CFG_EXT_FPAMO_ENABLE
+            // Float atomics execute only in the L2; the kernel headers run them on
+            // shared memory as compare-and-swap loops.
+            `RUNTIME_ASSERT(~(fin && amo_op_is_fp(at.amo_op)),
+                ("%t: *** %s bank%0d: atomic not supported at this site: op=%0d row=0x%0h", $time, INSTANCE_ID, bk, at.amo_op, c_row[bk]))
         `endif
             `UNUSED_VAR (at)
             assign c_store[bk] = fin && ~is_lr && ~is_wait && ~(is_sc && ~sc_ok[k]);
@@ -1133,12 +1108,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     end
     assign amo_wb_now = (|aw_valid);
     `UNUSED_VAR (c_wide)
-`ifndef VX_CFG_EXT_MBAR_ENABLE
-    `UNUSED_VAR (c_evt_v)
-    `UNUSED_VAR (c_evt_flip)
-`endif
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     for (genvar bk = 0; bk < BANKS; ++bk) begin : g_mbar_evt
         wire [HART_ID_WIDTH-1:0] hid = c_attr[bk].hart_id;
         assign mbar_evt_valid[bk] = c_evt_v[bk];
@@ -1151,7 +1121,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         assign mbar_evt_row[bk] = c_row[bk];
         `UNUSED_VAR (hid)
     end
-`endif
 
     // Responses: lanes' words gathered per client as their final pass computes.
     reg [NAC-1:0][LANES-1:0][63:0] rs_acc_r;
@@ -1170,16 +1139,12 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             end
         end
     end
-`ifdef VX_CFG_EXT_MBAR_ENABLE
-`ifdef VX_CFG_H100_FE_ENABLE
     // A phase check's insert also covers the checks riding on its pass.
     for (genvar bk = 0; bk < BANKS; ++bk) begin : g_mbar_evt_lanes
         assign mbar_evt_lanes[bk] = (c_cl[bk] == 2'd2 && c_ln[bk] == c_fol_ln)
             ? (`CLOG2(`VX_CFG_NUM_THREADS + 1))'($countones(c_fol)) + 1'b1
             : (`CLOG2(`VX_CFG_NUM_THREADS + 1))'(1);
     end
-`endif
-`endif
     // The op whose last lane was granted at G answers at C.
     reg              lsu_fin_r, mbq_fin_r;
     reg [BLK_W-1:0]  lsu_fin_blk, mbq_fin_blk;
@@ -1612,4 +1577,3 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif

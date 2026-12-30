@@ -32,7 +32,7 @@ module VX_dlmem_noc_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     input  wire [NCC-1:0][DST_W-1:0]    in_dst,
     output wire [NCC-1:0]               in_ready,
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // Per socket, the DXA row egress's input-only port.
     input  wire [NUM_SOCKETS-1:0]            row_valid,
     input  wire [NUM_SOCKETS-1:0][DATAW-1:0] row_data,
@@ -84,7 +84,7 @@ module VX_dlmem_noc_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             assign core_out_if[c].ready = out_ready[i];
         end
 
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         VX_dlmem_bus_if #(
             .DATAW (DATAW),
             .DST_W (DST_W)
@@ -102,7 +102,7 @@ module VX_dlmem_noc_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .SOCKET_IDX  (s),
             .DATAW       (DATAW),
             .DST_W       (DST_W),
-        `ifdef DXA_MBAR_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             .ROW_IN      (1),
         `endif
             .OUT_BUF     (OUT_BUF)
@@ -111,7 +111,7 @@ module VX_dlmem_noc_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .reset         (reset),
             .core_in_if    (core_in_if),
             .core_out_if   (core_out_if),
-        `ifdef DXA_MBAR_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             .row_in_if     (row_in_if),
         `endif
             .uplink_in_if  (uplink_down_if[s]),

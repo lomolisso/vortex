@@ -14,14 +14,14 @@ CXXFLAGS := -I$(SRC_DIR) -I$(VORTEX_HOME)/hw/unittest/common -I$(SW_COMMON_DIR)
 CXXFLAGS += -I$(THIRD_PARTY_DIR)/softfloat/source/include
 CXXFLAGS += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw
 
-CONFIGS += -DSIMULATION -DSV_DPI -DVX_CFG_EXT_TCU_ENABLE
+CONFIGS += -DSIMULATION -DSV_DPI -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_EXT_DXA_ENABLE
 
 XCONFIGS := $(shell python3 $(ROOT_DIR)/ci/gen_config.py --config=$(VORTEX_HOME)/VX_config.toml --cflags='$(CONFIGS) -DVX_CFG_XLEN=$(XLEN)')
 
 SRCS += $(DPI_DIR)/dpi_util.cpp
 SRCS += $(DPI_DIR)/dpi_float.cpp
-# The H100 FEDP model behind the DPI tensor backend (knob on, from CONFIGS or the toml).
-ifneq (,$(filter -DVX_CFG_TCU_H100_ENABLE,$(XCONFIGS)))
+# The H100 FEDP model behind the DPI tensor backend.
+ifneq (,$(filter -DVX_CFG_EXT_TCU_ENABLE,$(XCONFIGS)))
 SRCS += $(DPI_DIR)/dpi_tcu.cpp
 endif
 SRCS += $(SW_COMMON_DIR)/softfloat_ext.cpp

@@ -14,8 +14,6 @@ namespace {
 
 #define INL inline __attribute__((always_inline))
 
-constexpr uint32_t kHints[NUM_HINTS] = HINT_NS;
-
 INL uint64_t run_op(uint32_t kind, uint64_t* p, uint32_t n, bool relaxed) {
   switch (kind) {
   case K_ARR:     return relaxed ? vx_mbar_arrive_relaxed(p, n) : vx_mbar_arrive(p, n);
@@ -57,42 +55,13 @@ INL uint32_t opaque(uint32_t v) {
   return v;
 }
 
-INL uint64_t cycles() {
-  return csr_read(VX_CSR_MCYCLE);
-}
-
-// try_wait on a phase that never completes, without a hint and with each
-// hint, then a test_wait: the duration of each and its result. Pass 0 is an
-// untimed warm-up on the same code (its record is overwritten), so no timed
-// window holds a first-use instruction fetch (with an L2 that alone is a DRAM trip).
-INL void hint_probe(uint64_t* bar, uint64_t* out) {
-  vx_mbar_init(bar, 2);
-#pragma clang loop unroll(disable)
-  for (uint32_t pass = 0; pass <= HINT_REPS; ++pass) {
-    uint64_t* o = out + (pass ? pass - 1 : 0) * (NUM_HINTS + 2);
-    // The record address is computed before the timed windows, not inside the first.
-    __asm__ volatile ("" : : "r"(o));
-    uint64_t t0 = cycles();
-    uint64_t ok = vx_mbar_try_wait_parity(bar, 0) ? 1 : 0;
-    o[0] = (cycles() - t0) | (ok << 63);
-    for (uint32_t h = 0; h < NUM_HINTS; ++h) {
-      t0 = cycles();
-      ok = vx_mbar_try_wait_parity(bar, 0, kHints[h]) ? 1 : 0;
-      o[1 + h] = (cycles() - t0) | (ok << 63);
-    }
-    t0 = cycles();
-    ok = vx_mbar_test_wait_parity(bar, 0) ? 1 : 0;
-    o[NUM_HINTS + 1] = (cycles() - t0) | (ok << 63);
-  }
-}
-
 INL void negative(const ops_arg_t* arg, uint64_t* lm) {
   vortex::cluster_group cl;
   uint64_t* bar = lm + LM_OBJ;
-  const bool samecore = (arg->neg == NEG_SAMECORE);
+  const bool peer_wait = (arg->neg == NEG_REMOTE_WAIT);
   if (opaque(threadIdx.x) == 0)
     vx_mbar_init(bar, arg->neg == NEG_DROPZERO ? 2 : 1);
-  if (samecore)
+  if (peer_wait)
     cl.sync();
   else
     __syncthreads();
@@ -101,15 +70,15 @@ INL void negative(const ops_arg_t* arg, uint64_t* lm) {
     switch (arg->neg) {
     case NEG_NOCOMPLETE: r = vx_mbar_arrive_nocomplete(bar, 1); break;
     case NEG_DROPZERO:   r = vx_mbar_arrive_drop(bar, 2); break;
-    case NEG_SAMECORE:
+    case NEG_REMOTE_WAIT:
       if (cl.block_rank() == 0)
         r = vx_mbar_test_wait_parity(cl.map_shared_rank(bar, 1), 0);
       break;
     default: break;
     }
-    reinterpret_cast<volatile uint64_t*>(arg->info_addr)[INFO_CORE0 + (samecore ? cl.block_rank() : 0)] = r | 1;
+    reinterpret_cast<volatile uint64_t*>(arg->info_addr)[INFO_CORE0 + (peer_wait ? cl.block_rank() : 0)] = r | 1;
   }
-  if (samecore)
+  if (peer_wait)
     cl.sync();
 }
 
@@ -166,9 +135,7 @@ __kernel void kernel_main(ops_arg_t* __UNIFORM__ arg) {
     }
   }
 
-  // Single-lane code stays straight-line: the copy-out loop runs on every
-  // lane, and the hint probe's loops only in the hint mode, which has no
-  // barrier after them.
+  // Single-lane code stays straight-line: the copy-out loop runs on every lane.
   if (rank == 0) {
     auto words = reinterpret_cast<uint64_t*>(arg->word_addr);
     for (uint32_t s = threadIdx.x; s < arg->num_scripts; s += blockDim.x)
@@ -183,6 +150,4 @@ __kernel void kernel_main(ops_arg_t* __UNIFORM__ arg) {
   }
   if (remote)
     cl.sync();
-  if (arg->mode == MODE_HINT && opaque(threadIdx.x) == 0)
-    hint_probe(lm + LM_HINT, reinterpret_cast<uint64_t*>(arg->hint_addr));
 }

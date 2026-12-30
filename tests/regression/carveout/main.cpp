@@ -51,10 +51,6 @@
     exit(-1);                                                   \
   } while (false)
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "carveout tests the H100 SM's unified array: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t LINE = VX_CFG_DCACHE_LINE_SIZE;
 constexpr uint32_t MARK_WORDS_BYTES = CV_MARK_WORDS * 4;
 constexpr uint32_t TAG = 0x50000000u;

@@ -78,11 +78,7 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     localparam RB       = DLMEM_RANK_BITS;
     localparam RB_W     = `UP(RB);
     localparam WIN_LSB  = LMEM_AW + RB;
-`ifdef VX_CFG_H100_SM_ENABLE
     localparam LINE_W   = `CLOG2(`VX_CFG_MEM_BLOCK_SIZE) - WA;   // word bits of the memory block every kind keeps
-`else
-    localparam LINE_W   = 6 - WA;   // word bits of the 64-byte granule every kind keeps
-`endif
     localparam MY_CORE  = CORE_ID % DLMEM_NCC;
     localparam PID_BITS = `CLOG2(`VX_CFG_NUM_THREADS / NUM_LANES);
     localparam ROW_W    = $bits(dlmem_row_t);
@@ -145,7 +141,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire [NUM_LANES-1:0][MEM_ATTR_WIDTH-1:0] attr_out;
     wire [NUM_LANES-1:0][DLMEM_CORE_W-1:0]   lane_core;
     wire [NUM_LANES-1:0]                     lane_lacc;
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire [NUM_LANES-1:0]                     lane_mbar_global, lane_mbar_rwait;
     // st.async/red.async lanes: every one leaves through the egress, its own core's included.
     wire [NUM_LANES-1:0]                     lane_async, async_nowin, async_mbad, async_self;
@@ -153,7 +148,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire [NUM_LANES-1:0]                     lane_mbar_swait;
     `STATIC_ASSERT (DLMEM_ASYNC_MB_LSB + LMEM_AW <= DLMEM_ASYNC_BIT, ("no room for the async lane encoding"))
     `STATIC_ASSERT (DLMEM_ASYNC_BIT > WIN_LSB, ("the async flag overlaps the DLMEM window"))
-`endif
 
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_lanes
         wire [LSU_ADDR_WIDTH-1:0] a = req_r.addr[i];
@@ -167,7 +161,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
 
         wire act  = req_r.mask[i] && ~is_fence_r;
         wire win  = act && (a[LSU_ADDR_WIDTH-1:WIN_LSB] == DLMEM_BASE_W[LSU_ADDR_WIDTH-1:WIN_LSB]);
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         // The mbarrier must name the same rank as the address.
         wire [LSU_ADDR_WIDTH-1:0] ma = req_r.mbar_addr[i];
         wire [RB_W-1:0] mrank;
@@ -182,9 +175,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         wire mbad  = async_act && win && (~mwin || (mrank != rank));
         wire moob  = async_act && win && ~mbad && ({1'b0, moffw, WA'(0)} >= stride);
         wire oob  = (win && ((DLMEM_K_W'(rank) >= row_r.k) || ({1'b0, offw, WA'(0)} >= stride))) || moob;
-    `else
-        wire oob  = win && ((DLMEM_K_W'(rank) >= row_r.k) || ({1'b0, offw, WA'(0)} >= stride));
-    `endif
 
         dlmem_peer_t peer;
         assign peer = row_r.peers[rank];
@@ -192,17 +182,12 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         wire [LMEM_AW-1:0] line_off = LMEM_AW'(offw[LINE_W-1:0]);
         wire [LMEM_AW-1:0] lw = oob ? (own_base + line_off) : (peer_base + offw);
         wire is_self = (peer.core == DLMEM_CORE_W'(MY_CORE));
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         wire rem  = win && ~oob && ~mbad && (~is_self || async_act);
-    `else
-        wire rem  = win && ~oob && ~is_self;
-    `endif
 
         wire [LSU_ADDR_WIDTH-1:0] rem_addr = DLMEM_BASE_W
                                            | (LSU_ADDR_WIDTH'(peer.core) << LMEM_AW)
                                            | LSU_ADDR_WIDTH'(lw);
         wire [LSU_ADDR_WIDTH-1:0] loc_addr = LMEM_BASE_W | LSU_ADDR_WIDTH'(lw);
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         wire [LMEM_AW-1:0] mlw = peer_base + moffw;
         wire [LSU_ADDR_WIDTH-1:0] async_addr = (LSU_ADDR_WIDTH'(1) << DLMEM_ASYNC_BIT)
                                              | (LSU_ADDR_WIDTH'(mlw) << DLMEM_ASYNC_MB_LSB)
@@ -214,9 +199,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         assign async_mbad[i]  = mbad;
         // The issuing block itself: its own core and its own slot. A same-core peer has another slot.
         assign async_self[i]  = async_act && win && ~oob && ~mbad && is_self && (peer.slot == my_slot);
-    `else
-        assign addr_out[i] = win ? (rem ? rem_addr : loc_addr) : a;
-    `endif
 
         // Lane i of packet pid carries warp thread pid * NUM_LANES + i.
         wire [HART_ID_WIDTH-1:0] lane_tid = (PID_BITS != 0)
@@ -247,7 +229,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         end
         assign attr_out[i] = attr;
         assign lane_lacc[i] = attr.is_lacc;
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
     `ifdef VX_CFG_EXT_FPAMO_ENABLE
         wire is_mbar = attr.amo.amo_valid && (attr.amo.amo_op >= AMO_OP_MBAR_ARRIVE)
                     && (attr.amo.amo_op <= AMO_OP_MBAR_TRY_WAIT);
@@ -264,7 +245,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         assign lane_mbar_swait[i]  = act && attr.amo.amo_valid && (attr.amo.amo_op >= AMO_OP_MBAR_TEST_WAIT) && win
                                   && ~oob && ~mbad && is_self && (peer.slot != my_slot);
     `endif
-    `endif
 
         assign out_remote[i] = rem;
         assign out_oob[i]    = oob;
@@ -275,7 +255,7 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     // before its fence is already visible to it.
     wire order_hold = (is_fence_r || is_rl_r) && ~(drained[hdr_r.wid] && lmem_acc_drained[hdr_r.wid]);
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // A proxy fence sends nothing on: released by the hold above, it is
     // answered here a cycle later, so it reaches no cache. Its slice holds one
     // fence at a time, so the answer register is free when the next arrives.
@@ -323,13 +303,11 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     assign out_if.req_data.addr   = addr_out;
     assign out_if.req_data.attr   = attr_out;
     assign out_if.req_data.data   = req_r.data;
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // The async lanes' mbarriers ride in their translated addresses from here on.
     assign out_if.req_data.is_async  = req_r.is_async;
     assign out_if.req_data.mbar_addr = '0;
-`endif
     assign out_if.req_data.tag    = req_r.tag;
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     assign req_ready_r            = is_pfence_r ? pf_ready : (out_if.req_ready && ~order_hold);
 
     assign in_if.rsp_valid  = out_if.rsp_valid || pf_rsp_valid_r;
@@ -346,23 +324,17 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire out_fire = out_if.req_valid && out_if.req_ready;
 
     // A fence does not wait for responses, so loads and AMOs are tracked as stores are.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // Async accesses order through their mbarrier, so nothing waits for them.
     wire [NUM_LANES-1:0] wt_lanes = out_remote & ~lane_async;
     assign wt_inc_valid = out_fire && (| wt_lanes);
     assign wt_inc_wid   = hdr_r.wid;
     `POP_COUNT(wt_inc_cnt, wt_lanes);
-`else
-    assign wt_inc_valid = out_fire && (| out_remote);
-    assign wt_inc_wid   = hdr_r.wid;
-    `POP_COUNT(wt_inc_cnt, out_remote);
-`endif
 
     assign lacc_inc_valid = out_fire && (| lane_lacc);
     assign lacc_inc_wid   = hdr_r.wid;
     `POP_COUNT(lacc_inc_cnt, lane_lacc);
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     assign empty = ~req_valid_r && ~pf_rsp_valid_r;
 `else
     assign empty = ~req_valid_r;
@@ -395,7 +367,6 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         ("%t: %s remote DLMEM access is not supported yet: wid=%0d cta=%0d lane=%0d addr=0x%0h core=%0d (#%0d)",
             $time, INSTANCE_ID, hdr_r.wid, my_slot, rem_lane, {rem_win_addr, WA'(0)}, lane_core[rem_lane], hdr_r.uuid))
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // An mbarrier lives in a local memory: the banks are the only place its ops run.
     `RUNTIME_ASSERT (~(out_fire && (| lane_mbar_global)),
         ("%t: %s mbarrier op on a global address: wid=%0d lanes=0x%0h (#%0d)",
@@ -418,6 +389,5 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     `RUNTIME_ASSERT (~(out_fire && (| async_self)),
         ("%t: %s st.async destination must be another block of the cluster: wid=%0d lanes=0x%0h (#%0d)",
             $time, INSTANCE_ID, hdr_r.wid, async_self, hdr_r.uuid))
-`endif
 
 endmodule

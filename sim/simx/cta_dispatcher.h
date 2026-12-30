@@ -18,11 +18,9 @@
 #include <vector>
 #include "types.h"
 #include "kmu.h"
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 #include <optional>
 #include <dlmem_ref.h>
 #include "barrier_unit.h"
-#endif
 
 namespace vortex {
 
@@ -44,19 +42,15 @@ struct cta_warp_record_t {
   uint64_t   param;
   uint64_t   lmem_addr;
   uint32_t   cluster_size;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t   cluster_rank;
-#endif
 };
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 // A SPREAD block left its slot: the event its gang unit releases the slot on.
 struct CtaDone {
   uint32_t slot;
   uint32_t gang_id;
   uint32_t epoch;
 };
-#endif
 
 // CTA dispatcher: takes CTAs off the launch bus and launches their warps, one
 // step() per cycle, with the RTL dispatcher's timing.
@@ -69,16 +63,12 @@ public:
   // One credit per admitted CTA, back to the launch bus.
   SimChannel<uint8_t> credit_out;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // The admitted block's peer row, for the core's aperture translation table.
   SimChannel<dlmem_ref::RowWrite> PeerWrOut;
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // Slot admissions and frees, and the warps' slots: [0] to the core's DXA
   // completion unit, [1] to the SFU that issues the DXA requests, [2] (no warps) to the DLMEM ingress.
   std::vector<SimChannel<CtaSlotEvt>> DxaSlotOut;
-#else
-#line 75
 #endif
 
   CtaDispatcher(const SimContext& ctx, const char* name, Core* core);
@@ -89,7 +79,6 @@ public:
   bool step(const WarpMask& active_warps, uint32_t* wid_out, cta_warp_record_t* rec_out);
 
   // Notify that a warp has exited; frees its lmem slot when all warps of the CTA are done.
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // A SPREAD block's last warp also returns the block's done event.
   std::optional<CtaDone> warp_done(uint32_t wid);
 
@@ -101,14 +90,6 @@ public:
 
   // The warp's CTA slot, or NUM_WARPS when the warp is not a dispatched CTA's.
   uint32_t warp_slot(uint32_t wid) const { return wid_to_slot_.at(wid); }
-#else
-#ifdef DXA_MBAR_ENABLE
-#line 99
-#else
-#line 94
-#endif
-  void warp_done(uint32_t wid);
-#endif
 
   // Startup-stub bookkeeping for launches that do not come through step().
   // A fragment warp lands in the same slots as a compute CTA and owes the same
@@ -194,7 +175,6 @@ private:
   // with lanes it has not run before must run it again.
   std::vector<ThreadMask> warp_init_lanes_;
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   uint32_t my_core_;                       // index within the hardware cluster
   std::vector<bool>     evt_;              // the slot's block owes a done event
   std::vector<uint32_t> gang_;
@@ -204,12 +184,9 @@ private:
   bool     cbar_wr_valid_;
   uint32_t cbar_wr_slot_;
   CbarSlot cbar_wr_info_;
-#endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   std::vector<uint32_t> dxa_gen_;   // per slot, bumped at each admission
   void dxa_slot_evt(const CtaSlotEvt& e, uint64_t delay, bool to_compl);
-#else
-#line 192
 #endif
 
   // Cluster co-residency: the first CTA of a cluster reserves K consecutive

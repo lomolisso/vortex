@@ -46,16 +46,13 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     VX_gbar_bus_if.master       gbar_bus_if [TPCS_PER_CPC],
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_dlmem_bus_if.master      dlmem_req_up_if [TPCS_PER_CPC],
     VX_dlmem_bus_if.slave       dlmem_req_down_if [TPCS_PER_CPC],
     VX_dlmem_bus_if.master      dlmem_rsp_up_if [TPCS_PER_CPC],
     VX_dlmem_bus_if.slave       dlmem_rsp_down_if [TPCS_PER_CPC],
-`endif
-`ifdef DXA_TMAP_L2_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     VX_tmap_l2_bus_if.master    tmap_l2_bus_if [TPCS_PER_CPC],
 `endif
-`line 55 "VX_cpc.sv" 0
 
     output wire [TPCS_PER_CPC-1:0] busy
 );
@@ -87,9 +84,7 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         assign socket_kmu_bus_if[0].eop   = kmu_bus_if[t].eop;
         assign socket_kmu_bus_if[0].dest  = kmu_bus_if[t].dest;
         assign socket_kmu_bus_if[0].data  = kmu_bus_if[t].data;
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         assign socket_kmu_bus_if[0].pin   = kmu_bus_if[t].pin;
-    `endif
         assign kmu_bus_if[t].ready = socket_kmu_bus_if[0].ready;
 
         VX_socket #(
@@ -121,16 +116,13 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
             .gbar_bus_if    (gbar_bus_if[t]),
 
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .dlmem_req_up_if   (dlmem_req_up_if[t]),
             .dlmem_req_down_if (dlmem_req_down_if[t]),
             .dlmem_rsp_up_if   (dlmem_rsp_up_if[t]),
             .dlmem_rsp_down_if (dlmem_rsp_down_if[t]),
-        `endif
-        `ifdef DXA_TMAP_L2_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             .tmap_l2_bus_if    (tmap_l2_bus_if[t]),
         `endif
-`line 104 "VX_cpc.sv" 0
 
             .busy           (busy[t])
         );

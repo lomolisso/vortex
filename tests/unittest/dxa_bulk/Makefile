@@ -6,14 +6,12 @@ PROJECT := dxa_bulk
 SIMX_DIR := $(ROOT_DIR)/sim/simx
 DESTDIR  := $(SIMX_DIR)/dxa_bulk
 
-# The engine with mbarriers (DLMEM, A): a 32-byte local-memory word, half a
-# line, at the default 4 banks; one line at 8; two blocks at 16. Each builds
+# The engine with mbarriers at the default shape and with 8 warps. Each builds
 # in its own directory, so they do not rebuild each other.
-CASES := banks4 banks8 banks16
-BULK_CONFIGS   := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE
-banks4_CONFIGS  := $(BULK_CONFIGS)
-banks8_CONFIGS  := $(BULK_CONFIGS) -DVX_CFG_LMEM_NUM_BANKS=8
-banks16_CONFIGS := $(BULK_CONFIGS) -DVX_CFG_LMEM_NUM_BANKS=16
+CASES := base warps8
+BULK_CONFIGS := -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE
+base_CONFIGS   := $(BULK_CONFIGS)
+warps8_CONFIGS := $(BULK_CONFIGS) -DVX_CFG_NUM_WARPS=8
 
 case_args = CONFIGS="$(CONFIGS) $($(1)_CONFIGS)" DESTDIR=$(DESTDIR)/$(1)
 

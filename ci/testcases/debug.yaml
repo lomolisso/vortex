@@ -1,9 +1,6 @@
 # Test cases for `debug`, drafted from regression.sh.in (review/collapse).
 category: debug
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: demo-1
@@ -59,20 +56,6 @@ tests:
     l3cache: true
   args: -n1
   flags: --debug=1 --perf=1
-- id: sgemm_tcu-1
-  via: blackbox
-  drivers:
-  - simx
-  app: sgemm_tcu
-  configs: -DVX_CFG_EXT_TCU_ENABLE
-  flags: --debug=3 --log=run_simx.log
-- id: sgemm_tcu-2
-  via: blackbox
-  drivers:
-  - rtlsim
-  app: sgemm_tcu
-  configs: -DVX_CFG_EXT_TCU_ENABLE
-  flags: --debug=3 --log=run_rtlsim.log
 - id: simx_mt-1
   via: blackbox
   drivers:

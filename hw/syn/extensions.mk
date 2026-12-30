@@ -75,11 +75,9 @@ ifneq (,$(filter -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_DXA_ENABLE=1 -DVX_CFG_EXT_
 	RTL_INCLUDE += -I$(RTL_DIR)/dxa
 endif
 
-# Add DLMEM extension sources
-ifneq (,$(filter -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_DLMEM_ENABLE=1 -DVX_CFG_EXT_DLMEM_ENABLED=1, $(XCONFIGS)))
-	RTL_PKGS += $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
-	RTL_INCLUDE += -I$(RTL_DIR)/dlmem
-endif
+# DLMEM sources
+RTL_PKGS += $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
+RTL_INCLUDE += -I$(RTL_DIR)/dlmem
 
 # Add NoC sources
 ifneq (,$(filter -DVX_CFG_NOC_ADAPTER_ENABLE -DVX_CFG_NOC_ADAPTER_ENABLE=1 -DVX_CFG_NOC_ADAPTER_ENABLED=1, $(XCONFIGS)))

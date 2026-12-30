@@ -16,8 +16,9 @@
 // Golden model of the per-launch split of the SM's unified L1 / shared-memory
 // array: which configured shared-memory size a launch gets, the CTA footprint,
 // the resident-block bound and the L1 left over. Shared by the runtime, SimX,
-// the testbenches and the host tests; smem_carve_cfg() reads VX_config.h, every
-// other function takes the shape from SmemCarveCfg.
+// the testbenches and the host tests; smem_carve_cfg() reads the VX_CFG_* settings,
+// which the including side provides (-D flags, or VX_config.h ahead of this file in
+// the simulators), every other function takes the shape from SmemCarveCfg.
 
 #include <cstdint>
 
@@ -35,7 +36,6 @@ struct SmemCarveCfg {
   uint32_t threads_per_warp;
 };
 
-#ifdef VX_CFG_H100_SM_ENABLE
 // The carve-out word is VX_CFG_LMEM_LOG_SIZE + 1 bits wide and every slot sits in the shared-memory window.
 static_assert(uint64_t(VX_CFG_SMEM_PER_SM_MAX) <= (uint64_t(1) << VX_CFG_LMEM_LOG_SIZE),
               "VX_CFG_SMEM_PER_SM_MAX must fit the shared-memory window of 1 << VX_CFG_LMEM_LOG_SIZE bytes");
@@ -55,7 +55,6 @@ inline SmemCarveCfg smem_carve_cfg() {
   };
   return cfg;
 }
-#endif
 
 // A slot keeps the pitch the block addresses (DSMEM ranks and DXA multicast offset by it).
 inline uint32_t smem_cta_footprint(uint32_t lmem_bytes, const SmemCarveCfg& cfg) {

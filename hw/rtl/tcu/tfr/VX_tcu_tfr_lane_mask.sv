@@ -71,18 +71,6 @@ module VX_tcu_tfr_lane_mask import VX_tcu_pkg::*; #(
         `ifdef VX_CFG_TCU_FP8_ENABLE
             TCU_FP8_ID,
             TCU_BF8_ID:  lane_mask = mask_8;
-        `ifdef VX_CFG_TCU_MX_ENABLE
-            TCU_MXFP8_ID,
-            TCU_MXBF8_ID:lane_mask = mask_8;
-        `ifdef VX_CFG_TCU_FP4_ENABLE
-        `ifdef VX_CFG_TCU_MXFP4_ENABLE
-            TCU_MXFP4_ID:lane_mask = mask_4;
-        `endif
-        `ifdef VX_CFG_TCU_NVFP4_ENABLE
-            TCU_NVFP4_ID:lane_mask = mask_4;
-        `endif
-        `endif
-        `endif
         `endif
         `ifdef VX_CFG_TCU_INT8_ENABLE
             TCU_I8_ID,

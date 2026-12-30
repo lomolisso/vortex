@@ -28,10 +28,8 @@
 // keeps the full width.
 module VX_amo_alu import VX_gpu_pkg::*; #(
     parameter DATA_WIDTH  = 64,
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // mbarrier ops on a 64-bit word; only the local memory banks run them.
     parameter MBAR_ENABLE = 0,
-`endif
     parameter ARITH_WIDTH = DATA_WIDTH
 ) (
     input  amo_op_e     op,
@@ -40,10 +38,8 @@ module VX_amo_alu import VX_gpu_pkg::*; #(
     input  wire [63:0]  old_word,
     input  wire [63:0]  rhs,
     input  wire [63:0]  cmp,         // compare-and-swap comparand
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     output wire         mbar_flip,   // the mbarrier op completed the phase
     output wire [3:0]   mbar_err,    // {drop to zero, noComplete completed, tx out of range, pending underflow}
-`endif
     output wire [63:0]  new_word,
     output wire [63:0]  ret_word
 );
@@ -123,7 +119,6 @@ module VX_amo_alu import VX_gpu_pkg::*; #(
 
     // Zero-extend the AW-sized results back to the 64-bit port.
     // For SC the bank overrides ret_word with 0/1.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire [63:0] rmw_new = 64'(res);
     wire [63:0] rmw_ret = 64'(is_w ? {{(AW-32){1'b0}}, a[31:0]} : a);
 
@@ -212,9 +207,5 @@ module VX_amo_alu import VX_gpu_pkg::*; #(
         assign mbar_flip = 1'b0;
         assign mbar_err  = 4'b0000;
     end
-`else
-    assign new_word = 64'(res);
-    assign ret_word = 64'(is_w ? {{(AW-32){1'b0}}, a[31:0]} : a);
-`endif
 
 endmodule

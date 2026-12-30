@@ -28,13 +28,10 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
     // Outputs
     VX_commit_if.master     commit_if [`VX_CFG_ISSUE_WIDTH],
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // The scheduler's active warps, whose activations reset the slices' per-warp release state.
     input wire [`VX_CFG_NUM_WARPS-1:0] active_warps,
     // Per-block release of warps stalled by an acquire AMO.
     VX_sched_unlock_if.master per_block_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // Per block, the retire of an mbarrier try_wait.
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0]               mbar_retire_valid,
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][NW_WIDTH-1:0] mbar_retire_wid,
@@ -43,7 +40,6 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
     VX_sched_unlock_if.master per_block_cpa_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
     // Per block and warp, no cp.async work left in the block's unit.
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] cpa_idle,
-`endif
 
     // Per-block client connection to VX_lsu_scheduler (at VX_core).
     VX_lsu_sched_if.master per_block_client_if [`VX_CFG_NUM_LSU_BLOCKS]
@@ -72,7 +68,6 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
         .data_t (lsu_result_t)
     ) per_block_result_if[BLOCK_SIZE]();
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A CTA dispatch or a wspawn starts a warp.
     reg [`VX_CFG_NUM_WARPS-1:0] active_warps_r;
     always @(posedge clk) begin
@@ -83,7 +78,6 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
         end
     end
     wire [`VX_CFG_NUM_WARPS-1:0] warp_spawn = active_warps & ~active_warps_r;
-`endif
 
     for (genvar block_idx = 0; block_idx < BLOCK_SIZE; ++block_idx) begin : g_blocks
         VX_lsu_slice #(
@@ -95,17 +89,13 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
             .reset            (reset),
             .execute_if       (per_block_execute_if[block_idx]),
             .result_if        (per_block_result_if[block_idx]),
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .warp_spawn       (warp_spawn),
             .sched_unlock_if  (per_block_unlock_if[block_idx]),
-        `endif
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             .mbar_retire_valid(mbar_retire_valid[block_idx]),
             .mbar_retire_wid  (mbar_retire_wid[block_idx]),
             .cpa_lmem_if      (per_block_cpa_lmem_if[block_idx]),
             .cpa_unlock_if    (per_block_cpa_unlock_if[block_idx]),
             .cpa_idle         (cpa_idle[block_idx]),
-        `endif
             .client_if        (per_block_client_if[block_idx])
         );
     end

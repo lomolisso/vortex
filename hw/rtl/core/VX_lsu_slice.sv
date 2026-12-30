@@ -28,13 +28,10 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     // Outputs
     VX_result_if.master     result_if,
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Warps the scheduler activated this cycle.
     input wire [`VX_CFG_NUM_WARPS-1:0] warp_spawn,
     // Releases the warp an acquire AMO stalled at decode.
     VX_sched_unlock_if.master sched_unlock_if,
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // The last response of an mbarrier try_wait left the slice.
     output wire                       mbar_retire_valid,
     output wire [NW_WIDTH-1:0]        mbar_retire_wid,
@@ -43,7 +40,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     VX_sched_unlock_if.master         cpa_unlock_if,
     // Per warp, no cp.async work left in the unit.
     output wire [`VX_CFG_NUM_WARPS-1:0] cpa_idle,
-`endif
 
     // The slice exposes the memory-client side as a VX_lsu_sched_if master;
     // the parent wires it into VX_lsu_scheduler.
@@ -62,11 +58,9 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     localparam LMEM_BLK_LSB = `VX_CFG_LMEM_LOG_SIZE - MEM_ASHIFT;
     localparam [MEM_ADDRW-1:0] LMEM_BLK_BASE = MEM_ADDRW'(`VX_CFG_XLEN'(`VX_MEM_LMEM_BASE_ADDR) >> MEM_ASHIFT);
     `STATIC_ASSERT (MEM_ADDRW > LMEM_BLK_LSB, ("LMEM window wider than the block address space"))
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     localparam DLMEM_WIN_BLK_LSB = `VX_CFG_LMEM_LOG_SIZE + DLMEM_RANK_BITS - MEM_ASHIFT;
     localparam [MEM_ADDRW-1:0] DLMEM_WIN_BLK_BASE = MEM_ADDRW'(`VX_CFG_XLEN'(`VX_MEM_DLMEM_BASE_ADDR) >> MEM_ASHIFT);
     `STATIC_ASSERT (MEM_ADDRW > DLMEM_WIN_BLK_LSB, ("DLMEM window wider than the block address space"))
-`endif
     `UNUSED_PARAM (CORE_ID)
     `UNUSED_SPARAM (INSTANCE_ID)
 
@@ -96,29 +90,20 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     // VX_lsu_agu; this slice contains no address arithmetic).
 
     wire req_is_fence, rsp_is_fence;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire req_is_cfence = (execute_if.data.op_type == INST_LSU_CFENCE);
-`endif
 
     wire [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] full_addr;
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] agu_addr;
-`endif
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_full_addr
         VX_lsu_agu lsu_agu (
             .base   (execute_if.data.rs1_data[i]),
             .stride (execute_if.data.rs2_data[i]),
             .offset (execute_if.data.op_args.lsu.offset),
             .pack   (execute_if.data.op_args.lsu.pack),
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             .addr   (agu_addr[i])
-        `else
-            .addr   (full_addr[i])
-        `endif
         );
     end
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // cp.async: is_async without is_store. A copy is a global read that retires
     // at issue; its response goes to the cp.async unit, which writes the local
     // destination. Commit, wait and the arrives send nothing to memory.
@@ -152,19 +137,14 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         // A lane with nothing to read reads a fixed global word instead of its source.
         assign full_addr[i] = (req_cpa_copy && (cpa_ss[i] == 4'd0)) ? CPA_SAFE_ADDR : agu_addr[i];
     end
-`endif
 
     // address type + AMO classification — per-lane mem_bus_attr_t
     // carried through the scheduler's USER channel and out via the
     // lsu_mem_if's per-lane req_data.user field.
 
     mem_bus_attr_t [NUM_LANES-1:0] mem_req_attr_struct;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire [NUM_LANES-1:0] lane_global;
-`endif
-`ifdef VX_CFG_H100_SM_ENABLE
     wire [NUM_LANES-1:0] lane_l1;
-`endif
     wire [NUM_LANES-1:0][MEM_ATTR_WIDTH-1:0] mem_req_attr;
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_mem_req_attr
         wire [MEM_ADDRW-1:0] block_addr = full_addr[i][MEM_ASHIFT +: MEM_ADDRW];
@@ -173,16 +153,12 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         wire [MEM_ADDRW-1:0] io_addr_end = MEM_ADDRW'(`VX_CFG_XLEN'(`VX_MEM_IO_END_ADDR) >> MEM_ASHIFT);
         assign mem_req_attr_struct[i].is_flush  = req_is_fence;
         assign mem_req_attr_struct[i].is_fence  = req_is_fence;
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         // The DLMEM translation stage sets them: lanes bound for a peer core, counted local lanes.
         assign mem_req_attr_struct[i].is_addr_remote = 1'b0;
         assign mem_req_attr_struct[i].is_lacc        = 1'b0;
         assign mem_req_attr_struct[i].is_fence_cta   = req_is_cfence;
-    `endif
-    `ifdef VX_CFG_H100_SM_ENABLE
         // vx_l1_inval: a fence whose is_float field the decoder sets.
         assign mem_req_attr_struct[i].is_inval = req_is_fence && execute_if.data.op_args.lsu.is_float;
-    `endif
     `ifdef VX_CFG_EXT_OM_ENABLE
         // OM fragment-export aperture.
         //
@@ -210,21 +186,13 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     `else
         assign mem_req_attr_struct[i].is_addr_local = 1'b0;
     `endif
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         // The translation's window predicate: every window lane becomes local or remote.
         wire lane_in_win = (block_addr[MEM_ADDRW-1:DLMEM_WIN_BLK_LSB] == DLMEM_WIN_BLK_BASE[MEM_ADDRW-1:DLMEM_WIN_BLK_LSB]);
         // Stacks are thread-private: a CTA release has nothing to order there.
         wire lane_in_stack = (full_addr[i] >= STACK_WINDOW_BOTTOM) && (full_addr[i] < STACK_WINDOW_TOP);
         assign lane_global[i] = execute_if.data.header.tmask[i] && ~mem_req_attr_struct[i].is_addr_local
                              && ~lane_in_win && ~lane_in_stack;
-    `endif
-    `ifdef VX_CFG_H100_SM_ENABLE
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         assign lane_l1[i] = execute_if.data.header.tmask[i] && ~mem_req_attr_struct[i].is_addr_local && ~lane_in_win;
-    `else
-        assign lane_l1[i] = execute_if.data.header.tmask[i] && ~mem_req_attr_struct[i].is_addr_local;
-    `endif
-    `endif
     `ifdef VX_CFG_EXT_A_ENABLE
         amo_req_t lane_amo;
         assign lane_amo.amo_valid    = execute_if.data.op_args.lsu.amo_valid;
@@ -237,9 +205,7 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         // operand slot for it; every other atomic leaves the slot unread.
         assign lane_amo.amo_cmp      = execute_if.data.rs3_data[i];
     `endif
-    `ifdef VX_CFG_H100_SM_ENABLE
         assign lane_amo.amo_pair     = 1'b0;
-    `endif
         // make_hart_id(cid, wid, tid) — packed concatenation, low bits = tid.
         // Lane i of packet pid carries warp thread pid * NUM_LANES + i.
         wire [HART_ID_WIDTH-1:0] lane_tid = (PID_BITS != 0)
@@ -283,9 +249,7 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
 
     wire mem_rsp_sop_pkt, mem_rsp_eop_pkt;
     wire no_rsp_buf_valid, no_rsp_buf_ready;
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire rsp_cpa;
-`endif
 
     wire [LSUQ_SIZEW-1:0] pkt_waddr, pkt_raddr;
 
@@ -308,7 +272,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         end
     end
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Per warp: a global write was sent since the warp's last fence answered, and
     // the global read packets still waiting for their response. A CTA fence waits
     // for those reads, then drains the dcache only if the warp wrote globally.
@@ -324,32 +287,16 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
 `else
     wire req_writes = execute_if.data.op_args.lsu.is_store;
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // cp.async reads are ordered by their groups and mbarriers, not by fences.
     wire req_gload = req_has_global && ~mem_req_rw && ~req_cpa;
-`else
-    wire req_gload = req_has_global && ~mem_req_rw;
-`endif
     wire rsp_gload;
 
     wire cfence_hold = req_is_cfence && (gload[execute_if.data.header.wid] != '0);
     wire cfence_skip = req_is_cfence && ~gdirty[execute_if.data.header.wid];
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire req_skip = (req_is_fence && (~execute_if.data.header.eop || cfence_skip)) || req_cpa_nomem;
-`else
-    wire req_skip = req_is_fence && (~execute_if.data.header.eop || cfence_skip);
-`endif
-`else
-    wire req_skip = req_is_fence && ~execute_if.data.header.eop;
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // A copy retires at issue like a store.
     wire no_rsp_buf_enable = (mem_req_rw && ~execute_if.data.header.wb) || req_skip || req_cpa_copy;
-`else
-    wire no_rsp_buf_enable = (mem_req_rw && ~execute_if.data.header.wb) || req_skip;
-`endif
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // The cp.async unit stalls the instruction it cannot take yet.
     wire cpa_iss_ready;
     wire cpa_stall = req_cpa && ~cpa_iss_ready;
@@ -375,59 +322,16 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
 
     assign execute_if.ready = execute_ready_base && ~cpa_stall;
 
-`elsif VX_CFG_EXT_DLMEM_ENABLE
-    assign mem_req_valid = execute_if.valid
-                        && ~req_skip
-                        && ~(no_rsp_buf_enable && ~no_rsp_buf_ready)
-                        && ~fence_lock
-                        && ~cfence_hold;
-
-    assign no_rsp_buf_valid = execute_if.valid
-                           && no_rsp_buf_enable
-                           && (req_skip || mem_req_ready)
-                           && ~fence_lock
-                           && ~cfence_hold;
-
-    assign execute_if.ready = (mem_req_ready || req_skip)
-                           && ~(no_rsp_buf_enable && ~no_rsp_buf_ready)
-                           && ~fence_lock
-                           && ~cfence_hold;
-
-`else
-    assign mem_req_valid = execute_if.valid
-                        && ~req_skip
-                        && ~(no_rsp_buf_enable && ~no_rsp_buf_ready)
-                        && ~fence_lock;
-
-    assign no_rsp_buf_valid = execute_if.valid
-                           && no_rsp_buf_enable
-                           && (req_skip || mem_req_ready)
-                           && ~fence_lock;
-
-    assign execute_if.ready = (mem_req_ready || req_skip)
-                           && ~(no_rsp_buf_enable && ~no_rsp_buf_ready)
-                           && ~fence_lock;
-`endif
-
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A CTA fence token rides every lane, so each dcache channel carries a copy
     // behind the warp's older requests on it: the channels reach the dcache
     // independently, and its drain covers only the requests it has accepted.
     assign mem_req_mask = req_is_cfence ? {NUM_LANES{1'b1}} : execute_if.data.header.tmask;
-`else
-    assign mem_req_mask = execute_if.data.header.tmask;
-`endif
 `ifdef VX_CFG_EXT_A_ENABLE
     // AMO MemReq.rw is unconditionally 0: a missing line under SC must
     // miss-and-return-failure, not write-and-succeed.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // A red.async is posted like a store; only its peer's ingress performs the add.
     assign mem_req_rw = execute_if.data.op_args.lsu.is_store
                      && (~execute_if.data.op_args.lsu.amo_valid || execute_if.data.op_args.lsu.is_async);
-`else
-    assign mem_req_rw = execute_if.data.op_args.lsu.is_store
-                     && ~execute_if.data.op_args.lsu.amo_valid;
-`endif
 `else
     assign mem_req_rw = execute_if.data.op_args.lsu.is_store;
 `endif
@@ -472,19 +376,12 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     // memory misalignment not supported!
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_missalign
         wire lsu_req_fire = execute_if.valid && execute_if.ready;
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         // cp.async lanes have their own checks, whose texts must win.
         `RUNTIME_ASSERT((~lsu_req_fire || ~execute_if.data.header.tmask[i] || req_is_fence || req_cpa || (full_addr[i] % (1 << inst_lsu_wsize(execute_if.data.op_type))) == 0),
             ("%t: misaligned memory access, wid=%0d, PC=0x%0h, addr=0x%0h, wsize=%0d! (#%0d)",
                 $time, execute_if.data.header.wid, to_fullPC(execute_if.data.header.PC), full_addr[i], inst_lsu_wsize(execute_if.data.op_type), execute_if.data.header.uuid))
-    `else
-        `RUNTIME_ASSERT((~lsu_req_fire || ~execute_if.data.header.tmask[i] || req_is_fence || (full_addr[i] % (1 << inst_lsu_wsize(execute_if.data.op_type))) == 0),
-            ("%t: misaligned memory access, wid=%0d, PC=0x%0h, addr=0x%0h, wsize=%0d! (#%0d)",
-                $time, execute_if.data.header.wid, to_fullPC(execute_if.data.header.PC), full_addr[i], inst_lsu_wsize(execute_if.data.op_type), execute_if.data.header.uuid))
-    `endif
     end
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // A 16-byte st.async reaches the slice as two 8-byte halves; only the high one has offset 8.
     wire execute_fire = execute_if.valid && execute_if.ready;
     wire req_sq_hi    = execute_if.data.op_args.lsu.is_async && execute_if.data.op_args.lsu.is_store
@@ -545,7 +442,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
             ("%t: cp.async.mbarrier.arrive needs the block's own mbarrier: wid=%0d, PC=0x%0h, lane=%0d, addr=0x%0h (#%0d)",
                 $time, execute_if.data.header.wid, to_fullPC(execute_if.data.header.PC), i, full_addr[i], execute_if.data.header.uuid))
     end
-`endif
 
     // store data formatting
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_mem_req_data
@@ -570,15 +466,9 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     // we should track and flag SOP and EOP responses.
 
     if (PID_BITS != 0) begin : g_pid
-    `ifdef VX_CFG_H100_SM_ENABLE
         reg [LSU_PEND_POOL-1:0][PID_BITS:0] pkt_ctr;
         reg [LSU_PEND_POOL-1:0] pkt_sop, pkt_eop;
-    `else
-        reg [`VX_CFG_LSU_PENDING_SIZE-1:0][PID_BITS:0] pkt_ctr;
-        reg [`VX_CFG_LSU_PENDING_SIZE-1:0] pkt_sop, pkt_eop;
-    `endif
 
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         // A cp.async read holds a cp.async slot, not a packet slot.
         wire mem_req_rd_fire     = mem_req_fire && ~mem_req_rw && ~req_cpa_copy;
         wire pkt_rsp_fire        = mem_rsp_fire && ~rsp_cpa;
@@ -586,21 +476,10 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         wire mem_req_rd_eop_fire = mem_req_rd_fire && execute_if.data.header.eop;
         wire mem_rsp_eop_fire    = pkt_rsp_fire && mem_rsp_eop;
         wire mem_rsp_eop_pkt_fire= pkt_rsp_fire && mem_rsp_eop_pkt;
-    `else
-        wire mem_req_rd_fire     = mem_req_fire && ~mem_req_rw;
-        wire mem_req_rd_sop_fire = mem_req_rd_fire && execute_if.data.header.sop;
-        wire mem_req_rd_eop_fire = mem_req_rd_fire && execute_if.data.header.eop;
-        wire mem_rsp_eop_fire    = mem_rsp_fire && mem_rsp_eop;
-        wire mem_rsp_eop_pkt_fire= mem_rsp_fire && mem_rsp_eop_pkt;
-    `endif
         wire full;
 
         VX_allocator #(
-        `ifdef VX_CFG_H100_SM_ENABLE
             .SIZE (LSU_PEND_POOL)
-        `else
-            .SIZE (`VX_CFG_LSU_PENDING_SIZE)
-        `endif
         ) pkt_allocator (
             .clk        (clk),
             .reset      (reset),
@@ -626,15 +505,9 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
                 if (mem_req_rd_eop_fire) begin
                     pkt_eop[pkt_waddr] <= 1;
                 end
-            `ifdef VX_CFG_EXT_MBAR_ENABLE
                 if (pkt_rsp_fire) begin
                     pkt_sop[pkt_raddr] <= 0;
                 end
-            `else
-                if (mem_rsp_fire) begin
-                    pkt_sop[pkt_raddr] <= 0;
-                end
-            `endif
                 if (mem_rsp_eop_pkt_fire) begin
                     pkt_eop[pkt_raddr] <= 0;
                 end
@@ -667,9 +540,8 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     end
 
     // pack memory request tag
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire req_aq, req_rl;
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // A proxy fence unlocks its warp as an acquire does, when it retires; the
     // global form is a full fence with amo_aq set.
     assign req_aq = (execute_if.data.op_args.lsu.amo_aq
@@ -683,31 +555,19 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     assign req_aq = 1'b0;
     assign req_rl = 1'b0;
 `endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // Marks a try_wait, whose retire the waiter table needs.
     wire req_tw = execute_if.data.op_args.lsu.amo_valid
                && (amo_op_e'(execute_if.data.op_args.lsu.amo_op) == AMO_OP_MBAR_TRY_WAIT);
     // A copy's packet field names its cp.async slot.
-`ifdef VX_CFG_H100_SM_ENABLE
     // The cp.async slots keep their count, so their field is narrower than the two-class packet field.
     localparam CPA_SLOT_W = `LOG2UP(`VX_CFG_LSU_PENDING_SIZE);
     wire [CPA_SLOT_W-1:0] cpa_slot_n;
     wire [LSUQ_SIZEW-1:0] cpa_slot = LSUQ_SIZEW'(cpa_slot_n);
-`else
-    wire [LSUQ_SIZEW-1:0] cpa_slot;
-`endif
-`endif
-`endif
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // Reads whose active lanes all stay on the shared-memory side (local memory, the DSMEM
     // window) hold their own LSU_PENDING_SIZE credits, so they never wait for global misses.
     localparam CLS_W = `CLOG2(`VX_CFG_LSU_PENDING_SIZE + 1);
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire req_shm = (| execute_if.data.header.tmask) && ~(| lane_l1) && ~req_is_fence && ~req_cpa;
-`else
-    wire req_shm = (| execute_if.data.header.tmask) && ~(| lane_l1) && ~req_is_fence;
-`endif
     wire rsp_shm;
     reg [CLS_W-1:0] shm_cnt, gbl_cnt;
     wire cls_hold = ~mem_req_rw && (req_shm ? (shm_cnt == CLS_W'(`VX_CFG_LSU_PENDING_SIZE))
@@ -726,63 +586,42 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     `RUNTIME_ASSERT (~(cls_dec && (rsp_shm ? (shm_cnt == '0) : (gbl_cnt == '0))),
         ("%t: *** %s LSU credit class underflow", $time, INSTANCE_ID))
 
-`endif
     always @(*) begin
         mem_req_tag.header      = execute_if.data.header;
         mem_req_tag.op_type     = execute_if.data.op_type;
         mem_req_tag.align       = req_align;
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         mem_req_tag.pkt         = req_cpa_copy ? cpa_slot : pkt_waddr;
         mem_req_tag.flags.tw    = req_tw;
         mem_req_tag.flags.cpa_copy = req_cpa_copy;
-    `else
-        mem_req_tag.pkt         = pkt_waddr;
-    `endif
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         mem_req_tag.flags.gload = req_gload;
         mem_req_tag.flags.aq    = req_aq;
         mem_req_tag.flags.rl    = req_rl;
-    `endif
         mem_req_tag.flags.fence = req_is_fence;
-    `ifdef VX_CFG_H100_SM_ENABLE
         mem_req_tag.flags.shm   = req_shm;
-    `endif
     end
 
     // Pack per-lane mem_req signals into the client_if request payload;
     // unpack the response payload into per-lane mem_rsp signals.
-`ifdef VX_CFG_H100_SM_ENABLE
     assign client_if.req_valid       = mem_req_valid && ~cls_hold;
-`else
-    assign client_if.req_valid       = mem_req_valid;
-`endif
     assign client_if.req_data.rw     = mem_req_rw;
     assign client_if.req_data.mask   = mem_req_mask;
     assign client_if.req_data.byteen = mem_req_byteen;
     assign client_if.req_data.addr   = mem_req_addr;
     assign client_if.req_data.attr   = mem_req_attr;
     assign client_if.req_data.data   = mem_req_data;
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // A cp.async read is a plain global read past the slice.
     assign client_if.req_data.is_async = execute_if.data.op_args.lsu.is_async && execute_if.data.op_args.lsu.is_store;
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_mbar_addr
         assign client_if.req_data.mbar_addr[i] = execute_if.data.rs3_data[i][`VX_CFG_MEM_ADDR_WIDTH-1:REQ_ASHIFT];
     end
-`endif
     assign client_if.req_data.tag    = mem_req_tag;
-`ifdef VX_CFG_H100_SM_ENABLE
     assign mem_req_ready             = client_if.req_ready && ~cls_hold;
-`else
-    assign mem_req_ready             = client_if.req_ready;
-`endif
 
     assign mem_rsp_valid             = client_if.rsp_valid;
     assign mem_rsp_mask              = client_if.rsp_data.mask;
     assign mem_rsp_data              = client_if.rsp_data.data;
     assign mem_rsp_tag               = client_if.rsp_data.tag;
-`ifdef VX_CFG_H100_SM_ENABLE
     assign rsp_shm                   = mem_rsp_tag.flags.shm;
-`endif
     assign mem_rsp_sop               = client_if.rsp_data.sop;
     assign mem_rsp_eop               = client_if.rsp_data.eop;
     assign client_if.rsp_ready       = mem_rsp_ready;
@@ -793,14 +632,11 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     `UNUSED_VAR (rsp_op_type)
 
     // unpack memory response tag
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     wire rsp_aq, rsp_rl;
     `UNUSED_VAR (rsp_rl)
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     wire rsp_tw;
     assign rsp_tw  = mem_rsp_tag.flags.tw;
     assign rsp_cpa = mem_rsp_tag.flags.cpa_copy;
-`endif
     assign rsp_gload = mem_rsp_tag.flags.gload;
     assign rsp_aq    = mem_rsp_tag.flags.aq;
     assign rsp_rl    = mem_rsp_tag.flags.rl;
@@ -812,7 +648,7 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         end else begin
             // A new warp has no earlier write for its first release to order.
             gdirty <= gdirty & ~warp_spawn;
-        `ifdef DXA_MBAR_ENABLE
+        `ifdef VX_CFG_EXT_DXA_ENABLE
             // A proxy fence drains no cache, so the warp's global writes stay unfenced.
             if (mem_rsp_fire && rsp_is_fence && mem_rsp_eop_pkt && (rsp_op_type != INST_LSU_PFENCE)) begin
                 gdirty[rsp_hdr.wid] <= 1'b0;
@@ -847,7 +683,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         ("%t: %s global load counter overflow, wid=%0d", $time, INSTANCE_ID, execute_if.data.header.wid))
     `RUNTIME_ASSERT (~(mem_rsp_fire && mem_rsp_eop && rsp_gload && (gload[rsp_hdr.wid] == '0)),
         ("%t: %s global load counter underflow, wid=%0d", $time, INSTANCE_ID, rsp_hdr.wid))
-`endif
     assign rsp_hdr      = mem_rsp_tag.header;
     assign rsp_op_type  = mem_rsp_tag.op_type;
     assign rsp_align    = mem_rsp_tag.align;
@@ -905,47 +740,24 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         rsp_hdr2.eop = mem_rsp_eop_pkt;
     end
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // An acquire AMO's aq bit travels beside its result to the unlock below.
     wire result_rsp_aq, result_aq;
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // So does a try_wait's mark, to its retire.
     wire result_rsp_tw, result_tw;
     // A copy's response never waits: the cp.async unit lands it.
     wire rsp_buf_ready;
     assign mem_rsp_ready = rsp_cpa || rsp_buf_ready;
-`endif
 
     VX_elastic_buffer #(
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .DATAW (2 + $bits(lsu_result_t)),
-    `elsif VX_CFG_EXT_DLMEM_ENABLE
-        .DATAW (1 + $bits(lsu_result_t)),
-    `else
-        .DATAW ($bits(lsu_result_t)),
-    `endif
         .SIZE  (2)
     ) rsp_buf (
         .clk       (clk),
         .reset     (reset),
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .valid_in  (mem_rsp_valid && ~rsp_cpa),
         .ready_in  (rsp_buf_ready),
-    `else
-        .valid_in  (mem_rsp_valid),
-        .ready_in  (mem_rsp_ready),
-    `endif
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .data_in   ({rsp_tw, rsp_aq, rsp_hdr2, rsp_data}),
         .data_out  ({result_rsp_tw, result_rsp_aq, result_rsp_if.data}),
-    `elsif VX_CFG_EXT_DLMEM_ENABLE
-        .data_in   ({rsp_aq, rsp_hdr2, rsp_data}),
-        .data_out  ({result_rsp_aq, result_rsp_if.data}),
-    `else
-        .data_in   ({rsp_hdr2, rsp_data}),
-        .data_out  (result_rsp_if.data),
-    `endif
         .valid_out (result_rsp_if.valid),
         .ready_out (result_rsp_if.ready)
     );
@@ -967,13 +779,7 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
 
     VX_stream_arb #(
         .NUM_INPUTS (2),
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .DATAW      (2 + $bits(lsu_result_t)),
-    `elsif VX_CFG_EXT_DLMEM_ENABLE
-        .DATAW      (1 + $bits(lsu_result_t)),
-    `else
-        .DATAW      ($bits(lsu_result_t)),
-    `endif
         .ARBITER    ("P"), // prioritize result_rsp_if
         .OUT_BUF    (3)
     ) rsp_arb (
@@ -981,33 +787,20 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         .reset     (reset),
         .valid_in  ({result_no_rsp_if.valid, result_rsp_if.valid}),
         .ready_in  ({result_no_rsp_if.ready, result_rsp_if.ready}),
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         .data_in   ({2'b00, result_no_rsp_if.data, result_rsp_tw, result_rsp_aq, result_rsp_if.data}),
         .data_out  ({result_tw, result_aq, result_if.data}),
-    `elsif VX_CFG_EXT_DLMEM_ENABLE
-        .data_in   ({1'b0, result_no_rsp_if.data, result_rsp_aq, result_rsp_if.data}),
-        .data_out  ({result_aq, result_if.data}),
-    `else
-        .data_in   ({result_no_rsp_if.data, result_rsp_if.data}),
-        .data_out  (result_if.data),
-    `endif
         .valid_out (result_if.valid),
         .ready_out (result_if.ready),
         `UNUSED_PIN (sel_out)
     );
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // AMOs always take the response path, and its eop is the instruction's last packet.
     assign sched_unlock_if.valid = result_if.valid && result_if.ready && result_if.data.header.eop && result_aq;
     assign sched_unlock_if.wid   = result_if.data.header.wid;
-`endif
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // A try_wait never takes the unlock above: the waiter table releases its warp.
     assign mbar_retire_valid = result_if.valid && result_if.ready && result_if.data.header.eop && result_tw;
     assign mbar_retire_wid   = result_if.data.header.wid;
-`endif
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     localparam LMEM_LOG = `VX_CFG_LMEM_LOG_SIZE;
     wire [NUM_LANES-1:0][LMEM_LOG-1:0] cpa_iss_addr;
     wire [NUM_LANES-1:0][63:0]         cpa_rsp_data;
@@ -1034,15 +827,9 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         .iss_addr  (cpa_iss_addr),
         .iss_ss    (cpa_ss),
         .iss_ready (cpa_iss_ready),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .iss_slot  (cpa_slot_n),
         .rsp_valid (mem_rsp_valid && rsp_cpa),
         .rsp_slot  (pkt_raddr[CPA_SLOT_W-1:0]),
-    `else
-        .iss_slot  (cpa_slot),
-        .rsp_valid (mem_rsp_valid && rsp_cpa),
-        .rsp_slot  (pkt_raddr),
-    `endif
         .rsp_pid   (`UP(PID_BITS)'(rsp_hdr.pid)),
         .rsp_mask  (mem_rsp_mask),
         .rsp_data  (cpa_rsp_data),
@@ -1051,7 +838,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         .unlock_if (cpa_unlock_if),
         .idle      (cpa_idle)
     );
-`endif
 
 `ifdef DBG_TRACE_MEM
     always @(posedge clk) begin
@@ -1082,7 +868,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
             `TRACE(2, (", tag=0x%0h (#%0d)\n", mem_rsp_tag, rsp_hdr.uuid))
         end
     end
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     reg cfence_wait_r;
     always @(posedge clk) begin
         cfence_wait_r <= ~reset && execute_if.valid && cfence_hold;
@@ -1098,7 +883,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
             end
         end
     end
-`endif
 `endif
 
 

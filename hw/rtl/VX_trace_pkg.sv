@@ -41,7 +41,6 @@ package VX_trace_pkg;
         endcase
     endtask
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     task trace_async_op(input int level,
                         input [INST_OP_BITS-1:0] op_type,
                         input op_args_t op_args
@@ -101,7 +100,6 @@ package VX_trace_pkg;
             default:             `TRACE(level, ("CP.ASYNC.?"))
         endcase
     endtask
-`endif
 
     task trace_ex_op(input int level,
                      input [EX_BITS-1:0] ex_type,
@@ -233,13 +231,11 @@ package VX_trace_pkg;
             endcase
         end
         EX_LSU: begin
-        `ifdef VX_CFG_EXT_MBAR_ENABLE
             if (op_args.lsu.is_async && ~op_args.lsu.is_store) begin
                 trace_cpa_op(level, op_type, op_args);
             end else if (op_args.lsu.is_async) begin
                 trace_async_op(level, op_type, op_args);
             end else
-        `endif
             if (op_args.lsu.pack != 0) begin
                 case (op_args.lsu.pack)
                     2'd1: begin
@@ -271,10 +267,8 @@ package VX_trace_pkg;
                     INST_LSU_SW: `TRACE(level, ("SW"))
                     INST_LSU_SD: `TRACE(level, ("SD"))
                     INST_LSU_FENCE:`TRACE(level,("FENCE"))
-                `ifdef VX_CFG_EXT_DLMEM_ENABLE
                     INST_LSU_CFENCE:`TRACE(level,("CFENCE"))
-                `endif
-                `ifdef DXA_MBAR_ENABLE
+                `ifdef VX_CFG_EXT_DXA_ENABLE
                     INST_LSU_PFENCE:`TRACE(level,("PFENCE"))
                 `endif
                     default:     `TRACE(level, ("?"))
@@ -566,9 +560,7 @@ package VX_trace_pkg;
             `VX_DCR_KMU_WARP_STEP_X:   `TRACE(level, ("WARP_STEP_X"))
             `VX_DCR_KMU_WARP_STEP_Y:   `TRACE(level, ("WARP_STEP_Y"))
             `VX_DCR_KMU_WARP_STEP_Z:   `TRACE(level, ("WARP_STEP_Z"))
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             `VX_DCR_KMU_CLUSTER_POLICY: `TRACE(level, ("CLUSTER_POLICY"))
-        `endif
             default:                   `TRACE(level, ("?"))
         endcase
     endtask

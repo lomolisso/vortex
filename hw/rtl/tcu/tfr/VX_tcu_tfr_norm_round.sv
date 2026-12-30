@@ -29,9 +29,7 @@ module VX_tcu_tfr_norm_round import VX_tcu_pkg::*; #(
     input wire          is_int,
     input wire          sticky_in,
     input fedp_excep_t  exceptions,
-`ifdef VX_CFG_TCU_H100_ENABLE
     input wire          is_f16d,   // round to f16 into result[15:0]
-`endif
     output wire [31:0]  result
 );
     `UNUSED_SPARAM (INSTANCE_ID)
@@ -146,7 +144,6 @@ module VX_tcu_tfr_norm_round import VX_tcu_pkg::*; #(
         end
     end
 
-`ifdef VX_CFG_TCU_H100_ENABLE
     // Round the exact normalized sum straight to f16 (no f32 step): keep the
     // 11 leading bits, fewer for a subnormal result, with guard and sticky
     // from every bit below. EXP_W >= 10 here (FP16 is enabled).
@@ -178,7 +175,6 @@ module VX_tcu_tfr_norm_round import VX_tcu_pkg::*; #(
         end
     end
     wire [31:0] fp_result_d = is_f16d ? {16'd0, h_result} : fp_result;
-`endif
 
 `ifdef TCU_TFR_INT_ENABLE
     // Integer handling: reconstruct the two's-complement sum
@@ -199,17 +195,9 @@ module VX_tcu_tfr_norm_round import VX_tcu_pkg::*; #(
 
     wire [31:0] int_result = {int_hi, acc_tc[24:0]};
 
-`ifdef VX_CFG_TCU_H100_ENABLE
     assign result = is_int ? int_result : fp_result_d;
 `else
-    assign result = is_int ? int_result : fp_result;
-`endif
-`else
-`ifdef VX_CFG_TCU_H100_ENABLE
     assign result = fp_result_d;
-`else
-    assign result = fp_result;
-`endif
 `endif
 
 `ifndef SYNTHESIS

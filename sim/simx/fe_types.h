@@ -14,11 +14,7 @@
 #ifndef VX_SIMX_FE_TYPES_H
 #define VX_SIMX_FE_TYPES_H
 
-// Front-end op types. Every use in an existing file sits at the end of a line
-// that exists without the switch (VX_FE_ONLY), so knob-off __LINE__ values stay.
-#ifdef VX_CFG_H100_FE_ENABLE
-
-#define VX_FE_ONLY(...) __VA_ARGS__
+// Front-end op types.
 
 namespace vortex {
 
@@ -68,9 +64,5 @@ inline std::ostream &operator<<(std::ostream &os, const WarpOpType& type) {
 #define VX_FE_OP_STRING_CASES \
   [&](UniformType type)-> op_string_t { std::ostringstream os; os << type; return {os.str(), ""}; }, \
   [&](WarpOpType type)-> op_string_t { std::ostringstream os; os << type; return {os.str(), ""}; },
-
-#else
-#define VX_FE_ONLY(...)
-#endif
 
 #endif

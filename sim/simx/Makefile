@@ -36,18 +36,15 @@ SRCS += $(SRC_DIR)/processor.cpp $(SRC_DIR)/partition.cpp $(SRC_DIR)/cluster.cpp
 SRCS += $(SRC_DIR)/kmu/kmu.cpp
 SRCS += $(SRC_DIR)/decode.cpp $(SRC_DIR)/decompressor.cpp $(SRC_DIR)/scoreboard.cpp $(SRC_DIR)/sequencer.cpp $(SRC_DIR)/opc_unit.cpp $(SRC_DIR)/dispatcher.cpp
 SRCS += $(SRC_DIR)/alu_unit.cpp $(SRC_DIR)/fpu_unit.cpp $(SRC_DIR)/lsu_unit.cpp $(SRC_DIR)/sfu_unit.cpp $(SRC_DIR)/wctl_unit.cpp $(SRC_DIR)/csr_unit.cpp
-SRCS += $(SRC_DIR)/mem/cache.cpp $(SRC_DIR)/mem/cache_cluster.cpp $(SRC_DIR)/mem/memory.cpp $(SRC_DIR)/mem/local_mem.cpp $(SRC_DIR)/mem/mem_coalescer.cpp
+SRCS += $(SRC_DIR)/mem/cache.cpp $(SRC_DIR)/mem/cache_cluster.cpp $(SRC_DIR)/mem/memory.cpp $(SRC_DIR)/mem/mem_coalescer.cpp
 # The SM array; its atomic path (shared atomics, DXA completions, mbarrier ops) is built with or without the A extension.
-ifneq ($(filter -DVX_CFG_H100_SM_ENABLE, $(XCONFIGS)),)
-	CXXFLAGS += -I$(SRC_DIR)/amo
-	SRCS += $(SRC_DIR)/mem/sm_sram.cpp $(SRC_DIR)/mem/sm_l1.cpp
-endif
+CXXFLAGS += -I$(SRC_DIR)/amo
+SRCS += $(SRC_DIR)/mem/sm_sram.cpp $(SRC_DIR)/mem/sm_l1.cpp
 SRCS += $(SRC_DIR)/mem/local_mem_switch.cpp $(SRC_DIR)/mem/lsu_mem_adapter.cpp
 SRCS += $(SRC_DIR)/dtm/debug_module.cpp $(SRC_DIR)/dtm/jtag_dtm.cpp $(SRC_DIR)/dtm/remote_bitbang.cpp
 
 # Add A extension sources
 ifneq ($(filter -DVX_CFG_EXT_A_ENABLE, $(XCONFIGS)),)
-	CXXFLAGS += -I$(SRC_DIR)/amo
 	SRCS += $(SRC_DIR)/amo/amo_unit.cpp
 endif
 
@@ -72,25 +69,17 @@ ifneq ($(filter -DVX_CFG_EXT_DXA_ENABLE, $(XCONFIGS)),)
 	SRCS += $(SRC_DIR)/dxa/dxa_core.cpp
 	SRCS += $(SRC_DIR)/dxa/dxa_unit.cpp
 	SRCS += $(SRC_DIR)/dxa/dxa_compl.cpp
-endif
-
-# Add DLMEM extension sources; a unit joins once its source exists.
-ifneq ($(filter -DVX_CFG_EXT_DLMEM_ENABLE, $(XCONFIGS)),)
-	SRCS += $(wildcard $(SRC_DIR)/kmu/cta_gang.cpp)
-	SRCS += $(wildcard $(SRC_DIR)/kmu/cta_admit.cpp)
-	SRCS += $(wildcard $(SRC_DIR)/dlmem/dlmem_xlate.cpp)
-	SRCS += $(SRC_DIR)/dlmem/dlmem_egress.cpp $(SRC_DIR)/dlmem/dlmem_ingress.cpp $(SRC_DIR)/dlmem/dlmem_wtrack.cpp
-	SRCS += $(SRC_DIR)/dlmem/dlmem_switch.cpp $(SRC_DIR)/dlmem/dlmem_xbar.cpp
-endif
-
-ifneq ($(filter -DVX_CFG_EXT_MBAR_ENABLE, $(XCONFIGS)),)
-	SRCS += $(SRC_DIR)/mbar_waiters.cpp
-	SRCS += $(SRC_DIR)/cpa_unit.cpp
-endif
-
-ifneq ($(and $(filter -DVX_CFG_EXT_DXA_ENABLE, $(XCONFIGS)),$(filter -DVX_CFG_EXT_MBAR_ENABLE, $(XCONFIGS))),)
 	SRCS += $(SRC_DIR)/bg_unit.cpp
 endif
+
+# DLMEM: the SM-to-SM window and the cluster launch
+SRCS += $(SRC_DIR)/kmu/cta_gang.cpp $(SRC_DIR)/kmu/cta_admit.cpp
+SRCS += $(SRC_DIR)/dlmem/dlmem_xlate.cpp
+SRCS += $(SRC_DIR)/dlmem/dlmem_egress.cpp $(SRC_DIR)/dlmem/dlmem_ingress.cpp $(SRC_DIR)/dlmem/dlmem_wtrack.cpp
+SRCS += $(SRC_DIR)/dlmem/dlmem_switch.cpp $(SRC_DIR)/dlmem/dlmem_xbar.cpp
+
+SRCS += $(SRC_DIR)/mbar_waiters.cpp
+SRCS += $(SRC_DIR)/cpa_unit.cpp
 
 # Graphics SW helpers (TextureSampler / DepthTencil / Blender / Rasterizer).
 # Added once if any of TEX/OM/RASTER is enabled.
@@ -239,7 +228,6 @@ ifeq ($(USE_GEM5), 1)
 VORTEX_GEM5_OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(VORTEX_GEM5_SRCS))
 DEPS             += $(VORTEX_GEM5_OBJS:.o=.d)
 endif
-
 
 # optional: pipe through ccache if you have it
 CXX := $(if $(shell which ccache),ccache $(CXX),$(CXX))

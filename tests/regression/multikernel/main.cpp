@@ -66,7 +66,7 @@ int32_t cube(uint32_t idx) {
 }
 
 // Launches rank_k over `num_ctas` CTAs in clusters of `k` and returns the
-// mismatches between the slot-derived cluster rank and the block-index one.
+// mismatches between the cluster rank register and the block-index rank.
 int check_cluster_ranks(vx_queue_h q, vx_kernel_h kernel, vx_buffer_h buf,
                         uint32_t num_ctas, uint32_t k, uint32_t block,
                         const char* tag) {
@@ -88,7 +88,7 @@ int check_cluster_ranks(vx_queue_h q, vx_kernel_h kernel, vx_buffer_h buf,
   li.grid_dim[0]    = num_ctas;
   li.block_dim[0]   = block;
   li.cluster_dim[0] = k;
-  li.cluster_policy = VX_CLUSTER_POLICY_SINGLE_CORE;
+  li.cluster_policy = VX_CLUSTER_POLICY_DEFAULT;
   li.cluster_flags = (k > VX_CLUSTER_MAX_PORTABLE) ? VX_CLUSTER_FLAG_NON_PORTABLE : 0;
 
   vx_event_h launch_ev = nullptr, read_ev = nullptr;
@@ -116,10 +116,8 @@ int check_cluster_ranks(vx_queue_h q, vx_kernel_h kernel, vx_buffer_h buf,
 }
 
 // -c: two launches in one process. The first, one CTA without clusters,
-// moves the dispatcher's round-robin slot pointer to 1. Software takes a CTA's
-// cluster rank from its slot (CTA_ID % K), so each launch must place its first
-// cluster from slot 0 again: a window opening at slot 1 hands rank 1 to the
-// cluster's first CTA.
+// moves the dispatcher's round-robin slot pointer to 1. The ranks of the second
+// must not depend on where the first left that pointer.
 int run_cluster_ranks(vx_device_h dev, vx_queue_h q) {
   const uint32_t k = 2;
   uint64_t num_cores = 0, num_warps = 0, num_threads = 0;

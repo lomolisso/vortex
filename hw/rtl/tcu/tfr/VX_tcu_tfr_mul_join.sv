@@ -46,13 +46,6 @@ module VX_tcu_tfr_mul_join import VX_tcu_pkg::*; #(
     input fedp_excep_t [TCK-1:0]    exc_f8,
 `endif
 
-`ifdef VX_CFG_TCU_MX_ENABLE
-`ifdef VX_CFG_TCU_FP4_ENABLE
-    input wire [TCK-1:0][EXP_W-1:0] exp_f4,
-    input fedp_excep_t [TCK-1:0]    exc_f4,
-`endif
-`endif
-
     output logic [TCK:0][EXP_W-1:0] exp_out,
     output fedp_excep_t [TCK:0]     exc_out,
     output wire [24:0]              c_sig
@@ -84,30 +77,10 @@ module VX_tcu_tfr_mul_join import VX_tcu_pkg::*; #(
 
         `ifdef VX_CFG_TCU_FP8_ENABLE
             TCU_FP8_ID, TCU_BF8_ID
-        `ifdef VX_CFG_TCU_MX_ENABLE
-            , TCU_MXFP8_ID, TCU_MXBF8_ID
-        `endif
             : begin
                 exp_sel = exp_f8;
                 exc_sel = exc_f8;
             end
-        `endif
-
-        `ifdef VX_CFG_TCU_MX_ENABLE
-        `ifdef VX_CFG_TCU_FP4_ENABLE
-        `ifdef VX_CFG_TCU_MXFP4_ENABLE
-            TCU_MXFP4_ID: begin
-                exp_sel = exp_f4;
-                exc_sel = exc_f4;
-            end
-        `endif
-        `ifdef VX_CFG_TCU_NVFP4_ENABLE
-            TCU_NVFP4_ID: begin
-                exp_sel = exp_f4;
-                exc_sel = exc_f4;
-            end
-        `endif
-        `endif
         `endif
 
             default: begin

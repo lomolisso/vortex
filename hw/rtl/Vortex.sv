@@ -89,7 +89,6 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         ("the A extension needs one shared last-level cache: enable L2 (one cluster) or L3 (several clusters)"));
 `endif
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
 `ifndef SYNTHESIS
     // Rejected at elaboration as a hard error: the simulators build with
     // non-fatal warnings, which would demote an elaboration $error.
@@ -103,7 +102,7 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
           dlmem_reject((`VX_CFG_DLMEM_MAX_CLUSTER < 1) || (`VX_CFG_DLMEM_MAX_CLUSTER > `VX_CFG_NUM_CORES),
                        "DLMEM_MAX_CLUSTER must be between 1 and the cores of a cluster")
         + dlmem_reject(`VX_CFG_SOCKET_SIZE > `VX_CFG_NUM_CORES, "DLMEM requires SOCKET_SIZE <= NUM_CORES")
-        + dlmem_reject(`VX_CFG_LMEM_LOG_SIZE > 18, "DLMEM requires a local memory of at most 256 KB")
+        + dlmem_reject(`VX_CFG_LMEM_LOG_SIZE != 18, "the shared memory is 256 KB per SM: VX_CFG_LMEM_LOG_SIZE must be 18")
         + dlmem_reject(64'(`VX_CFG_GLOBAL_MEM_SIZE) > 64'(`VX_MEM_DLMEM_BASE_ADDR),
                        "DLMEM requires the DLMEM window above global memory (GLOBAL_MEM_SIZE <= DLMEM_BASE_ADDR)")
         + dlmem_reject((64'(`VX_MEM_DLMEM_BASE_ADDR) % (64'(1) << (`VX_CFG_LMEM_LOG_SIZE + DLMEM_RANK_BITS))) != 0,
@@ -115,7 +114,6 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
                          | (`VX_CFG_SOCKET_SIZE - 1)) >> KMU_DEST_W) != 0),
                        "DLMEM requires the launch dest field to name every core of every cluster");
     `UNUSED_PARAM (DLMEM_CFG_CHECKED)
-`endif
 `endif
 
     VX_dcr_bus_if dcr_bus_if();
@@ -223,6 +221,10 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         assign mem_req_data[i]   = mem_bus_if[i].req_data.data;
         assign mem_req_tag[i]    = mem_bus_if[i].req_data.tag;
         `UNUSED_VAR (mem_bus_if[i].req_data.attr)
+        // Atomics execute in the shared cache. Without one, or on an uncached I/O
+        // address, which bypasses it, the request would be lost here.
+        `RUNTIME_ASSERT (~(mem_bus_if[i].req_valid && mem_bus_if[i].req_data.attr[MEM_ATTR_AMO_OFFS]),
+            ("an atomic reached the memory, which has no atomic unit: a global atomic needs a shared cache (VX_CFG_L2_ENABLE or VX_CFG_L3_ENABLE) and a cached address"))
         assign mem_bus_if[i].req_ready = mem_req_ready[i];
 
         assign mem_bus_if[i].rsp_valid     = mem_rsp_valid[i];
@@ -235,12 +237,11 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
 
     VX_kmu_bus_if per_cluster_kmu_bus_if[`VX_CFG_NUM_CLUSTERS]();
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Cluster admission for the whole chip, ahead of the per-GPC launch lanes;
     // its mirrors learn of finished blocks from each GPC's gbar unit.
     localparam NGPC = `VX_CFG_NUM_CLUSTERS;
     // a GPC is its own SimX execution domain in H100 builds: every edge to it is registered
-    localparam BD = `VX_CFG_H100_ORG_ENABLED ? `VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+    localparam BD = `VX_CFG_DOMAIN_BOUNDARY_DELAY;
 
     VX_kmu_bus_if admit_kmu_bus_if[1]();
     wire admit_busy;
@@ -290,21 +291,6 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         .bus_in_if  (admit_kmu_bus_if),
         .bus_out_if (per_cluster_kmu_bus_if)
     );
-`else
-    wire admit_busy = 1'b0;
-
-    VX_kmu_bus_arb #(
-        .NUM_INPUTS (1),
-        .NUM_OUTPUTS (`VX_CFG_NUM_CLUSTERS),
-        .DEST_LSB   (KMU_DEST_LSB_DEVICE),
-        .OUT_BUF    ((`VX_CFG_NUM_CLUSTERS > 1) ? 3 : 0)  // register per-cluster kmu fan-out (SLR-crossing skid)
-    ) kmu_arb (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_in_if  (kmu_bus_in),
-        .bus_out_if (per_cluster_kmu_bus_if)
-    );
-`endif
 
 `ifdef VX_CFG_EXT_RASTER_ENABLE
     VX_raster_launch_if per_cluster_raster_launch_if[`VX_CFG_NUM_CLUSTERS]();
@@ -458,7 +444,6 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
             .raster_launch_if   (per_cluster_raster_launch_if[G0 +: GPCS_PER_PARTITION]),
         `endif
 
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             .gang_mode          (gpc_gang_mode),
             .alloc_valid        (gpc_alloc_valid[G0 +: GPCS_PER_PARTITION]),
             .alloc_gang         (gpc_alloc_gang),
@@ -467,7 +452,6 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
             .done_valid         (gpc_done_valid[G0 +: GPCS_PER_PARTITION]),
             .done_data          (gpc_done_data[G0 +: GPCS_PER_PARTITION]),
             .rel_pend           (gpc_rel_pend[G0 +: GPCS_PER_PARTITION]),
-        `endif
 
         `ifdef VX_CFG_VM_ENABLE
             .mmu_satp           (mmu_satp),

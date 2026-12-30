@@ -69,10 +69,6 @@
 #error "mbarriers require XLEN 64"
 #endif
 
-#if !VX_CFG_EXT_MBAR_ENABLED
-#error "vx_mbar.h needs a device built with VX_CFG_EXT_MBAR_ENABLE"
-#endif
-
 #include <vx_intrinsics.h>
 #include <vx_dlmem.h>
 #include <stdbool.h>
@@ -247,7 +243,6 @@ static inline __attribute__((always_inline)) bool vx_mbar_try_wait_parity_relaxe
   return vx_mbar_try_wait_parity(p, parity);
 }
 
-#if VX_CFG_H100_FE_ENABLED
 // try_wait with PTX's suspendTimeHint (ns): on the H100 a call whose phase stays
 // incomplete also sleeps about hint_ns, as __nanosleep (12/spec.md §4.4), and a
 // phase completion during the sleep ends it (§4.2); one cycle is one nanosecond
@@ -266,19 +261,6 @@ static inline __attribute__((always_inline)) bool vx_mbar_try_wait_hint(uint64_t
 static inline __attribute__((always_inline)) bool vx_mbar_try_wait_parity_hint(uint64_t* p, uint32_t parity, uint32_t hint_ns) {
   return vx_mbar_try_wait_hint(p, (uint64_t)(parity & 1) << 63, hint_ns);
 }
-#else
-// try_wait with PTX's suspendTimeHint (ns), which is ignored, as on the H100:
-// the time limit stays VX_CFG_MBAR_SUSPEND_CYCLES.
-static inline __attribute__((always_inline)) bool vx_mbar_try_wait_hint(uint64_t* p, uint64_t token, uint32_t hint_ns) {
-  (void)hint_ns;
-  return vx_mbar_try_wait(p, token);
-}
-
-static inline __attribute__((always_inline)) bool vx_mbar_try_wait_parity_hint(uint64_t* p, uint32_t parity, uint32_t hint_ns) {
-  (void)hint_ns;
-  return vx_mbar_try_wait_parity(p, parity);
-}
-#endif
 
 // PTX fence.mbarrier_init.release.cluster: orders the warp's earlier
 // vx_mbar_init() stores before its later window and global accesses, so a peer

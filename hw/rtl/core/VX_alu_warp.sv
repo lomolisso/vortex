@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_FE_ENABLE
-
 `include "VX_define.vh"
 
 // ELECT, MATCH and REDUX over the whole warp for NUM_PORTS ALU blocks, picked round robin. The
@@ -307,4 +305,3 @@ module VX_alu_warp import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif

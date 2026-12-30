@@ -30,13 +30,7 @@ INL bool is_load(uint32_t f) {
 // every lane's destination register: only a converged warp may issue, and
 // only the lead lane arrives on the mbarriers.
 INL bool issues(uint32_t lane, uint32_t want) {
-#if VX_CFG_H100_FE_ENABLED
   return lane == want;
-#else
-  (void)lane;
-  (void)want;
-  return true;
-#endif
 }
 
 // shared::cluster destinations other than the issuing block: rank 1's.
@@ -174,7 +168,6 @@ __attribute__((noinline)) uint32_t visible_run(const tma_arg_t* arg, uint8_t* lm
   return stale;
 }
 
-#if VX_CFG_H100_SM_ENABLED && VX_CFG_H100_FE_ENABLED
 // Cycles of one load, from a drained pipeline to its value in a register. Out of
 // line so that one warm-up call leaves every timed window's code in the I-cache.
 __attribute__((noinline)) uint32_t ld_timed(const volatile uint32_t* p, uint32_t* t) {
@@ -258,7 +251,6 @@ __attribute__((noinline)) void visible_l1_run(const tma_arg_t* arg, uint8_t* lm,
   out[O_TFENCE] = fence_timed();
   out[O_STALE] = bad | kept << 16;
 }
-#endif
 
 } // namespace
 
@@ -312,10 +304,8 @@ __kernel void tma_k(tma_arg_t* __UNIFORM__ arg) {
   } else if (arg->kernel == K_VISIBLE) {
     out[O_STALE] = (w == 0 && issues(lane, arg->lane)) ? visible_run(arg, lm) : 0;
   } else if (arg->kernel == K_VISIBLE_L1) {
-#if VX_CFG_H100_SM_ENABLED && VX_CFG_H100_FE_ENABLED
     if (w == 0 && issues(lane, arg->lane))
       visible_l1_run(arg, lm, out);
-#endif
   } else if (w < arg->warps && issues(lane, arg->lane)) {
     auto mb = [&](uint32_t k) { return reinterpret_cast<uint64_t*>(lm + LM_MBAR + 8 * (4 * w + k)); };
     const bool lead = (lane == arg->lane);

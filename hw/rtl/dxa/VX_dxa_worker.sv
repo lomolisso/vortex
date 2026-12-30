@@ -29,7 +29,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 `endif
     VX_dxa_worker_req_if.slave req_if,
     VX_mem_bus_if.master gmem_bus_if,
-`ifdef DXA_MBAR_ENABLE
     input wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] slot_stride,
     // Cluster-reduction packets, to the row egress.
     output wire                     amo_valid,
@@ -41,15 +40,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     output wire [NC_WIDTH-1:0]      bg_evt_core,
     output dxa_bg_compl_t           bg_evt,
     input  wire                     bg_evt_ready,
-`ifdef VX_CFG_H100_SM_ENABLE
-`ifdef VX_CFG_H100_FE_ENABLE
     // Each of this worker's requests its SM's port took.
     input  wire                     gmem_acc_valid,
     input  wire                     gmem_acc_amo,
     input  wire [GMEM_TAG_WIDTH-UUID_WIDTH-1:0] gmem_acc_tag,
-`endif
-`endif
-`endif
     VX_mem_bus_if.master smem_bus_if
 );
     `UNUSED_SPARAM (INSTANCE_ID)
@@ -80,13 +74,11 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire [NW_WIDTH-1:0]         active_wid;
     wire [BAR_ADDR_W-1:0]       active_bar_addr;
     wire                        active_notify_smem_done;
-`ifdef DXA_MBAR_ENABLE
     dxa_compl_t                 active_compl;
     wire                        active_bulk;
     dxa_st_t                    active_st;
     wire                        active_bg;
     wire [DXA_BG_SEQ_W-1:0]     active_bg_seq;
-`endif
     wire                        active_is_multicast;
     wire [`VX_CFG_NUM_WARPS-1:0]       active_cta_mask;
     wire [31:0]                 active_smem_stride;
@@ -112,7 +104,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire [15:0]                 ag_k_row;
     wire [15:0]                 ag_n_base;
     wire [DXA_SMEM_ADDR_W-1:0]  ag_smem_base;
-`ifdef DXA_MBAR_ENABLE
     wire                        ag_pf_end;
     dxa_tma_wr_t                ag_tma_wr;
     assign ag_tma_wr.en       = setup_params.tma.en;
@@ -120,7 +111,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign ag_tma_wr.es0      = setup_params.tma.es0;
     assign ag_tma_wr.swizzle  = setup_params.tma.swizzle;
     assign ag_tma_wr.blk_base = setup_params.tma.blk_base;
-`endif
 
     // gmem_req → smem_wr (direct-drain channel).
     wire                        sw_valid;
@@ -142,19 +132,11 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     // smem_wr → setup (completion)
     wire                        transfer_done;
-`ifdef DXA_FE_PIPE
     wire                        fe_sel;
-`endif
-`ifdef DXA_MBAR_ENABLE
     wire                        sw_transfer_done;
     wire                        st_done;
     wire                        st_progress;
-`ifdef DXA_FE_PIPE
     assign transfer_done = (sw_transfer_done && ~fe_sel) || st_done;
-`else
-    assign transfer_done = sw_transfer_done || st_done;
-`endif
-`endif
     wire [31:0]                 wr_done_count;
     wire                        smem_req_fire;
 
@@ -162,7 +144,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire                        gmem_req_fire;
     wire                        stall_no_slot;
 
-`ifdef DXA_MBAR_ENABLE
     // gmem_req ↔ lmem_rd (a bulk copy's line reads), smem_wr → lmem_rd (its beats)
     wire                        lr_req_valid;
     wire [GMEM_ADDR_WIDTH-1:0]  lr_req_addr;
@@ -184,7 +165,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
         .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
     ) wr_bus_if();
-`endif
 
 `ifdef PERF_ENABLE
     wire [31:0]                 perf_gmem_reqs;
@@ -192,7 +172,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire [31:0]                 perf_lmem_writes;
 `endif
 
-`ifdef DXA_FE_PIPE
     // Pipelined G->S copies: the front (setup, AGU, line requests) moves on to
     // the next copy once the AGU issued the last line; each copy in flight
     // keeps what smem_wr needs of it in a context, and smem_wr drains the
@@ -243,7 +222,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     dxa_compl_t                 fe_compl;
     dxa_tma_wr_t                fe_tma;
     fe_ctx_t                    ctx_tab_r [CTX_N];
-`endif
 
     // ════════════════════════════════════════════════════════════════════
     // Stage 1: Setup
@@ -257,12 +235,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .req_data             (req_if.req_data),
         .desc_data            (req_if.desc_data),
         .transfer_done        (transfer_done),
-    `ifdef DXA_FE_PIPE
         .front_done           (front_done),
         .ctx_free             (ctx_free),
         .ctx_idle             (ctx_idle),
         .active_pipe          (active_pipe),
-    `endif
         .transfer_active      (transfer_active),
         .pipeline_start       (pipeline_start),
         .setup_params         (setup_params),
@@ -271,13 +247,11 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .active_wid           (active_wid),
         .active_bar_addr      (active_bar_addr),
         .active_notify_smem_done (active_notify_smem_done),
-    `ifdef DXA_MBAR_ENABLE
         .active_compl         (active_compl),
         .active_bulk          (active_bulk),
         .active_st            (active_st),
         .active_bg            (active_bg),
         .active_bg_seq        (active_bg_seq),
-    `endif
         .active_is_multicast  (active_is_multicast),
         .active_cta_mask      (active_cta_mask),
         .active_smem_stride   (active_smem_stride)
@@ -315,9 +289,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .out_k_row            (ag_k_row),
         .out_n_base           (ag_n_base),
         .out_smem_base        (ag_smem_base)
-    `ifdef DXA_MBAR_ENABLE
       , .out_pf_end           (ag_pf_end)
-    `endif
     );
 
     // ════════════════════════════════════════════════════════════════════
@@ -326,7 +298,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     // The request issuer registers its own gmem output (VX_mem_bus_slice), so
     // gmem_bus_if is already a clean flopped producer boundary here.
-`ifdef DXA_MBAR_ENABLE
     // A store's tokens go to the store engine, its requests share the port.
     wire st_mode = active_st.en;
     wire gr_ag_ready, st_ag_ready;
@@ -341,7 +312,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign gmem_bus_if.req_data  = st_bus_if.req_valid ? st_bus_if.req_data : gr_bus_if.req_data;
     assign gr_bus_if.req_ready   = gmem_bus_if.req_ready;
     assign st_bus_if.req_ready   = gmem_bus_if.req_ready;
-`ifdef VX_CFG_H100_FE_ENABLE
     // A store fence's tag sets the tensor-map fetch's bit, which no line slot
     // reaches: its answer goes to the fence table whatever the worker runs now.
     localparam FT_VAL_W = GMEM_TAG_WIDTH - UUID_WIDTH;
@@ -351,20 +321,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign gr_bus_if.rsp_data    = gmem_bus_if.rsp_data;
     assign st_bus_if.rsp_data    = gmem_bus_if.rsp_data;
     assign gmem_bus_if.rsp_ready = ft_rsp || (st_mode ? st_bus_if.rsp_ready : gr_bus_if.rsp_ready);
-`else
-    assign gr_bus_if.rsp_valid   = gmem_bus_if.rsp_valid && ~st_mode;
-    assign st_bus_if.rsp_valid   = gmem_bus_if.rsp_valid && st_mode;
-    assign gr_bus_if.rsp_data    = gmem_bus_if.rsp_data;
-    assign st_bus_if.rsp_data    = gmem_bus_if.rsp_data;
-    assign gmem_bus_if.rsp_ready = st_mode ? st_bus_if.rsp_ready : gr_bus_if.rsp_ready;
-`endif
-`endif
 
     VX_dxa_gmem_req #(
         .MAX_OUTSTANDING (MAX_OUTSTANDING),
-    `ifdef DXA_FE_PIPE
         .CTX_TAG_W       (CTX_W + 1),
-    `endif
         .GMEM_ADDR_WIDTH (GMEM_ADDR_WIDTH),
         .GMEM_TAG_WIDTH  (GMEM_TAG_WIDTH),
         .CL_OFF_BITS     (GMEM_OFF_BITS),
@@ -379,13 +339,8 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .transfer_active    (transfer_active),
         .transfer_start     (pipeline_start),
         .active_uuid        (active_uuid),
-    `ifdef DXA_MBAR_ENABLE
         .ag_valid           (ag_valid && ~st_mode),
         .ag_ready           (gr_ag_ready),
-    `else
-        .ag_valid           (ag_valid),
-        .ag_ready           (ag_ready),
-    `endif
         .ag_cl_addr         (ag_cl_addr),
         .ag_smem_byte_addr  (ag_smem_byte_addr),
         .ag_byte_offset     (ag_byte_offset),
@@ -394,7 +349,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .ag_last            (ag_last),
         .ag_k_row           (ag_k_row),
         .ag_n_base          (ag_n_base),
-    `ifdef DXA_MBAR_ENABLE
         .bulk               (active_bulk),
         .lmem_rd_valid      (lr_req_valid),
         .lmem_rd_addr       (lr_req_addr),
@@ -405,9 +359,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .lmem_rsp_tag       (lr_rsp_tag),
         .lmem_rsp_ready     (lr_rsp_ready),
         .gmem_bus_if        (gr_bus_if),
-    `else
-        .gmem_bus_if        (gmem_bus_if),
-    `endif
         .sw_valid           (sw_valid),
         .sw_ready           (sw_ready),
         .sw_tag             (sw_tag),
@@ -422,10 +373,8 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .sw_outstanding     (sw_outstanding),
         .release_en         (sw_release_en),
         .release_tag        (sw_release_tag),
-    `ifdef DXA_FE_PIPE
         .ag_ctx             ({active_pipe, front_ctx_r}),
         .sw_ctx             (sw_ctx_tag),
-    `endif
         .gmem_req_fire      (gmem_req_fire),
         .stall_no_slot      (stall_no_slot)
     );
@@ -448,7 +397,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     `ifdef PERF_ENABLE
         .perf_lmem_writes      (perf_lmem_writes),
     `endif
-    `ifdef DXA_FE_PIPE
         .transfer_active       (transfer_active || ~ctx_idle),
         .transfer_start        (pipeline_start && ctx_idle),
         .cfill                 (fe_sel ? fe_cur.cfill : ag_cfill),
@@ -465,23 +413,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .pipe                  (fe_sel),
         .pipe_last             (fe_pipe_last),
         .idle                  (smw_idle),
-    `else
-        .transfer_active       (transfer_active),
-        .transfer_start        (pipeline_start),
-        .cfill                 (ag_cfill),
-        .active_core_id        (active_core_id),
-        .active_uuid           (active_uuid),
-        .active_bar_addr       (active_bar_addr),
-        .active_notify_smem_done (active_notify_smem_done),
-    `ifdef DXA_MBAR_ENABLE
-        .active_compl          (active_compl),
-        .slot_stride           (slot_stride),
-        .tma                   (ag_tma_wr),
-        .pf_end                (ag_pf_end),
-    `endif
-        .sw_valid              (sw_valid),
-        .sw_ready              (sw_ready),
-    `endif
         .sw_tag                (sw_tag),
         .sw_data               (sw_data),
         .sw_smem_byte_addr     (sw_smem_byte_addr),
@@ -494,19 +425,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .sw_outstanding        (sw_outstanding),
         .release_en            (sw_release_en),
         .release_tag           (sw_release_tag),
-    `ifdef DXA_MBAR_ENABLE
         .smem_bus_if           (wr_bus_if),
-    `else
-        .smem_bus_if           (smem_bus_if),
-    `endif
-    `ifdef DXA_MBAR_ENABLE
         .transfer_done         (sw_transfer_done),
-    `else
-        .transfer_done         (transfer_done),
-    `endif
         .wr_done_count         (wr_done_count),
         .smem_req_fire         (smem_req_fire),
-    `ifdef DXA_FE_PIPE
         .is_multicast          (active_is_multicast && ~fe_sel),
         .cta_mask              (active_cta_mask),
         .smem_stride           (active_smem_stride),
@@ -519,23 +441,8 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .lg_nsteps             (fe_sel ? fe_cur.lg_nsteps : ag_lg_nsteps),
         .lg_bkK                (fe_sel ? fe_cur.lg_bkK : ag_lg_bkK),
         .smem_base             (fe_sel ? fe_cur.smem_base : ag_smem_base)
-    `else
-        .is_multicast          (active_is_multicast),
-        .cta_mask              (active_cta_mask),
-        .smem_stride           (active_smem_stride),
-        .dest_kmajor           (ag_dest_kmajor),
-        .per_lane_stride_bytes (ag_per_lane_stride_bytes),
-        .elem_bytes            (ag_elem_bytes),
-        .dest_mode             (ag_dest_mode),
-        .lg_ratio              (ag_lg_ratio),
-        .lg_tcN                (ag_lg_tcN),
-        .lg_nsteps             (ag_lg_nsteps),
-        .lg_bkK                (ag_lg_bkK),
-        .smem_base             (ag_smem_base)
-    `endif
     );
 
-`ifdef DXA_FE_PIPE
     // ── Copy contexts ──
     wire fe_acc   = ag_valid && ag_ready && ~st_mode && active_pipe;
     wire fe_alloc = pipeline_start && active_pipe;
@@ -643,7 +550,11 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     // A context's fields while its lines drain; the live ones once all drained.
     assign fe_sel = smem_pipe_r && ~ctx_idle;
-    assign fe_cur = ctx_tab_r[smem_ctx_r];
+    // While the front still generates the copy, its live fields are taken: the table
+    // has them a cycle too late for a first line that needs no memory (out of bounds)
+    // and follows the copy that just freed the same context.
+    wire fe_front = (front_ctx_r == smem_ctx_r) && ~ctx_agd[smem_ctx_r];
+    assign fe_cur = fe_front ? fe_live : ctx_tab_r[smem_ctx_r];
     always @(*) begin
         fe_compl = active_compl;
         fe_tma   = ag_tma_wr;
@@ -659,9 +570,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             fe_tma            = fe_cur.tma;
         end
     end
-`endif
 
-`ifdef DXA_MBAR_ENABLE
     // ════════════════════════════════════════════════════════════════════
     // Local-memory line reader (bulk copies); merges smem_wr's beats onto
     // the worker's bus.
@@ -705,14 +614,12 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // Store engine (funct3 5): local memory to global memory or a block.
     // ════════════════════════════════════════════════════════════════════
     wire st_evt_valid, st_evt_rd, st_evt_wr;
-`ifdef VX_CFG_H100_FE_ENABLE
     localparam FT_N = `VX_CFG_TMA_STORE_QUEUE_OPS;
     localparam FT_W = `LOG2UP(FT_N);
     `STATIC_ASSERT (FT_VAL_W - 3 >= FT_W, ("the store fence tag does not fit the worker's tag"))
     wire              ft_room, ft_sent;
     wire [FT_W-1:0]   ft_free;
     wire [FT_VAL_W-1:0] ft_tag = (FT_VAL_W'(5) << (FT_VAL_W - 3)) | FT_VAL_W'(ft_free);
-`endif
 
     VX_dxa_st #(
         .INSTANCE_ID    (`SFORMATF(("%s-st", INSTANCE_ID))),
@@ -748,14 +655,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .rsp_valid         (st_rsp_valid),
         .rsp_data          (st_rsp_data),
         .gmem_bus_if       (st_bus_if),
-    `ifdef VX_CFG_H100_FE_ENABLE
         .fence_room        (ft_room),
         .fence_tag         (ft_tag),
         .fence_sent        (ft_sent),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .acc_amo           (gmem_acc_valid && gmem_acc_amo),
-    `endif
-    `endif
         .amo_valid         (amo_valid),
         .amo_pkt           (amo_pkt),
         .amo_dst           (amo_dst),
@@ -768,7 +671,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .progress          (st_progress)
     );
 
-`ifdef VX_CFG_H100_FE_ENABLE
     // A store's fence table: one entry per fence in flight, filled when the
     // fence goes; its answer queues the store's write_done, sent after the
     // engine's own events.
@@ -796,7 +698,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire ft_evt_valid = (|ft_ans) && ~st_evt_valid;
     wire ft_evt_fire  = ft_evt_valid && bg_evt_ready;
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // The writes are done when the SM port takes the fence (they went ahead
     // of it on the same in-order path): that queues the event; the answer
     // only frees the entry, once the event has gone.
@@ -842,37 +743,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         ("%t: *** %s DXA store fence taken without its entry: entry=%0d", $time, INSTANCE_ID, ft_acc_idx))
     `RUNTIME_ASSERT (~(ft_rsp_fire && (~ft_valid[ft_rsp_idx] || ft_got[ft_rsp_idx])),
         ("%t: *** %s DXA store fence answer without its fence: entry=%0d", $time, INSTANCE_ID, ft_rsp_idx))
-`else
-    always @(posedge clk) begin
-        if (reset) begin
-            ft_valid <= '0;
-            ft_ans   <= '0;
-        end else begin
-            if (ft_sent) begin
-                ft_valid[ft_free] <= 1'b1;
-                ft_bg[ft_free]    <= active_bg;
-                ft_wid[ft_free]   <= active_wid;
-                ft_seq[ft_free]   <= active_bg_seq;
-                ft_core[ft_free]  <= active_core_id;
-            end
-            if (ft_rsp_fire) begin
-                if (ft_bg[ft_rsp_idx]) begin
-                    ft_ans[ft_rsp_idx] <= 1'b1;
-                end else begin
-                    ft_valid[ft_rsp_idx] <= 1'b0;
-                end
-            end
-            if (ft_evt_fire) begin
-                ft_valid[ft_ev] <= 1'b0;
-                ft_ans[ft_ev]   <= 1'b0;
-            end
-        end
-    end
-
-    `RUNTIME_ASSERT (~(ft_rsp_fire && (~ft_valid[ft_rsp_idx] || ft_ans[ft_rsp_idx])),
-        ("%t: *** %s DXA store fence answer without its fence: entry=%0d", $time, INSTANCE_ID, ft_rsp_idx))
-
-`endif
 
     assign bg_evt_valid    = st_evt_valid || ft_evt_valid;
     assign bg_evt_core     = st_evt_valid ? active_core_id : ft_core[ft_ev];
@@ -880,16 +750,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign bg_evt.seq        = st_evt_valid ? active_bg_seq : ft_seq[ft_ev];
     assign bg_evt.read_done  = st_evt_valid && st_evt_rd;
     assign bg_evt.write_done = st_evt_valid ? st_evt_wr : 1'b1;
-`else
-    assign bg_evt_valid    = st_evt_valid;
-    assign bg_evt_core     = active_core_id;
-    assign bg_evt.wid        = active_wid;
-    assign bg_evt.seq        = active_bg_seq;
-    assign bg_evt.read_done  = st_evt_rd;
-    assign bg_evt.write_done = st_evt_wr;
-`endif
 
-`endif
     // ════════════════════════════════════════════════════════════════════
     // Watchdog
     // ════════════════════════════════════════════════════════════════════
@@ -900,11 +761,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .clk              (clk),
         .reset            (reset),
         .transfer_active  (transfer_active),
-    `ifdef DXA_MBAR_ENABLE
         .gmem_req_fire    (gmem_req_fire || st_progress),
-    `else
-        .gmem_req_fire    (gmem_req_fire),
-    `endif
         .gmem_rsp_valid   (sw_valid && sw_ready),  // any CL delivered to smem_wr
         .smem_req_fire    (smem_req_fire),
         .active_core_id   (active_core_id),
@@ -949,10 +806,8 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign dxa_perf.lmem_writes  = perf_lmem_writes_r;
     assign dxa_perf.gmem_latency = perf_gmem_lt_r;
     assign dxa_perf.noslot_stalls = perf_noslot_r;
-`ifdef DXA_MBAR_ENABLE
     assign dxa_perf.tmap_hits    = '0;
     assign dxa_perf.tmap_misses  = '0;
-`endif
 `else
     `UNUSED_VAR (stall_no_slot)
 `endif

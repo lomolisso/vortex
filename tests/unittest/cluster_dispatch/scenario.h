@@ -21,11 +21,7 @@
 
 #include <dlmem_ref.h>
 #include <vx_hier.h>
-#ifdef VX_CFG_H100_SM_ENABLE
 #include <smem_carveout.h>
-#else
-#line 23
-#endif
 #include <algorithm>
 #include <cstdarg>
 #include <cstdint>
@@ -55,11 +51,6 @@ inline ref::Cfg build_cfg() {
   cfg.nslots           = VX_CFG_MAX_CTAS_PER_SM;
   cfg.max_cluster_ctas = VX_CFG_MAX_CTAS_PER_SM_CLUSTER;
   cfg.num_gpcs         = VX_CFG_NUM_CLUSTERS;
-#ifdef VX_CFG_CLUSTER_PLACEMENT_H100
-  cfg.policy           = ref::PLACE_H100;
-#else
-  cfg.policy           = ref::PLACE_SPREAD;
-#endif
   cfg.gpc_start        = VX_CFG_CLUSTER_GPC_START;
   return cfg;
 }
@@ -68,15 +59,11 @@ inline vortex::hier::Shape build_shape() {
   return vortex::hier::shape_of(VX_CFG_NUM_PARTITIONS, VX_CFG_NUM_CLUSTERS, VX_CFG_CPCS_PER_GPC,
                                 VX_CFG_NUM_CORES, VX_CFG_SOCKET_SIZE);
 }
-#ifdef VX_CFG_H100_SM_ENABLE
 
 // Slots a stride-0 launch opens at the KMU's reset carve-out S, as the admission computes them.
 inline uint32_t reset_usable_slots(const ref::Cfg& cfg) {
   return smem_usable_slots(VX_CFG_SMEM_PER_SM_MAX, 0, ref::slots(cfg), smem_carve_cfg());
 }
-#else
-#line 65
-#endif
 
 constexpr uint32_t KMU_POLICY_DEFAULT = 0;
 constexpr uint32_t KMU_POLICY_SPREAD  = 1;
@@ -156,13 +143,7 @@ inline uint32_t first_wave(const ref::Cfg& cfg, uint32_t k, uint32_t w) {
   ref::reset(cfg, chip);
   ref::Placed p;
   uint32_t n = 0;
-#ifdef VX_CFG_H100_SM_ENABLE
   while (ref::place_chip(cfg, chip, {k, w, reset_usable_slots(cfg)}, p))
-#else
-#line 145
-  while (ref::place_chip(cfg, chip, {k, w, ref::slots(cfg)}, p))
-#line 145
-#endif
     ++n;
   return n;
 }
@@ -187,11 +168,7 @@ public:
     v.push_back({"k2", k2, 1, msgs(k2, 1), KMU_POLICY_SPREAD, true, Ready::Pattern, 20, 400});
     v.push_back({"k2-again", k2, 1, msgs(k2, 1), KMU_POLICY_SPREAD, true, Ready::Pattern, 20, 400});
     v.push_back({"kmax", kmax, w2, msgs(kmax, w2), KMU_POLICY_SPREAD, true, Ready::Always, 10, 300});
-#ifdef VX_CFG_CLUSTER_DISTINCT_SMS_ENABLE
     v.push_back({"k1", 1, 1, msgs(1, 1), KMU_POLICY_DEFAULT, true, Ready::Always, 10, 200});
-#else
-    v.push_back({"k1", 1, 1, msgs(1, 1), KMU_POLICY_SPREAD, true, Ready::Always, 10, 200});
-#endif
     v.push_back({"plain", 1, 1, 64, KMU_POLICY_DEFAULT, false, Ready::Always, 0, 0});
     return v;
   }
@@ -199,10 +176,10 @@ public:
   bool run() {
     const auto ls = this->launches();
     dut_.reset();
-    std::fprintf(csv_, "# G=%u NCC=%u C=%u S2=%u NW=%u slots=%u cap=%u gangs=%u policy=%s start=%u\n",
+    std::fprintf(csv_, "# G=%u NCC=%u C=%u S2=%u NW=%u slots=%u cap=%u gangs=%u start=%u\n",
                  cfg_.num_gpcs, cfg_.ncc, (uint32_t)VX_CFG_CPCS_PER_GPC, cfg_.socket_size, cfg_.nw,
                  ref::slots(cfg_), ref::cluster_cap(cfg_), cfg_.num_gangs,
-                 cfg_.policy == ref::PLACE_H100 ? "H100" : "SPREAD", cfg_.gpc_start);
+                 cfg_.gpc_start);
     for (uint32_t l = 0; l < ls.size() && errors == 0; ++l)
       this->run_launch(l, ls[l]);
     if (errors == 0)
@@ -377,13 +354,7 @@ private:
       for (size_t i = 0; i < j; ++i)
         apply_done(trial, pending[i]);
       ref::Placed p;
-#ifdef VX_CFG_H100_SM_ENABLE
       if (!ref::place_chip(cfg_, trial, {L.k, L.w, reset_usable_slots(cfg_)}, p))
-#else
-#line 349
-      if (!ref::place_chip(cfg_, trial, {L.k, L.w, ref::slots(cfg_)}, p))
-#line 349
-#endif
         continue;
       bool same = (p.gpc == gpc) && (p.peers.size() == got.size());
       for (size_t r = 0; same && r < got.size(); ++r)
@@ -403,7 +374,6 @@ private:
           commit.gpc[gpc].free[pr.core] &= ~(uint64_t(1) << pr.slot);
           commit.gpc[gpc].used[pr.core] += L.w;
         }
-        commit.gpc[gpc].rr = trial.gpc[gpc].rr;
         commit.ptr = trial.ptr;
         const int id = ref::alloc(commit.gangs[gpc], L.k);
         if (id == int(gang_epoch[0]) && gang_epoch[1] == commit.gangs[gpc].epoch[id]) {

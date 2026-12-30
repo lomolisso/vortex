@@ -18,9 +18,6 @@ VX_CFG_L2_ENABLE = false
 VX_CFG_L3_ENABLE = false
 
 [hierarchy]
-# H100 organization: levels, SM memory path, HBM3; presets turn it on.
-VX_CFG_H100_ORG_ENABLE = false
-
 # Compute tree: partition > GPC > CPC > TPC > SM.
 VX_CFG_NUM_PARTITIONS = 1
 VX_CFG_GPCS_PER_PARTITION = 1
@@ -46,29 +43,29 @@ SMS_PER_TPC_POW2 = ["expr: is_pow2($VX_CFG_SMS_PER_TPC)", "VX_CFG_SMS_PER_TPC mu
 MPS_PER_PARTITION_POW2 = ["expr: is_pow2($VX_CFG_MPS_PER_PARTITION)", "VX_CFG_MPS_PER_PARTITION must be a power of two >= 1"]
 LTCS_PER_MP_POW2 = ["expr: is_pow2($VX_CFG_LTCS_PER_MP)", "VX_CFG_LTCS_PER_MP must be a power of two >= 1"]
 SLICES_PER_LTC_POW2 = ["expr: is_pow2($VX_CFG_SLICES_PER_LTC)", "VX_CFG_SLICES_PER_LTC must be a power of two >= 1"]
-E12_SM_XLEN64 = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_XLEN == 64", "the H100 SM path requires XLEN 64"]
-SM_LANES_SPAN_LINE = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_NUM_LSU_LANES * ($VX_CFG_XLEN / 8) >= $VX_CFG_DCACHE_LINE_SIZE", "the H100 SM path needs the LSU lanes to cover an L1 line (NUM_LSU_LANES x XLEN/8 >= DCACHE_LINE_SIZE)"]
-SM_DATAPATH_POW2 = ["expr: not $VX_CFG_H100_SM_ENABLE or (is_pow2($VX_CFG_SM_DATAPATH_BYTES) and $VX_CFG_SM_DATAPATH_BYTES >= 4)", "VX_CFG_SM_DATAPATH_BYTES must be a power of two >= 4"]
-LMEM_BANK_BYTES_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or (is_pow2($VX_CFG_LMEM_BANK_BYTES) and $VX_CFG_LMEM_BANK_BYTES <= $VX_CFG_XLEN / 8)", "VX_CFG_LMEM_BANK_BYTES must be a power of two <= XLEN/8"]
-LMEM_PORT_IS_DATAPATH = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_LMEM_NUM_BANKS * $VX_CFG_LMEM_BANK_BYTES == $VX_CFG_SM_DATAPATH_BYTES", "the shared-memory banks must span the SM datapath"]
-LMEM_PORT_SWIZZLE = ["expr: not $VX_CFG_H100_SM_ENABLE or not ($VX_CFG_EXT_DXA_ENABLE or $VX_CFG_TCU_H100_ENABLE) or $VX_CFG_LMEM_PORT_BYTES >= $lmem_swizzle_span", "with DXA or TCU_H100 the shared-memory port must cover a 128-B swizzle row"]
-SMEM_FITS_DESC = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_SMEM_PER_SM_MAX <= $VX_CFG_LMEM_DESC_REACH_BYTES", "VX_CFG_SMEM_PER_SM_MAX must fit the wgmma descriptor reach (256 KiB in the H100 descriptor format, 64 KiB in the 16-bit byte offset of the non-H100 format; WGMMA on the H100 SM path needs VX_CFG_TCU_H100_ENABLE)"]
-SMEM_PER_CTA_POS = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_SMEM_PER_CTA_MAX > 0", "VX_CFG_SMEM_PER_CTA_MAX must be > 0"]
-LMEM_SLOT_ALIGN_POW2 = ["expr: not $VX_CFG_H100_SM_ENABLE or is_pow2($VX_CFG_LMEM_SLOT_ALIGN)", "VX_CFG_LMEM_SLOT_ALIGN must be a power of two"]
-LMEM_SLOT_ALIGN_MET = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_LMEM_NUM_BANKS * ($VX_CFG_XLEN / 8)) % $VX_CFG_LMEM_SLOT_ALIGN == 0", "the CTA slot alignment must be a multiple of VX_CFG_LMEM_SLOT_ALIGN"]
-L1_LINE_IS_DATAPATH = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_DCACHE_LINE_SIZE == $VX_CFG_SM_DATAPATH_BYTES", "the L1 line must equal the SM datapath"]
-L1_SECTOR_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or (is_pow2($VX_CFG_DCACHE_SECTOR_SIZE) and $VX_CFG_DCACHE_LINE_SIZE % $VX_CFG_DCACHE_SECTOR_SIZE == 0 and $VX_CFG_SM_EGRESS_BEAT == $VX_CFG_DCACHE_SECTOR_SIZE)", "the L1 sector must be a power of two dividing the line and equal to the egress beat"]
-L1_PROTECT_LT_WAYS = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_L1_REPL_PROTECT_PCT >= 0 and $VX_CFG_L1_REPL_PROTECT_PCT <= 99 and $VX_CFG_L1_REPL_PROTECTED >= 1 and $VX_CFG_L1_REPL_PROTECTED < $VX_CFG_DCACHE_NUM_WAYS)", "the protected newest ways must be >= 1 and fewer than the ways"]
-L1_WRITE_THROUGH = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_DCACHE_WRITEBACK == 0", "the H100 L1 is write-through"]
-SM_READ_LINES_POW2 = ["expr: not $VX_CFG_H100_SM_ENABLE or is_pow2($VX_CFG_SM_MAX_READ_LINES)", "VX_CFG_SM_MAX_READ_LINES must be a power of two"]
-SM_EGRESS_BEATS = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SM_EGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_EGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0)", "VX_CFG_SM_EGRESS_BYTES must be a multiple of the beat"]
-SM_INGRESS_BEATS = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SM_INGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_INGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0 and $VX_CFG_SM_INGRESS_FILL_WEIGHT >= 1 and $VX_CFG_SM_INGRESS_DSMEM_WEIGHT >= 1)", "the ingress must be whole beats and both weights >= 1"]
-SM_MASK_FLIT = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_DCACHE_LINE_SIZE <= 8 * $VX_CFG_SM_EGRESS_BEAT", "a line's byte mask must fit one SM egress flit"]
-SM2SM_EJECT_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SM2SM_EJECT_BYTES <= $VX_CFG_SM_INGRESS_BYTES and $VX_CFG_SM2SM_EJECT_BYTES % $VX_CFG_N5_SLOT_BYTES == 0)", "VX_CFG_SM2SM_EJECT_BYTES must be whole slots within the ingress"]
-N5_SLOT_DIVIDES_LINE = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_N5_LINE_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "the SM-to-SM slot must divide the line"]
-DLMEM_INGRESS_SLOTS_POW2 = ["expr: not $VX_CFG_H100_SM_ENABLE or is_pow2($VX_CFG_DLMEM_INGRESS_SLOTS)", "VX_CFG_DLMEM_INGRESS_SLOTS must be a power of two"]
-DLMEM_STORE_WINDOW_LINE = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_DLMEM_STORE_WINDOW_BYTES >= $VX_CFG_DCACHE_LINE_SIZE", "the remote-store window must hold a line"]
-DXA_ONE_PER_SM = ["expr: not $VX_CFG_H100_SM_ENABLE or not $VX_CFG_EXT_DXA_ENABLE or $VX_CFG_NUM_DXA_CORES == $VX_CFG_SOCKET_SIZE", "the H100 SM path has one DXA engine per SM"]
+E12_SM_XLEN64 = ["expr: $VX_CFG_XLEN == 64", "the SM memory path requires XLEN 64"]
+SM_LANES_SPAN_LINE = ["expr: $VX_CFG_NUM_LSU_LANES * ($VX_CFG_XLEN / 8) >= $VX_CFG_DCACHE_LINE_SIZE", "the SM memory path needs the LSU lanes to cover an L1 line (NUM_LSU_LANES x XLEN/8 >= DCACHE_LINE_SIZE)"]
+SM_DATAPATH_POW2 = ["expr: is_pow2($VX_CFG_SM_DATAPATH_BYTES) and $VX_CFG_SM_DATAPATH_BYTES >= 4", "VX_CFG_SM_DATAPATH_BYTES must be a power of two >= 4"]
+LMEM_BANK_BYTES_OK = ["expr: is_pow2($VX_CFG_LMEM_BANK_BYTES) and $VX_CFG_LMEM_BANK_BYTES <= $VX_CFG_XLEN / 8", "VX_CFG_LMEM_BANK_BYTES must be a power of two <= XLEN/8"]
+LMEM_PORT_IS_DATAPATH = ["expr: $VX_CFG_LMEM_NUM_BANKS * $VX_CFG_LMEM_BANK_BYTES == $VX_CFG_SM_DATAPATH_BYTES", "the shared-memory banks must span the SM datapath"]
+LMEM_PORT_SWIZZLE = ["expr: not ($VX_CFG_EXT_DXA_ENABLE or $VX_CFG_EXT_TCU_ENABLE) or $VX_CFG_LMEM_PORT_BYTES >= $lmem_swizzle_span", "with DXA or the TCU the shared-memory port must cover a 128-B swizzle row"]
+SMEM_FITS_DESC = ["expr: $VX_CFG_SMEM_PER_SM_MAX <= $VX_CFG_LMEM_DESC_REACH_BYTES", "VX_CFG_SMEM_PER_SM_MAX must fit the wgmma descriptor reach (256 KiB)"]
+SMEM_PER_CTA_POS = ["expr: $VX_CFG_SMEM_PER_CTA_MAX > 0", "VX_CFG_SMEM_PER_CTA_MAX must be > 0"]
+LMEM_SLOT_ALIGN_POW2 = ["expr: is_pow2($VX_CFG_LMEM_SLOT_ALIGN)", "VX_CFG_LMEM_SLOT_ALIGN must be a power of two"]
+LMEM_SLOT_ALIGN_MET = ["expr: ($VX_CFG_LMEM_NUM_BANKS * ($VX_CFG_XLEN / 8)) % $VX_CFG_LMEM_SLOT_ALIGN == 0", "the CTA slot alignment must be a multiple of VX_CFG_LMEM_SLOT_ALIGN"]
+L1_LINE_IS_DATAPATH = ["expr: $VX_CFG_DCACHE_LINE_SIZE == $VX_CFG_SM_DATAPATH_BYTES", "the L1 line must equal the SM datapath"]
+L1_SECTOR_OK = ["expr: is_pow2($VX_CFG_DCACHE_SECTOR_SIZE) and $VX_CFG_DCACHE_LINE_SIZE % $VX_CFG_DCACHE_SECTOR_SIZE == 0 and $VX_CFG_SM_EGRESS_BEAT == $VX_CFG_DCACHE_SECTOR_SIZE", "the L1 sector must be a power of two dividing the line and equal to the egress beat"]
+L1_PROTECT_LT_WAYS = ["expr: $VX_CFG_L1_REPL_PROTECT_PCT >= 0 and $VX_CFG_L1_REPL_PROTECT_PCT <= 99 and $VX_CFG_L1_REPL_PROTECTED >= 1 and $VX_CFG_L1_REPL_PROTECTED < $VX_CFG_DCACHE_NUM_WAYS", "the protected newest ways must be >= 1 and fewer than the ways"]
+L1_WRITE_THROUGH = ["expr: $VX_CFG_DCACHE_WRITEBACK == 0", "the H100 L1 is write-through"]
+SM_READ_LINES_POW2 = ["expr: is_pow2($VX_CFG_SM_MAX_READ_LINES)", "VX_CFG_SM_MAX_READ_LINES must be a power of two"]
+SM_EGRESS_BEATS = ["expr: $VX_CFG_SM_EGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_EGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0", "VX_CFG_SM_EGRESS_BYTES must be a multiple of the beat"]
+SM_INGRESS_BEATS = ["expr: $VX_CFG_SM_INGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_INGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0 and $VX_CFG_SM_INGRESS_FILL_WEIGHT >= 1 and $VX_CFG_SM_INGRESS_DSMEM_WEIGHT >= 1", "the ingress must be whole beats and both weights >= 1"]
+SM_MASK_FLIT = ["expr: $VX_CFG_DCACHE_LINE_SIZE <= 8 * $VX_CFG_SM_EGRESS_BEAT", "a line's byte mask must fit one SM egress flit"]
+SM2SM_EJECT_OK = ["expr: $VX_CFG_SM2SM_EJECT_BYTES <= $VX_CFG_SM_INGRESS_BYTES and $VX_CFG_SM2SM_EJECT_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "VX_CFG_SM2SM_EJECT_BYTES must be whole slots within the ingress"]
+N5_SLOT_DIVIDES_LINE = ["expr: $VX_CFG_N5_LINE_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "the SM-to-SM slot must divide the line"]
+DLMEM_INGRESS_SLOTS_POW2 = ["expr: is_pow2($VX_CFG_DLMEM_INGRESS_SLOTS)", "VX_CFG_DLMEM_INGRESS_SLOTS must be a power of two"]
+DLMEM_STORE_WINDOW_LINE = ["expr: $VX_CFG_DLMEM_STORE_WINDOW_BYTES >= $VX_CFG_DCACHE_LINE_SIZE", "the remote-store window must hold a line"]
+DXA_ONE_PER_SM = ["expr: not $VX_CFG_EXT_DXA_ENABLE or $VX_CFG_NUM_DXA_CORES == $VX_CFG_SOCKET_SIZE", "there is one DXA engine per SM"]
 
 [h100_ref]
 # H100 NVL (GPU 3) constants for scaling formulas, not knobs; integers only (no floats in expr or #if).
@@ -92,23 +89,19 @@ VX_CFG_NUM_SMS = "expr: $VX_CFG_NUM_CLUSTERS * $VX_CFG_NUM_CORES"
 VX_CFG_SMS_PER_CPC = "expr: $VX_CFG_NUM_CORES // $VX_CFG_CPCS_PER_GPC"
 # Cluster sizes 9-16 need the non-portable attribute; 16 is also the ctaMask width (03/spec.md §1, 14/spec.md §1).
 VX_CFG_CLUSTER_MAX_NONPORTABLE = 16
-# The CTAs of one cluster on distinct SMs (03/spec.md §2 item 3); off keeps a cluster on one core.
-VX_CFG_CLUSTER_DISTINCT_SMS_ENABLE = "expr: $VX_CFG_H100_ORG_ENABLE"
-# H100: least-occupied SM first, then the lowest in-GPC index; SPREAD: round-robin from the last placed core.
-VX_CFG_CLUSTER_PLACEMENT = "expr: 'H100' if $VX_CFG_H100_ORG_ENABLE else 'SPREAD'"
 # GPC the cluster round-robin starts from at every kernel start (03/spec.md §4: one cluster lands in GPC 0).
 VX_CFG_CLUSTER_GPC_START = 0
 # CTA slots per SM (01/spec.md §8, sm.max_blocks) and per SM for a cluster launch (03/spec.md §2 item 5).
 VX_CFG_SM_MAX_BLOCKS = 32
 VX_CFG_SM_MAX_CLUSTER_BLOCKS = 8
-VX_CFG_MAX_CTAS_PER_SM = "expr: min($VX_CFG_SM_MAX_BLOCKS, $VX_CFG_NUM_WARPS) if $VX_CFG_H100_ORG_ENABLE else $VX_CFG_NUM_WARPS"
-VX_CFG_MAX_CTAS_PER_SM_CLUSTER = "expr: min($VX_CFG_SM_MAX_CLUSTER_BLOCKS, $VX_CFG_MAX_CTAS_PER_SM) if $VX_CFG_H100_ORG_ENABLE else $VX_CFG_MAX_CTAS_PER_SM"
+VX_CFG_MAX_CTAS_PER_SM = "expr: min($VX_CFG_SM_MAX_BLOCKS, $VX_CFG_NUM_WARPS)"
+VX_CFG_MAX_CTAS_PER_SM_CLUSTER = "expr: min($VX_CFG_SM_MAX_CLUSTER_BLOCKS, $VX_CFG_MAX_CTAS_PER_SM)"
 # Register stage on every channel between two SimX execution domains, carried by the RTL on the same edge;
 # bounded by the shortest crossing edge, the launch and credit edges into a GPC (one register stage each).
 VX_CFG_DOMAIN_BOUNDARY_DELAY = 1
 # CTA-done path from the gbar unit to the admission mirror: its output register, one fan-in stage per
 # level with several inputs (SMs of a TPC, TPCs of a GPC), and the GPC domain crossing.
-VX_CFG_CTA_DONE_LINK_DELAY = "expr: 1 + ($VX_CFG_SOCKET_SIZE > 1) + ($VX_CFG_NUM_CORES > $VX_CFG_SOCKET_SIZE) + $VX_CFG_DOMAIN_BOUNDARY_DELAY * $VX_CFG_H100_ORG_ENABLED"
+VX_CFG_CTA_DONE_LINK_DELAY = "expr: 1 + ($VX_CFG_SOCKET_SIZE > 1) + ($VX_CFG_NUM_CORES > $VX_CFG_SOCKET_SIZE) + $VX_CFG_DOMAIN_BOUNDARY_DELAY"
 
 [[check]]
 ORG_ALIASES = ["expr: ($VX_CFG_NUM_GPCS == 1 and $VX_CFG_SMS_PER_GPC == 1) or ($VX_CFG_NUM_CLUSTERS == $VX_CFG_NUM_GPCS and $VX_CFG_NUM_CORES == $VX_CFG_SMS_PER_GPC and $VX_CFG_SOCKET_SIZE == $VX_CFG_SMS_PER_TPC)", "set either the H100 level counts or NUM_CLUSTERS/NUM_CORES/SOCKET_SIZE, not both"]
@@ -122,10 +115,8 @@ MAX_CLUSTER_RANGE = ["expr: $VX_CFG_DLMEM_MAX_CLUSTER >= 1 and $VX_CFG_DLMEM_MAX
 BOUNDARY_DELAY_MIN = ["expr: $VX_CFG_DOMAIN_BOUNDARY_DELAY >= 1", "VX_CFG_DOMAIN_BOUNDARY_DELAY must be at least 1"]
 BOUNDARY_DELAY_MAX = ["expr: $VX_CFG_DOMAIN_BOUNDARY_DELAY <= 1", "VX_CFG_DOMAIN_BOUNDARY_DELAY must be at most 1, the one register stage of the launch and credit edges into a GPC"]
 
-
 [sm]
-# The H100 SM memory path (L1, shared-memory banks, SM ports); on with the organization.
-VX_CFG_H100_SM_ENABLE = "expr: $VX_CFG_H100_ORG_ENABLE"
+# The SM memory path (L1, shared-memory banks, SM ports).
 VX_CFG_SM_DATAPATH_BYTES = 128                   # 05/spec.md §3.4, §4.4, §9.1
 VX_CFG_L1_REPL_PROTECT_PCT = 25                  # 05/spec.md §4.6
 VX_CFG_L1_REPL_PROTECTED = "expr: max(1, $VX_CFG_DCACHE_NUM_WAYS * $VX_CFG_L1_REPL_PROTECT_PCT / 100)"
@@ -185,22 +176,22 @@ VX_CFG_SM_SRAM_AMO_PRI_LSU = 0
 VX_CFG_SM_SRAM_DSMEM_WR_BYTES = "expr: $VX_CFG_LMEM_PORT_BYTES"
 
 [[check]]
-SM_SRAM_ROWS_POW2 = ["expr: not $VX_CFG_H100_SM_ENABLE or is_pow2($VX_CFG_SM_SRAM_BYTES / $VX_CFG_SM_DATAPATH_BYTES)", "VX_CFG_SM_SRAM_BYTES must be a power-of-two number of datapath rows"]
-SM_SRAM_IN_WINDOW = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_SM_SRAM_BYTES < 2 * $VX_CFG_SMEM_PER_SM_MAX", "the shared-memory window (VX_CFG_SMEM_PER_SM_MAX rounded up to a power of two) must cover the SM array (VX_CFG_SM_SRAM_BYTES)"]
-SM_SRAM_FITS = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SM_SRAM_BYTES - $VX_CFG_L1_RESERVE_BYTES - $VX_CFG_SMEM_CONFIG_KB_8 * 1024) / $VX_CFG_DCACHE_LINE_SIZE > $VX_CFG_SM_MAX_READ_LINES", "the smallest L1 must hold more lines than can be in flight (VX_CFG_SM_SRAM_BYTES - VX_CFG_L1_RESERVE_BYTES - the largest shared config)"]
-SMEM_CONFIGS_ASCENDING = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SMEM_CONFIG_KB_0 >= 1 and $VX_CFG_SMEM_CONFIG_KB_0 <= $VX_CFG_SMEM_CONFIG_KB_1 and $VX_CFG_SMEM_CONFIG_KB_1 <= $VX_CFG_SMEM_CONFIG_KB_2 and $VX_CFG_SMEM_CONFIG_KB_2 <= $VX_CFG_SMEM_CONFIG_KB_3 and $VX_CFG_SMEM_CONFIG_KB_3 <= $VX_CFG_SMEM_CONFIG_KB_4 and $VX_CFG_SMEM_CONFIG_KB_4 <= $VX_CFG_SMEM_CONFIG_KB_5 and $VX_CFG_SMEM_CONFIG_KB_5 <= $VX_CFG_SMEM_CONFIG_KB_6 and $VX_CFG_SMEM_CONFIG_KB_6 <= $VX_CFG_SMEM_CONFIG_KB_7 and $VX_CFG_SMEM_CONFIG_KB_7 <= $VX_CFG_SMEM_CONFIG_KB_8)", "VX_CFG_SMEM_CONFIG_KB_0..8 must be >= 1 and ascending"]
-SMEM_CONFIG_MAX = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_SMEM_CONFIG_KB_8 * 1024 == $VX_CFG_SMEM_PER_SM_MAX", "VX_CFG_SMEM_CONFIG_KB_8 must equal VX_CFG_SMEM_PER_SM_MAX"]
-SMEM_CONFIGS_ALIGNED = ["expr: not $VX_CFG_H100_SM_ENABLE or (($VX_CFG_SMEM_CONFIG_KB_0 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_1 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_2 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_3 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_4 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_5 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_6 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_7 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_8 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0)", "every shared-memory config must be a multiple of VX_CFG_LMEM_SLOT_ALIGN"]
-L1_RESERVE_ROWS_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_L1_RESERVE_BYTES >= 0 and $VX_CFG_L1_RESERVE_BYTES % $VX_CFG_SM_DATAPATH_BYTES == 0)", "VX_CFG_L1_RESERVE_BYTES must be a multiple of VX_CFG_SM_DATAPATH_BYTES"]
-L1_LFSR_RANGE = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_L1_MAX_LINES < 65536", "the L1 must hold fewer than 65536 lines (16-bit victim draw)"]
-L1_TAG_BANKS_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or (is_pow2($VX_CFG_L1_TAG_BANKS) and $VX_CFG_L1_TAG_BANKS < 2 * (($VX_CFG_L1_MAX_LINES + $VX_CFG_L1_TAG_WAYS - 1) / $VX_CFG_L1_TAG_WAYS))", "VX_CFG_L1_TAG_BANKS must be a power of two no larger than VX_CFG_L1_TAG_SETS"]
-L1_TAG_WAYS_POW2 = ["expr: not $VX_CFG_H100_SM_ENABLE or is_pow2($VX_CFG_L1_TAG_WAYS)", "VX_CFG_L1_TAG_WAYS must be a power of two"]
-L1_INDEX_HASH_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_L1_INDEX_HASH >= 0 and $VX_CFG_L1_INDEX_HASH <= 1)", "VX_CFG_L1_INDEX_HASH must be 0 or 1"]
-L1_VALID_BYTES_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_L1_VALID_BYTES >= 1 and is_pow2($VX_CFG_L1_VALID_BYTES) and $VX_CFG_DCACHE_SECTOR_SIZE % $VX_CFG_L1_VALID_BYTES == 0)", "VX_CFG_L1_VALID_BYTES must be a power of two dividing the sector"]
-SRAM_MACRO_BITS_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_SRAM_MACRO_MAX_BITS >= $VX_CFG_DCACHE_LINE_SIZE / $VX_CFG_L1_VALID_BYTES", "VX_CFG_SRAM_MACRO_MAX_BITS must hold one way's valid bits"]
-SM_SRAM_PRI_RANGE = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SM_SRAM_RD_PRI_TCU >= 0 and $VX_CFG_SM_SRAM_RD_PRI_TCU <= 3 and $VX_CFG_SM_SRAM_RD_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_RD_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_RD_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_RD_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_RD_PRI_AMO >= 0 and $VX_CFG_SM_SRAM_RD_PRI_AMO <= 3 and $VX_CFG_SM_SRAM_RD_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_RD_PRI_LSU <= 3 and $VX_CFG_SM_SRAM_WR_PRI_L1FILL >= 0 and $VX_CFG_SM_SRAM_WR_PRI_L1FILL <= 3 and $VX_CFG_SM_SRAM_WR_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_WR_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_WR_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_WR_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_WR_PRI_CPASYNC >= 0 and $VX_CFG_SM_SRAM_WR_PRI_CPASYNC <= 3 and $VX_CFG_SM_SRAM_WR_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_WR_PRI_LSU <= 3 and $VX_CFG_SM_SRAM_WF_PRI_SHARED >= 0 and $VX_CFG_SM_SRAM_WF_PRI_SHARED <= 3 and $VX_CFG_SM_SRAM_WF_PRI_GLOBAL >= 0 and $VX_CFG_SM_SRAM_WF_PRI_GLOBAL <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_MBAR >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_MBAR <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_LSU <= 3)", "every VX_CFG_SM_SRAM_*_PRI_* level must be 0..3"]
-DSMEM_WR_BYTES_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or ($VX_CFG_SM_SRAM_DSMEM_WR_BYTES >= $VX_CFG_N5_SLOT_BYTES and $VX_CFG_SM_SRAM_DSMEM_WR_BYTES % $VX_CFG_N5_SLOT_BYTES == 0 and $VX_CFG_SM_SRAM_DSMEM_WR_BYTES <= $VX_CFG_SM_DATAPATH_BYTES)", "VX_CFG_SM_SRAM_DSMEM_WR_BYTES must be whole SM-to-SM slots within the datapath"]
-SM_SRAM_NO_VM = ["expr: not ($VX_CFG_H100_SM_ENABLE and $VX_CFG_VM_ENABLE)", "the H100 SM path keeps the L1 in the core, before the dMMU: VX_CFG_VM_ENABLE is not supported with it"]
+SM_SRAM_ROWS_POW2 = ["expr: is_pow2($VX_CFG_SM_SRAM_BYTES / $VX_CFG_SM_DATAPATH_BYTES)", "VX_CFG_SM_SRAM_BYTES must be a power-of-two number of datapath rows"]
+SM_SRAM_IN_WINDOW = ["expr: $VX_CFG_SM_SRAM_BYTES < 2 * $VX_CFG_SMEM_PER_SM_MAX", "the shared-memory window (VX_CFG_SMEM_PER_SM_MAX rounded up to a power of two) must cover the SM array (VX_CFG_SM_SRAM_BYTES)"]
+SM_SRAM_FITS = ["expr: ($VX_CFG_SM_SRAM_BYTES - $VX_CFG_L1_RESERVE_BYTES - $VX_CFG_SMEM_CONFIG_KB_8 * 1024) / $VX_CFG_DCACHE_LINE_SIZE > $VX_CFG_SM_MAX_READ_LINES", "the smallest L1 must hold more lines than can be in flight (VX_CFG_SM_SRAM_BYTES - VX_CFG_L1_RESERVE_BYTES - the largest shared config)"]
+SMEM_CONFIGS_ASCENDING = ["expr: $VX_CFG_SMEM_CONFIG_KB_0 >= 1 and $VX_CFG_SMEM_CONFIG_KB_0 <= $VX_CFG_SMEM_CONFIG_KB_1 and $VX_CFG_SMEM_CONFIG_KB_1 <= $VX_CFG_SMEM_CONFIG_KB_2 and $VX_CFG_SMEM_CONFIG_KB_2 <= $VX_CFG_SMEM_CONFIG_KB_3 and $VX_CFG_SMEM_CONFIG_KB_3 <= $VX_CFG_SMEM_CONFIG_KB_4 and $VX_CFG_SMEM_CONFIG_KB_4 <= $VX_CFG_SMEM_CONFIG_KB_5 and $VX_CFG_SMEM_CONFIG_KB_5 <= $VX_CFG_SMEM_CONFIG_KB_6 and $VX_CFG_SMEM_CONFIG_KB_6 <= $VX_CFG_SMEM_CONFIG_KB_7 and $VX_CFG_SMEM_CONFIG_KB_7 <= $VX_CFG_SMEM_CONFIG_KB_8", "VX_CFG_SMEM_CONFIG_KB_0..8 must be >= 1 and ascending"]
+SMEM_CONFIG_MAX = ["expr: $VX_CFG_SMEM_CONFIG_KB_8 * 1024 == $VX_CFG_SMEM_PER_SM_MAX", "VX_CFG_SMEM_CONFIG_KB_8 must equal VX_CFG_SMEM_PER_SM_MAX"]
+SMEM_CONFIGS_ALIGNED = ["expr: ($VX_CFG_SMEM_CONFIG_KB_0 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_1 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_2 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_3 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_4 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_5 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_6 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_7 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0 and ($VX_CFG_SMEM_CONFIG_KB_8 * 1024) % $VX_CFG_LMEM_SLOT_ALIGN == 0", "every shared-memory config must be a multiple of VX_CFG_LMEM_SLOT_ALIGN"]
+L1_RESERVE_ROWS_OK = ["expr: $VX_CFG_L1_RESERVE_BYTES >= 0 and $VX_CFG_L1_RESERVE_BYTES % $VX_CFG_SM_DATAPATH_BYTES == 0", "VX_CFG_L1_RESERVE_BYTES must be a multiple of VX_CFG_SM_DATAPATH_BYTES"]
+L1_LFSR_RANGE = ["expr: $VX_CFG_L1_MAX_LINES < 65536", "the L1 must hold fewer than 65536 lines (16-bit victim draw)"]
+L1_TAG_BANKS_OK = ["expr: is_pow2($VX_CFG_L1_TAG_BANKS) and $VX_CFG_L1_TAG_BANKS < 2 * (($VX_CFG_L1_MAX_LINES + $VX_CFG_L1_TAG_WAYS - 1) / $VX_CFG_L1_TAG_WAYS)", "VX_CFG_L1_TAG_BANKS must be a power of two no larger than VX_CFG_L1_TAG_SETS"]
+L1_TAG_WAYS_POW2 = ["expr: is_pow2($VX_CFG_L1_TAG_WAYS)", "VX_CFG_L1_TAG_WAYS must be a power of two"]
+L1_INDEX_HASH_OK = ["expr: $VX_CFG_L1_INDEX_HASH >= 0 and $VX_CFG_L1_INDEX_HASH <= 1", "VX_CFG_L1_INDEX_HASH must be 0 or 1"]
+L1_VALID_BYTES_OK = ["expr: $VX_CFG_L1_VALID_BYTES >= 1 and is_pow2($VX_CFG_L1_VALID_BYTES) and $VX_CFG_DCACHE_SECTOR_SIZE % $VX_CFG_L1_VALID_BYTES == 0", "VX_CFG_L1_VALID_BYTES must be a power of two dividing the sector"]
+SRAM_MACRO_BITS_OK = ["expr: $VX_CFG_SRAM_MACRO_MAX_BITS >= $VX_CFG_DCACHE_LINE_SIZE / $VX_CFG_L1_VALID_BYTES", "VX_CFG_SRAM_MACRO_MAX_BITS must hold one way's valid bits"]
+SM_SRAM_PRI_RANGE = ["expr: $VX_CFG_SM_SRAM_RD_PRI_TCU >= 0 and $VX_CFG_SM_SRAM_RD_PRI_TCU <= 3 and $VX_CFG_SM_SRAM_RD_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_RD_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_RD_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_RD_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_RD_PRI_AMO >= 0 and $VX_CFG_SM_SRAM_RD_PRI_AMO <= 3 and $VX_CFG_SM_SRAM_RD_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_RD_PRI_LSU <= 3 and $VX_CFG_SM_SRAM_WR_PRI_L1FILL >= 0 and $VX_CFG_SM_SRAM_WR_PRI_L1FILL <= 3 and $VX_CFG_SM_SRAM_WR_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_WR_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_WR_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_WR_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_WR_PRI_CPASYNC >= 0 and $VX_CFG_SM_SRAM_WR_PRI_CPASYNC <= 3 and $VX_CFG_SM_SRAM_WR_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_WR_PRI_LSU <= 3 and $VX_CFG_SM_SRAM_WF_PRI_SHARED >= 0 and $VX_CFG_SM_SRAM_WF_PRI_SHARED <= 3 and $VX_CFG_SM_SRAM_WF_PRI_GLOBAL >= 0 and $VX_CFG_SM_SRAM_WF_PRI_GLOBAL <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_MBAR >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_MBAR <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_LSU <= 3", "every VX_CFG_SM_SRAM_*_PRI_* level must be 0..3"]
+DSMEM_WR_BYTES_OK = ["expr: $VX_CFG_SM_SRAM_DSMEM_WR_BYTES >= $VX_CFG_N5_SLOT_BYTES and $VX_CFG_SM_SRAM_DSMEM_WR_BYTES % $VX_CFG_N5_SLOT_BYTES == 0 and $VX_CFG_SM_SRAM_DSMEM_WR_BYTES <= $VX_CFG_SM_DATAPATH_BYTES", "VX_CFG_SM_SRAM_DSMEM_WR_BYTES must be whole SM-to-SM slots within the datapath"]
+SM_SRAM_NO_VM = ["expr: not $VX_CFG_VM_ENABLE", "the L1 sits in the core, before the dMMU: VX_CFG_VM_ENABLE is not supported"]
 
 
 [isa]
@@ -213,7 +204,8 @@ VX_CFG_FLEN = "expr: 64 if $VX_CFG_EXT_D_ENABLE else 32"
 VX_CFG_EXT_M_ENABLE = true
 VX_CFG_EXT_F_ENABLE = true
 VX_CFG_EXT_C_ENABLE = false
-VX_CFG_EXT_A_ENABLE = false
+# On: the mbarriers are updated by the shared-memory banks' atomic unit.
+VX_CFG_EXT_A_ENABLE = true
 # Zacas: native compare-and-swap (amocas). Requires the A extension -- it adds
 # an atomic, it does not replace the set. Off by default because it widens the
 # memory request with a comparand operand.
@@ -229,12 +221,6 @@ VX_CFG_EXT_ZICOND_ENABLE = true
 VX_CFG_EXT_TCU_ENABLE = false
 VX_CFG_EXT_DMA_ENABLE = false
 VX_CFG_EXT_DXA_ENABLE = false
-# Distributed local memory (RV64 only): the warps of a thread-block cluster
-# address every member block's local memory through one window.
-VX_CFG_EXT_DLMEM_ENABLE = false
-# mbarriers: 64-bit local-memory synchronization objects updated by the local
-# memory banks' atomic unit. Requires DLMEM and the A extension.
-VX_CFG_EXT_MBAR_ENABLE = false
 VX_CFG_EXT_TEX_ENABLE = false
 VX_CFG_EXT_RASTER_ENABLE = false
 VX_CFG_EXT_OM_ENABLE = false
@@ -243,7 +229,7 @@ VX_CFG_VLEN = "expr: $VX_CFG_XLEN * 4"
 
 [pipeline]
 VX_CFG_NUM_WARPS = 4
-VX_CFG_NUM_THREADS = 4
+VX_CFG_NUM_THREADS = 32
 VX_CFG_NUM_BARRIERS = 8
 VX_CFG_MAX_BAR_EVENTS = 32
 
@@ -271,8 +257,8 @@ VX_CFG_L3_LINE_SIZE   = "expr: (2 * $VX_CFG_MEM_BLOCK_SIZE) if $VX_CFG_L3_ENABLE
 VX_CFG_L3_SECTOR_SIZE = "expr: $VX_CFG_MEM_BLOCK_SIZE if $VX_CFG_L3_ENABLE else $VX_CFG_L2_SECTOR_SIZE"
 
 [dram]
-# Global memory and its DRAM: the H100's HBM3 (07, 18 §9) or the HBM2 model of the single-cluster shapes.
-VX_CFG_DRAM_MODEL = "expr: 'H100' if $VX_CFG_H100_ORG_ENABLE else 'HBM2'"
+# Global memory and its DRAM: the H100's HBM3 (07, 18 §9) or an HBM2 model.
+VX_CFG_DRAM_MODEL = "H100"
 dram_h100 = "expr: $VX_CFG_DRAM_MODEL_H100"
 # SMs sharing the memory side (E19's per-slice knobs replace it).
 dram_num_sms = "expr: $VX_CFG_NUM_GPCS * $VX_CFG_SMS_PER_GPC"
@@ -280,7 +266,7 @@ dram_num_sms = "expr: $VX_CFG_NUM_GPCS * $VX_CFG_SMS_PER_GPC"
 # Clocks in MHz; DRAM time advances by the exact ratio DRAM_CLOCK_MHZ / SM_CLOCK_MHZ.
 VX_CFG_SM_CLOCK_MHZ = "expr: $VX_CFG_H100_SM_CLOCK_MHZ if $dram_h100 else 400"
 VX_CFG_DRAM_CLOCK_MHZ = "expr: $VX_CFG_H100_DRAM_CLOCK_MHZ if $dram_h100 else $VX_CFG_SM_CLOCK_MHZ"
-VX_CFG_L2_CLOCK_MHZ = "expr: $VX_CFG_H100_L2_CLOCK_MHZ if $VX_CFG_H100_ORG_ENABLE else $VX_CFG_SM_CLOCK_MHZ"
+VX_CFG_L2_CLOCK_MHZ = "expr: $VX_CFG_H100_L2_CLOCK_MHZ"
 
 # Capacity = the H100's usable framebuffer per SM x SMs, rounded up to a power of two (07 §1),
 # at least the 4 GiB the device memory map below and the page table at 0xF0000000 need.
@@ -375,6 +361,7 @@ DRAM_CLOCK_MHZ_POS = ["expr: $VX_CFG_DRAM_CLOCK_MHZ > 0", "VX_CFG_DRAM_CLOCK_MHZ
 L2_CLOCK_MHZ_POS = ["expr: $VX_CFG_L2_CLOCK_MHZ > 0", "VX_CFG_L2_CLOCK_MHZ must be > 0"]
 DRAM_CHANNELS_POW2 = ["expr: is_pow2($VX_CFG_DRAM_CHANNELS) and $VX_CFG_DRAM_CHANNELS <= 128", "VX_CFG_DRAM_CHANNELS must be a power of two <= 128 (3-bit log2 caps field)"]
 DRAM_CHANNELS_SLICES = ["expr: not $VX_CFG_DRAM_MODEL_H100 or ($VX_CFG_DRAM_CHANNELS == $VX_CFG_NUM_SLICES and $VX_CFG_DRAM_CHANNELS % $VX_CFG_NUM_PARTITIONS == 0 and $VX_CFG_DRAM_CHANNELS >= $VX_CFG_NUM_PARTITIONS)", "H100 DRAM: one channel per L2 slice, the same number in every partition"]
+MEM_BLOCK_64 = ["expr: $VX_CFG_MEM_BLOCK_SIZE == 64", "VX_CFG_MEM_BLOCK_SIZE must be 64: the DLMEM translation and the L1 fill halves are 64 bytes"]
 DRAM_PORT_DATA_SIZE_BLOCK = ["expr: $VX_CFG_DRAM_PORT_DATA_SIZE == $VX_CFG_MEM_BLOCK_SIZE", "VX_CFG_DRAM_PORT_DATA_SIZE must equal VX_CFG_MEM_BLOCK_SIZE"]
 DRAM_INTERLEAVE_H100 = ["expr: not $VX_CFG_DRAM_MODEL_H100 or $VX_CFG_DRAM_INTERLEAVE == 1", "H100 DRAM: channels interleave on DRAM lines"]
 DRAM_LINE_BYTES_SHAPE = ["expr: is_pow2($VX_CFG_DRAM_LINE_BYTES) and $VX_CFG_DRAM_LINE_BYTES >= $VX_CFG_DRAM_PORT_DATA_SIZE and $VX_CFG_DRAM_LINE_BYTES % $VX_CFG_DRAM_ATOM_BYTES == 0", "VX_CFG_DRAM_LINE_BYTES: power of two, >= the port, whole sectors"]
@@ -401,7 +388,7 @@ VX_CFG_NUM_LSU_BLOCKS = "expr: $VX_CFG_ISSUE_WIDTH"
 # slot fills a single line instead of one same-bank line per thread.
 VX_CFG_LSU_STACK_INTERLEAVE_ENABLE = true
 
-VX_CFG_LSU_LINE_SIZE = "expr: $VX_CFG_DCACHE_LINE_SIZE if $VX_CFG_H100_SM_ENABLE else min($VX_CFG_NUM_LSU_LANES * ($VX_CFG_XLEN / 8), $VX_CFG_L1_LINE_SIZE)"
+VX_CFG_LSU_LINE_SIZE = "expr: $VX_CFG_DCACHE_LINE_SIZE"
 VX_CFG_LSU_QUEUE_IN_SIZE = "expr: max(4, 2 * ($VX_CFG_SIMD_WIDTH // $VX_CFG_NUM_LSU_LANES))"
 # Outstanding-load pool (MLP depth): decoupled from the input staging queue and
 # provisioned for miss-latency hiding (~2 in-flight loads per warp), clamped so
@@ -410,7 +397,7 @@ VX_CFG_LSU_QUEUE_IN_SIZE = "expr: max(4, 2 * ($VX_CFG_SIMD_WIDTH // $VX_CFG_NUM_
 # 4-B word per lane, so the tags never run out before the L1's read lines: a
 # global load waiting for a tag holds the block's in-order queue, and the shared
 # accesses behind it.
-VX_CFG_LSU_PENDING_SIZE = "expr: max(1, $VX_CFG_SM_MAX_READ_LINES * $VX_CFG_DCACHE_LINE_SIZE / ($VX_CFG_NUM_LSU_LANES * 4) / $VX_CFG_NUM_LSU_BLOCKS) if $VX_CFG_H100_SM_ENABLE else min(32, max(8, 2 * $VX_CFG_NUM_WARPS * ($VX_CFG_SIMD_WIDTH // $VX_CFG_NUM_LSU_LANES)))"
+VX_CFG_LSU_PENDING_SIZE = "expr: max(1, $VX_CFG_SM_MAX_READ_LINES * $VX_CFG_DCACHE_LINE_SIZE / ($VX_CFG_NUM_LSU_LANES * 4) / $VX_CFG_NUM_LSU_BLOCKS)"
 # The mem-side queue depth is not a knob: it sets the dcache-facing tag-id
 # width and must cover the outstanding pool, so each implementation derives
 # it internally from the pool size.
@@ -504,36 +491,28 @@ VX_CFG_ICACHE_CRSQ_SIZE = 0
 VX_CFG_ICACHE_MEM_PORTS = 1
 VX_CFG_ICACHE_LATENCY = "expr: 2 + max(0, clog2($VX_CFG_ICACHE_SIZE) - clog2(16384))"
 
-VX_CFG_DCACHE_SIZE = "expr: $VX_CFG_L1_MAX_LINES * $VX_CFG_DCACHE_LINE_SIZE if $VX_CFG_H100_SM_ENABLE else 16384"
-VX_CFG_DCACHE_NUM_WAYS = "expr: 16 if $VX_CFG_H100_SM_ENABLE else 4"
-# Coalescer/bank granule (banks = footprint/word, NUM_BANKS = NUM_REQS). Word is
-# reduced ~sqrt(lanes) below the block so banks scale for MLP while the word/bus
-# stays moderate: NT 1/2/4/8/16/32/64 -> word 4/8/8/16/16/32/32, banks 1/1/2/2/4/4/8.
-VX_CFG_DCACHE_WORD_SIZE = "expr: $VX_CFG_DCACHE_LINE_SIZE if $VX_CFG_H100_SM_ENABLE else min($VX_CFG_L1_LINE_SIZE, min($VX_CFG_MEM_BLOCK_SIZE, ($VX_CFG_XLEN / 8) * pow(2, (clog2($VX_CFG_NUM_LSU_LANES) + 1) / 2)))"
-VX_CFG_DCACHE_WRITEBACK = "expr: 0 if $VX_CFG_H100_SM_ENABLE else int($dcache_is_llc and $single_core)"
+VX_CFG_DCACHE_SIZE = "expr: $VX_CFG_L1_MAX_LINES * $VX_CFG_DCACHE_LINE_SIZE"
+VX_CFG_DCACHE_NUM_WAYS = 16
+VX_CFG_DCACHE_WORD_SIZE = "expr: $VX_CFG_DCACHE_LINE_SIZE"
+VX_CFG_DCACHE_WRITEBACK = 0
 # The DXA writes global memory around the dcache: a write-back dcache must write
 # back only the bytes it dirtied, or it overwrites the DXA's bytes in the line.
-VX_CFG_DCACHE_DIRTYBYTES = "expr: $VX_CFG_DCACHE_WRITEBACK if ($VX_CFG_EXT_DXA_ENABLE and $VX_CFG_EXT_MBAR_ENABLE) else 0"
-VX_CFG_DCACHE_REPL_POLICY = "expr: $__cache_repl_h100 if $VX_CFG_H100_SM_ENABLE else $__cache_repl_fifo"
-VX_CFG_DCACHE_MSHR_SIZE = "expr: $VX_CFG_SM_MAX_READ_LINES / $VX_CFG_DCACHE_NUM_BANKS if $VX_CFG_H100_SM_ENABLE else 16"
-# dcache is unsectored: line = sector = mem transaction granule = L1_LINE (which
-# defaults to MEM_BLOCK but can be configured smaller). Banking comes from the
-# reduced WORD above (>= sector is clamped), not the line. Deriving from L1_LINE
-# (rather than hardcoding MEM_BLOCK) keeps line/sector/word/mem-bus consistent
-# when L1_LINE is overridden, so a sub-block line stays a valid sectored config.
-VX_CFG_DCACHE_LINE_SIZE = "expr: $VX_CFG_SM_DATAPATH_BYTES if $VX_CFG_H100_SM_ENABLE else $VX_CFG_L1_LINE_SIZE"
-VX_CFG_DCACHE_SECTOR_SIZE = "expr: 32 if $VX_CFG_H100_SM_ENABLE else $VX_CFG_L1_LINE_SIZE"
+VX_CFG_DCACHE_DIRTYBYTES = "expr: $VX_CFG_DCACHE_WRITEBACK if $VX_CFG_EXT_DXA_ENABLE else 0"
+VX_CFG_DCACHE_REPL_POLICY = "expr: $__cache_repl_h100"
+VX_CFG_DCACHE_MSHR_SIZE = "expr: $VX_CFG_SM_MAX_READ_LINES / $VX_CFG_DCACHE_NUM_BANKS"
+VX_CFG_DCACHE_LINE_SIZE = "expr: $VX_CFG_SM_DATAPATH_BYTES"
+VX_CFG_DCACHE_SECTOR_SIZE = 32
 VX_CFG_DCACHE_LATENCY = "expr: 2 + max(0, clog2($VX_CFG_DCACHE_SIZE) - clog2(16384))"
 VX_CFG_DCACHE_MRSQ_SIZE = 4
 VX_CFG_DCACHE_MREQ_SIZE = 0
 VX_CFG_DCACHE_CRSQ_SIZE = 0
 
 VX_CFG_NUM_ICACHES = "expr: up($VX_CFG_SOCKET_SIZE / 4) if $VX_CFG_ICACHE_ENABLE else 0"
-VX_CFG_NUM_DCACHES = "expr: ($VX_CFG_SOCKET_SIZE if $VX_CFG_DCACHE_ENABLE else 0) if $VX_CFG_H100_SM_ENABLE else up($VX_CFG_SOCKET_SIZE / 4) if $VX_CFG_DCACHE_ENABLE else 0"
+VX_CFG_NUM_DCACHES = "expr: $VX_CFG_SOCKET_SIZE if $VX_CFG_DCACHE_ENABLE else 0"
 
-VX_CFG_DCACHE_NUM_BANKS = "expr: 1 if $VX_CFG_H100_SM_ENABLE else pow(2, clog2(min($VX_CFG_DCACHE_NUM_REQS, 16)))"
+VX_CFG_DCACHE_NUM_BANKS = 1
 
-VX_CFG_L1_MEM_PORTS = "expr: $VX_CFG_SOCKET_SIZE if $VX_CFG_H100_SM_ENABLE else min($VX_CFG_DCACHE_NUM_BANKS, $VX_CFG_DRAM_CHANNELS) if ($VX_CFG_ICACHE_ENABLE or $VX_CFG_DCACHE_ENABLE) else min($VX_CFG_DCACHE_NUM_REQS, $VX_CFG_DRAM_CHANNELS)"
+VX_CFG_L1_MEM_PORTS = "expr: $VX_CFG_SOCKET_SIZE"
 
 [l2cache]
 VX_CFG_L2_SIZE = 1048576
@@ -566,25 +545,18 @@ VX_CFG_L3_NUM_BANKS = "expr: pow(2, clog2(min($VX_CFG_L3_NUM_REQS, 16)))"
 VX_CFG_L3_MEM_PORTS = "expr: min($VX_CFG_L3_NUM_BANKS, $VX_CFG_DRAM_CHANNELS) if $VX_CFG_L3_ENABLE else min($VX_CFG_L3_NUM_REQS, $VX_CFG_DRAM_CHANNELS)"
 
 [lmem]
-lmem_bytes_per_bank = 2048
-# Narrow cores must keep a usable shared-memory window: scaling capacity with
-# bank count alone drops NT=1 to 2KB, below what CTAs that fit every other
-# configuration need. The floor holds a full warp-count group of co-resident
-# CTAs: kernels that rendezvous across `NUM_WARPS` CTAs -- the DXA multicast
-# pattern -- make no progress at all once fewer than the whole group fits.
-lmem_min_bytes = 16384
-VX_CFG_LMEM_NUM_BANKS = "expr: $VX_CFG_SM_DATAPATH_BYTES / $VX_CFG_LMEM_BANK_BYTES if $VX_CFG_H100_SM_ENABLE else $VX_CFG_NUM_LSU_LANES"
-VX_CFG_LMEM_LOG_SIZE = "expr: clog2($VX_CFG_SMEM_PER_SM_MAX) if $VX_CFG_H100_SM_ENABLE else clog2(max($lmem_min_bytes, $VX_CFG_LMEM_NUM_BANKS * $lmem_bytes_per_bank))"
+VX_CFG_LMEM_NUM_BANKS = "expr: $VX_CFG_SM_DATAPATH_BYTES / $VX_CFG_LMEM_BANK_BYTES"
+VX_CFG_LMEM_LOG_SIZE = "expr: clog2($VX_CFG_SMEM_PER_SM_MAX)"
 
-# SM shared memory (H100 SM path): 4-B banks across the SM datapath, one wavefront per cycle.
-VX_CFG_LMEM_BANK_BYTES = "expr: 4 if $VX_CFG_H100_SM_ENABLE else ($VX_CFG_XLEN / 8)"     # 05/spec.md §3.2
+# SM shared memory: 4-B banks across the SM datapath, one wavefront per cycle.
+VX_CFG_LMEM_BANK_BYTES = 4     # 05/spec.md §3.2
 VX_CFG_LMEM_PORT_BYTES = "expr: $VX_CFG_LMEM_NUM_BANKS * $VX_CFG_LMEM_BANK_BYTES"
 VX_CFG_SMEM_PER_SM_MAX = 233472          # 05/spec.md §2 (228 KiB)
 VX_CFG_SMEM_PER_CTA_MAX = "expr: $VX_CFG_SMEM_PER_SM_MAX"
-# wgmma shared-memory descriptor reach: the H100 (PTX) format has a 14-bit start
-# address of 16 B, the non-H100 format a 16-bit byte offset.
-VX_CFG_LMEM_DESC_REACH_BYTES = "expr: 16384 * 16 if ($VX_CFG_TCU_H100_ENABLE or not $VX_CFG_TCU_WGMMA_ENABLE) else 65536"
-VX_CFG_LMEM_SLOT_ALIGN = "expr: max($VX_CFG_DCACHE_LINE_SIZE, $VX_CFG_LMEM_PORT_BYTES, $VX_CFG_LMEM_NUM_BANKS * ($VX_CFG_XLEN / 8)) if $VX_CFG_H100_SM_ENABLE else max($VX_CFG_DCACHE_LINE_SIZE, $VX_CFG_LMEM_PORT_BYTES)"
+# wgmma shared-memory descriptor reach: the PTX format has a 14-bit start
+# address of 16 B.
+VX_CFG_LMEM_DESC_REACH_BYTES = "expr: 16384 * 16"
+VX_CFG_LMEM_SLOT_ALIGN = "expr: max($VX_CFG_DCACHE_LINE_SIZE, $VX_CFG_LMEM_PORT_BYTES, $VX_CFG_LMEM_NUM_BANKS * ($VX_CFG_XLEN / 8))"
 # PTX shared-memory swizzle span (128B mode).
 lmem_swizzle_span = 128
 # mbarrier ops issued by instructions wait here for their AMO pass, so the
@@ -593,7 +565,7 @@ lmem_swizzle_span = 128
 VX_CFG_MBAR_OP_QUEUE = 2
 
 [[check]]
-MBAR_OP_QUEUE_OK = ["expr: not $VX_CFG_H100_SM_ENABLE or $VX_CFG_MBAR_OP_QUEUE >= 2", "VX_CFG_MBAR_OP_QUEUE must be >= 2 (one op per cycle through the registered full flag)"]
+MBAR_OP_QUEUE_OK = ["expr: $VX_CFG_MBAR_OP_QUEUE >= 2", "VX_CFG_MBAR_OP_QUEUE must be >= 2 (one op per cycle through the registered full flag)"]
 
 [tcu]
 # string enum: 'DPI'|'DSP'|'BHF'|'TFR'|'FPNEW'; TFR is the universal default. On
@@ -621,33 +593,24 @@ VX_CFG_TCU_FP8_ENABLE = false
 VX_CFG_TCU_FP4_ENABLE = false
 VX_CFG_TCU_INT8_ENABLE = false
 VX_CFG_TCU_INT4_ENABLE = false
-VX_CFG_TCU_MX_ENABLE = false
-VX_CFG_TCU_MXFP4_ENABLE = false
-VX_CFG_TCU_NVFP4_ENABLE = false
-VX_CFG_TCU_SPARSE_ENABLE = false
-VX_CFG_TCU_DSM_ENABLE = false
-VX_CFG_TCU_WGMMA_ENABLE = false
-VX_CFG_TCU_FEDP2K = false
-# WGMMA as on the H100: smem descriptors into the CTA's local memory, the
-# H100 accumulator fragment layout, f16 accumulators packed two per register.
-# Needs XLEN 64, 32 threads, ISSUE_WIDTH 4, TCU + WGMMA, DXA + MBAR and the
-# TFR or DPI backend; refuses sparse, MX, FEDP2K and DSM.
-VX_CFG_TCU_H100_ENABLE = false
+# The TCU runs WGMMA as on the H100: smem descriptors into the CTA's local memory,
+# the H100 accumulator fragment layout, f16 accumulators packed two per register.
+# Needs 32 threads, ISSUE_WIDTH 4, DXA and the TFR or DPI backend.
 
 [dxa]
 # Cluster-level DXA engine count, decoupled from cores/socket size.
-VX_CFG_NUM_DXA_CORES = "expr: $VX_CFG_SOCKET_SIZE if $VX_CFG_H100_SM_ENABLE else max(1, up($VX_CFG_NUM_CORES / 8))"
-VX_CFG_DXA_MEM_PORTS = "expr: $VX_CFG_NUM_DXA_CORES if $VX_CFG_H100_SM_ENABLE else min($VX_CFG_NUM_DXA_CORES, up($VX_CFG_NUM_CORES / $VX_CFG_SOCKET_SIZE) * $VX_CFG_L1_MEM_PORTS)"
-# TMA engine of the H100 front end (14/spec.md §3, §5, §10). Requests queued per SM (a lower bound).
+VX_CFG_NUM_DXA_CORES = "expr: $VX_CFG_SOCKET_SIZE"
+VX_CFG_DXA_MEM_PORTS = "expr: $VX_CFG_NUM_DXA_CORES"
+# TMA engine (14/spec.md §3, §5, §10). Requests queued per SM (a lower bound).
 VX_CFG_TMA_QUEUE = 128
 # Store fences per DXA worker: bulk stores whose writes are not yet acknowledged.
 VX_CFG_TMA_STORE_QUEUE_OPS = 8
 
 [[check]]
-TMA_QUEUE_MIN = ["expr: (not $VX_CFG_H100_FE_ENABLED) or (is_pow2($VX_CFG_TMA_QUEUE) and $VX_CFG_TMA_QUEUE >= 2)", "VX_CFG_TMA_QUEUE must be a power of two of at least 2"]
-DXA_MAX_INFLIGHT_POW2 = ["expr: is_pow2($VX_CFG_DXA_MAX_INFLIGHT) and ((not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_DXA_MAX_INFLIGHT <= 64)", "VX_CFG_DXA_MAX_INFLIGHT must be a power of two, at most 64 with the front end"]
+TMA_QUEUE_MIN = ["expr: is_pow2($VX_CFG_TMA_QUEUE) and $VX_CFG_TMA_QUEUE >= 2", "VX_CFG_TMA_QUEUE must be a power of two of at least 2"]
+DXA_MAX_INFLIGHT_POW2 = ["expr: is_pow2($VX_CFG_DXA_MAX_INFLIGHT) and $VX_CFG_DXA_MAX_INFLIGHT <= 64", "VX_CFG_DXA_MAX_INFLIGHT must be a power of two, at most 64"]
 BULK_GROUPS_POW2 = ["expr: is_pow2($VX_CFG_BULK_GROUPS) and $VX_CFG_BULK_GROUPS >= 2 and $VX_CFG_BULK_GROUPS <= 64", "VX_CFG_BULK_GROUPS must be a power of two from 2 to 64"]
-TMA_STORE_QUEUE_MIN = ["expr: (not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_TMA_STORE_QUEUE_OPS >= 1", "VX_CFG_TMA_STORE_QUEUE_OPS must be at least 1"]
+TMA_STORE_QUEUE_MIN = ["expr: $VX_CFG_TMA_STORE_QUEUE_OPS >= 1", "VX_CFG_TMA_STORE_QUEUE_OPS must be at least 1"]
 
 [dlmem]
 # Largest thread-block cluster a distributed launch may place across the
@@ -657,10 +620,10 @@ VX_CFG_DLMEM_MAX_CLUSTER = "expr: min($VX_CFG_CLUSTER_MAX_NONPORTABLE, $VX_CFG_N
 # Gang-table entries of one GPC: its most co-resident clusters of K >= 2 (a K = 1 cluster takes none).
 VX_CFG_DLMEM_NUM_GANGS = "expr: max(2, $VX_CFG_NUM_CORES * $VX_CFG_MAX_CTAS_PER_SM_CLUSTER // 2)"
 # Remote stores a core may have unacknowledged; bounds the per-warp store counters.
-VX_CFG_DLMEM_STORE_CREDITS = "expr: $VX_CFG_DLMEM_STORE_WINDOW_BYTES / $VX_CFG_DCACHE_LINE_SIZE if $VX_CFG_H100_SM_ENABLE else 8"
+VX_CFG_DLMEM_STORE_CREDITS = "expr: $VX_CFG_DLMEM_STORE_WINDOW_BYTES / $VX_CFG_DCACHE_LINE_SIZE"
 # Remote loads and AMOs a core may have outstanding; sizes the egress response table.
 VX_CFG_DLMEM_PENDING_SIZE = 8
-# Remote-store window per SM (H100 SM path), in bytes.
+# Remote-store window per SM, in bytes.
 VX_CFG_DLMEM_STORE_WINDOW_BYTES = 8192           # 05/spec.md §9.5
 # DLMEM ingress slots: today's depth (no H100 basis).
 VX_CFG_DLMEM_INGRESS_SLOTS = 4
@@ -781,7 +744,8 @@ VX_CFG_RTCACHE_SIZE      = 8192
 VX_CFG_RTCACHE_NUM_BANKS = 1
 VX_CFG_RTCACHE_NUM_WAYS  = 2
 VX_CFG_RTCACHE_CRSQ_SIZE = 2
-VX_CFG_RTCACHE_MSHR_SIZE = 16
+# Every ray context can have a fetch outstanding, and its number is the request tag.
+VX_CFG_RTCACHE_MSHR_SIZE = "expr: max(16, $VX_CFG_RTU_NUM_CTX)"
 VX_CFG_RTCACHE_MREQ_SIZE = 4
 VX_CFG_RTCACHE_MRSQ_SIZE = 0
 VX_CFG_NUM_RTCACHES      = "expr: max(1, up($VX_CFG_NUM_RTU_CORES / 4))"
@@ -799,21 +763,18 @@ VX_CFG_NUM_OCACHES      = "expr: max(1, up($VX_CFG_NUM_OM_CORES / 4))"
 [frontend]
 # SM front end as on the H100: per-warp uniform registers (URs) and UR operands, one-thread
 # TMA issue from URs, ELECT/MATCH/REDUX in hardware. Every value is per warp or per SM.
-VX_CFG_H100_FE_ENABLE = "expr: $VX_CFG_H100_ORG_ENABLE"
 
-# mbarrier and TMA engine knobs that select on the switch: the unresolved headers
-# test it with #ifdef, so they follow its definition.
 # Longest an mbarrier try_wait keeps its warp suspended before returning false;
 # must stay well below the scheduler's stall timeout. With the front end, a warp
 # with an inactive lane is not suspended (12/spec.md §4.4).
-VX_CFG_MBAR_SUSPEND_CYCLES = "expr: 7762 if $VX_CFG_H100_FE_ENABLE else 1024"
-VX_CFG_DXA_QUEUE_SIZE = "expr: $VX_CFG_TMA_QUEUE if $VX_CFG_H100_FE_ENABLE else 16"
+VX_CFG_MBAR_SUSPEND_CYCLES = 7762
+VX_CFG_DXA_QUEUE_SIZE = "expr: $VX_CFG_TMA_QUEUE"
 # Bulk async-groups pending per warp: a 6-bit counter, wait_group N clamped to BULK_GROUPS - 1.
-VX_CFG_BULK_GROUPS = "expr: 64 if $VX_CFG_H100_FE_ENABLE else 8"
+VX_CFG_BULK_GROUPS = 64
 # Line slots per DXA worker, the line reader's memory window (a capacity; the H100 keeps ~50-60
 # 16-B copies in flight per SM, 14 M7): a power of two, the response tag's slot field; at most 64
 # with the front end, whose drain marks held slots in a 64-bit mask.
-VX_CFG_DXA_MAX_INFLIGHT = "expr: 64 if $VX_CFG_H100_FE_ENABLE else 8"
+VX_CFG_DXA_MAX_INFLIGHT = 64
 
 # URs per warp, URZ = UR63, the last index of the 6-bit UR field.
 VX_CFG_UREG_COUNT = 64
@@ -838,16 +799,16 @@ VX_CFG_TMAP_PARAM_BYTES = 4096
 VX_CFG_TMAP_PARAM_READS = 8
 
 [[check]]
-FE_ONE_PACKET = ["expr: (not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_NUM_ALU_LANES == $VX_CFG_NUM_THREADS", "the H100 front end needs one ALU packet per warp (NUM_ALU_LANES == NUM_THREADS)"]
-FE_REG_FIELD = ["expr: (not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_EXT_F_ENABLED", "the H100 front end carries a 6-bit UR index in the register field, which needs the F extension"]
-UREG_COUNT_RANGE = ["expr: (not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_UREG_COUNT == 64", "VX_CFG_UREG_COUNT must be 64: every 6-bit UR index names a register, URZ = UR63"]
-UREG_BANK_EXEMPT_ONE = ["expr: (not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_UREG_BANK_EXEMPT == 1", "VX_CFG_UREG_BANK_EXEMPT must be 1: a UR operand is not a vector-register read"]
-WARP_OP_SHARED_RANGE = ["expr: (not $VX_CFG_H100_FE_ENABLED) or ($VX_CFG_WARP_OP_SHARED >= 0 and $VX_CFG_WARP_OP_SHARED <= 1)", "VX_CFG_WARP_OP_SHARED must be 0 (one warp-op unit per ALU block) or 1 (one per core)"]
-WARP_OP_LANES_MIN = ["expr: (not $VX_CFG_H100_FE_ENABLED) or $VX_CFG_NUM_THREADS >= 2", "the warp-op reduction tree needs at least 2 threads"]
-TMAP_L1_SHAPE = ["expr: (not $VX_CFG_H100_FE_ENABLED) or (is_pow2($VX_CFG_TMAP_L1_ENTRIES) and $VX_CFG_TMAP_L1_ENTRIES >= 2 and $VX_CFG_TMAP_L1_REPL >= 0 and $VX_CFG_TMAP_L1_REPL <= 1)", "VX_CFG_TMAP_L1_ENTRIES must be a power of two >= 2 and VX_CFG_TMAP_L1_REPL 0 (round robin) or 1 (LRU)"]
-TMAP_L2_SHAPE = ["expr: (not $VX_CFG_H100_FE_ENABLED) or (is_pow2($VX_CFG_TMAP_L2_ENTRIES) and is_pow2($VX_CFG_TMAP_L2_WAYS) and $VX_CFG_TMAP_L2_WAYS >= 2 and $VX_CFG_TMAP_L2_WAYS <= $VX_CFG_TMAP_L2_ENTRIES and $VX_CFG_TMAP_L2_REPL >= 0 and $VX_CFG_TMAP_L2_REPL <= 1)", "VX_CFG_TMAP_L2_ENTRIES and VX_CFG_TMAP_L2_WAYS must be powers of two with 2 <= ways <= entries, VX_CFG_TMAP_L2_REPL 0 (FIFO) or 1 (tree-PLRU)"]
-TMAP_PARAM_WINDOW = ["expr: (not $VX_CFG_H100_FE_ENABLED) or (is_pow2($VX_CFG_TMAP_PARAM_BYTES) and $VX_CFG_TMAP_PARAM_BYTES >= 128 and $VX_CFG_TMAP_PARAM_BYTES * 2 <= $VX_CFG_TMAP_L2_ENTRIES * 128)", "VX_CFG_TMAP_PARAM_BYTES must be a power of two >= 128 and at most half of level 2 (128-B lines)"]
-TMAP_PARAM_READS = ["expr: (not $VX_CFG_H100_FE_ENABLED) or (is_pow2($VX_CFG_TMAP_PARAM_READS) and $VX_CFG_TMAP_PARAM_READS >= 2 and $VX_CFG_TMAP_PARAM_READS <= 64)", "VX_CFG_TMAP_PARAM_READS must be a power of two from 2 to 64"]
+FE_ONE_PACKET = ["expr: $VX_CFG_NUM_ALU_LANES == $VX_CFG_NUM_THREADS", "the front end needs one ALU packet per warp (NUM_ALU_LANES == NUM_THREADS)"]
+FE_REG_FIELD = ["expr: $VX_CFG_EXT_F_ENABLED", "the front end carries a 6-bit UR index in the register field, which needs the F extension"]
+UREG_COUNT_RANGE = ["expr: $VX_CFG_UREG_COUNT == 64", "VX_CFG_UREG_COUNT must be 64: every 6-bit UR index names a register, URZ = UR63"]
+UREG_BANK_EXEMPT_ONE = ["expr: $VX_CFG_UREG_BANK_EXEMPT == 1", "VX_CFG_UREG_BANK_EXEMPT must be 1: a UR operand is not a vector-register read"]
+WARP_OP_SHARED_RANGE = ["expr: $VX_CFG_WARP_OP_SHARED >= 0 and $VX_CFG_WARP_OP_SHARED <= 1", "VX_CFG_WARP_OP_SHARED must be 0 (one warp-op unit per ALU block) or 1 (one per core)"]
+WARP_OP_LANES_MIN = ["expr: $VX_CFG_NUM_THREADS >= 2", "the warp-op reduction tree needs at least 2 threads"]
+TMAP_L1_SHAPE = ["expr: is_pow2($VX_CFG_TMAP_L1_ENTRIES) and $VX_CFG_TMAP_L1_ENTRIES >= 2 and $VX_CFG_TMAP_L1_REPL >= 0 and $VX_CFG_TMAP_L1_REPL <= 1", "VX_CFG_TMAP_L1_ENTRIES must be a power of two >= 2 and VX_CFG_TMAP_L1_REPL 0 (round robin) or 1 (LRU)"]
+TMAP_L2_SHAPE = ["expr: is_pow2($VX_CFG_TMAP_L2_ENTRIES) and is_pow2($VX_CFG_TMAP_L2_WAYS) and $VX_CFG_TMAP_L2_WAYS >= 2 and $VX_CFG_TMAP_L2_WAYS <= $VX_CFG_TMAP_L2_ENTRIES and $VX_CFG_TMAP_L2_REPL >= 0 and $VX_CFG_TMAP_L2_REPL <= 1", "VX_CFG_TMAP_L2_ENTRIES and VX_CFG_TMAP_L2_WAYS must be powers of two with 2 <= ways <= entries, VX_CFG_TMAP_L2_REPL 0 (FIFO) or 1 (tree-PLRU)"]
+TMAP_PARAM_WINDOW = ["expr: is_pow2($VX_CFG_TMAP_PARAM_BYTES) and $VX_CFG_TMAP_PARAM_BYTES >= 128 and $VX_CFG_TMAP_PARAM_BYTES * 2 <= $VX_CFG_TMAP_L2_ENTRIES * 128", "VX_CFG_TMAP_PARAM_BYTES must be a power of two >= 128 and at most half of level 2 (128-B lines)"]
+TMAP_PARAM_READS = ["expr: is_pow2($VX_CFG_TMAP_PARAM_READS) and $VX_CFG_TMAP_PARAM_READS >= 2 and $VX_CFG_TMAP_PARAM_READS <= 64", "VX_CFG_TMAP_PARAM_READS must be a power of two from 2 to 64"]
 
 [isa_signatures]
 
@@ -855,7 +816,7 @@ TMAP_PARAM_READS = ["expr: (not $VX_CFG_H100_FE_ENABLED) or (is_pow2($VX_CFG_TMA
 VX_CFG_MISA_STD = "expr: ($VX_CFG_EXT_A_ENABLED << 0) | (0 << 1) | ($VX_CFG_EXT_C_ENABLED << 2) | ($VX_CFG_EXT_D_ENABLED << 3) | (0 << 4) | ($VX_CFG_EXT_F_ENABLED << 5) | (0 << 6) | (0 << 7) | (1 << 8) | (0 << 9) | (0 << 10) | (0 << 11) | ($VX_CFG_EXT_M_ENABLED << 12) | (0 << 13) | (0 << 14) | (0 << 15) | (0 << 16) | (0 << 17) | (0 << 18) | (0 << 19) | (1 << 20) | (0 << 21) | (0 << 22) | (1 << 23) | (0 << 24) | (0 << 25)"
 
 # Custom extensions signature
-VX_CFG_MISA_EXT = "expr: ($VX_CFG_ICACHE_ENABLED << 0) | ($VX_CFG_DCACHE_ENABLED << 1) | ($VX_CFG_L2_ENABLED << 2) | ($VX_CFG_L3_ENABLED << 3) | ($VX_CFG_LMEM_ENABLED << 4) | ($VX_CFG_EXT_ZICOND_ENABLED << 5) | ($VX_CFG_EXT_TCU_ENABLED << 9) | ($VX_CFG_EXT_DXA_ENABLED << 10) | ($VX_CFG_EXT_TEX_ENABLED << 6) | ($VX_CFG_EXT_RASTER_ENABLED << 7) | ($VX_CFG_EXT_OM_ENABLED << 8) | ($VX_CFG_EXT_RTU_ENABLED << 11) | ($VX_CFG_EXT_DLMEM_ENABLED << 12)"
+VX_CFG_MISA_EXT = "expr: ($VX_CFG_ICACHE_ENABLED << 0) | ($VX_CFG_DCACHE_ENABLED << 1) | ($VX_CFG_L2_ENABLED << 2) | ($VX_CFG_L3_ENABLED << 3) | ($VX_CFG_LMEM_ENABLED << 4) | ($VX_CFG_EXT_ZICOND_ENABLED << 5) | ($VX_CFG_EXT_TCU_ENABLED << 9) | ($VX_CFG_EXT_DXA_ENABLED << 10) | ($VX_CFG_EXT_TEX_ENABLED << 6) | ($VX_CFG_EXT_RASTER_ENABLED << 7) | ($VX_CFG_EXT_OM_ENABLED << 8) | ($VX_CFG_EXT_RTU_ENABLED << 11) | (1 << 12)"
 
 [toolchain]
 ASIC = false
@@ -880,7 +841,6 @@ VX_CFG_DRAM_PAGE_POLICY = ["SHARED", "CAP", "OPEN"]
 VX_CFG_DRAM_RW_POLICY = ["AGE", "WATERMARK"]
 VX_CFG_DRAM_SCHED = ["FRFCFS", "ROWHIT"]
 VX_CFG_DRAM_REFRESH = ["PERBANK", "ALLBANK", "OFF"]
-VX_CFG_CLUSTER_PLACEMENT = ["H100", "SPREAD"]
 
 [[param]]
 VX_CFG_DCACHE_NUM_REQS = "int"

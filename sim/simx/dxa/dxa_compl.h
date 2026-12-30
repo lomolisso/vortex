@@ -42,14 +42,12 @@ public:
   // Raw barrier ids of copies the engine finished without a write.
   SimChannel<uint32_t> ReleaseIn;
 
-#ifdef DXA_MBAR_ENABLE
   // complete_tx requests into the local memory, and their responses, dropped.
   SimChannel<MemReq> ReqOut;
   SimChannel<MemRsp> RspIn;
 
   // The core's CTA slots, for the retired-slot and bounds checks.
   SimChannel<CtaSlotEvt> SlotIn;
-#endif
 
   DxaCompl(const SimContext& ctx, const char* name, uint32_t num_banks);
   ~DxaCompl();
@@ -75,7 +73,6 @@ private:
   bool entry_is_mbar(const Entry& e) const;
   void send_free();
 
-#ifdef DXA_MBAR_ENABLE
   void check_live(uint32_t slot, uint32_t gen, uint64_t uuid, const char* what) const;
   void check_complete_tx(const Entry& e) const;
   void send_complete_tx(const Entry& e);
@@ -84,7 +81,6 @@ private:
   std::vector<uint32_t> slot_gen_;
   uint32_t              slot_stride_;
   bool                  sent_;    // the head's complete_tx waits at the local memory's input
-#endif
 
   std::deque<Entry> fifo_;
   std::unordered_map<uint32_t, Xfer> xfers_;   // copies with writes committed

@@ -2,13 +2,11 @@
 # takes at most one op a cycle, the TMA queue holds TMA_QUEUE copies, the backlog drains within a
 # queue's worth, bulk stores leave at the SM egress port's width, wait_group and wait_group.read
 # return in order. H100 numbers (intake, pending stores, completion, reduce rate) are printed as
-# H100REF lines. RV64, the front-end switch on; the store checks need the SM's egress port (the
-# H100 organization).
+# H100REF lines.
 category: tmaengine
 defaults:
-  xlen: [64]
   tier: smoke
-  configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_FE_ENABLE"
+  configs: "-DVX_CFG_EXT_DXA_ENABLE"
   touches: [VX_config.toml, hw/rtl/dxa/VX_dxa_unit.sv, hw/rtl/dxa/VX_dxa_st.sv, hw/rtl/dxa/VX_dxa_core.sv,
             hw/rtl/dxa/VX_dxa_worker.sv, hw/rtl/dxa/VX_dxa_setup.sv, sim/simx/dxa/dxa_core.cpp, hw/rtl/core/VX_bg_unit.sv,
             sim/simx/dxa/dxa_unit.cpp, sim/simx/dxa/dxa_unit.h, sim/simx/bg_unit.cpp, sim/simx/bg_unit.h,
@@ -65,19 +63,19 @@ tests:
   - id: drain-org
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: simx}
     run: *eng_drain
   - id: drain-org
     via: script
     driver: rtlsim
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: rtlsim}
     run: *eng_drain
   - id: store-org
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: simx, STORE_BYTES: "4096"}
     run: &eng_store |
       vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
@@ -85,20 +83,20 @@ tests:
   - id: store-org
     via: script
     driver: rtlsim
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: rtlsim, STORE_BYTES: "4096"}
     run: *eng_store
   # 16-KiB stores: the issue loop outpaces the egress, which then binds at its width.
   - id: store-16k-org
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: simx, STORE_BYTES: "16384"}
     run: *eng_store
   - id: store-16k-org
     via: script
     driver: rtlsim
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: rtlsim, STORE_BYTES: "16384"}
     run: *eng_store
   # A 16-B bulk store's issue -> wait_group 0, L2-resident and to cold lines (exactly as fast:
@@ -107,7 +105,7 @@ tests:
   - id: complete-org
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: simx}
     run: &eng_complete |
       vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
@@ -115,13 +113,13 @@ tests:
   - id: complete-org
     via: script
     driver: rtlsim
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: rtlsim}
     run: *eng_complete
   - id: complete-cold-org
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: simx}
     run: &eng_cold |
       vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
@@ -129,13 +127,13 @@ tests:
   - id: complete-cold-org
     via: script
     driver: rtlsim
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: rtlsim}
     run: *eng_cold
   - id: reduce-org
     via: script
     driver: simx
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: simx}
     run: &eng_reduce |
       vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
@@ -143,7 +141,7 @@ tests:
   - id: reduce-org
     via: script
     driver: rtlsim
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     env: {DRIVER: rtlsim}
     run: *eng_reduce
 
@@ -182,14 +180,12 @@ tests:
   # bulk-store queue with its egress drain (4-KiB stores, the H100 organization).
   - id: parity-intake
     check: model_parity
-    xlen: [64]
     app: tma_engine
     shape: {warps: 32, l2cache: true}
     args: "-m0 -w32 -p4 -b16"
   - id: parity-store
     check: model_parity
-    xlen: [64]
     app: tma_engine
-    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_H100_ORG_ENABLE -DVX_CFG_NUM_THREADS=16"
+    configs: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_THREADS=16"
     shape: {warps: 32, l2cache: true}
     args: "-m1 -g8 -p1 -b4096 -k31"

@@ -22,8 +22,8 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     parameter `STRING INSTANCE_ID    = "",
     parameter GMEM_OUT_PORTS  = `VX_CFG_NUM_DXA_CORES,
     parameter ENABLE          = 1,
-    // gmem bus geometry (matches VX_mem_bus_if defaults for L1_LINE_SIZE)
-    parameter GMEM_LINE_SIZE  = `VX_CFG_L1_LINE_SIZE,
+    // gmem bus geometry: the SM port's lines
+    parameter GMEM_LINE_SIZE  = DXA_GMEM_LINE_SIZE,
     parameter GMEM_TAG_WIDTH  = SOCKET_MEM_TAG_WIDTH,
     parameter GMEM_ADDR_WIDTH = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(GMEM_LINE_SIZE)
 ) (
@@ -36,7 +36,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     output wire [PERF_CTR_BITS-1:0] perf_gmem_dedup,
     output wire [PERF_CTR_BITS-1:0] perf_lmem_writes,
     output wire [PERF_CTR_BITS-1:0] perf_gmem_latency,
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     output wire [PERF_CTR_BITS-1:0] perf_tmap_hits,
     output wire [PERF_CTR_BITS-1:0] perf_tmap_misses,
 `endif
@@ -71,7 +71,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     output wire [`VX_CFG_SOCKET_SIZE-1:0][DXA_LMEM_WORD_SIZE-1:0] lmem_req_byteen,
     output wire [`VX_CFG_SOCKET_SIZE-1:0][DXA_LMEM_ATTR_W-1:0]  lmem_req_attr,
     input  wire [`VX_CFG_SOCKET_SIZE-1:0]                       lmem_req_ready,
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // Bulk copies read local memory: their tags and responses.
     output wire [`VX_CFG_SOCKET_SIZE-1:0][DXA_LMEM_TAG_W-1:0]   lmem_req_tag,
     input  wire [`VX_CFG_SOCKET_SIZE-1:0]                       lmem_rsp_valid,
@@ -141,7 +141,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign lmem_req_byteen[i]        = lmem_bus_if[i].req_data.byteen;
         assign lmem_req_attr[i]         = lmem_bus_if[i].req_data.attr;
         assign lmem_bus_if[i].req_ready  = lmem_req_ready[i];
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         assign lmem_req_tag[i]               = lmem_bus_if[i].req_data.tag;
         assign lmem_bus_if[i].rsp_valid      = lmem_rsp_valid[i];
         assign lmem_bus_if[i].rsp_data.data  = lmem_rsp_data[i];
@@ -173,11 +173,18 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign gmem_rsp_ready[i]           = gmem_bus_if[i].rsp_ready;
     end
 
-`ifdef VX_CFG_H100_SM_ENABLE
-    // The memory model serves L1-line requests; on the H100 SM path the engine's
-    // GMEM port is DXA_GMEM_LINE_SIZE wide and reports the SM port's acceptances.
-    `STATIC_ASSERT (0, ("the dxa_core bench does not model the H100 SM port"))
-`endif
+    // The memory model is the SM port: a request it takes is reported back.
+    `STATIC_ASSERT (GMEM_OUT_PORTS == `VX_CFG_SOCKET_SIZE, ("one global-memory port per SM"))
+    wire [`VX_CFG_SOCKET_SIZE-1:0] gmem_acc_valid, gmem_acc_amo;
+    wire [`VX_CFG_SOCKET_SIZE-1:0][GMEM_TAG_WIDTH-UUID_WIDTH-1:0] gmem_acc_tag;
+    for (genvar i = 0; i < GMEM_OUT_PORTS; i++) begin : g_gmem_acc
+        mem_bus_attr_t acc_attr;
+        assign acc_attr          = mem_bus_attr_t'(gmem_bus_if[i].req_data.attr);
+        assign gmem_acc_valid[i] = gmem_bus_if[i].req_valid && gmem_bus_if[i].req_ready;
+        assign gmem_acc_amo[i]   = acc_attr.amo.amo_valid;
+        assign gmem_acc_tag[i]   = gmem_bus_if[i].req_data.tag.value;
+        `UNUSED_VAR (acc_attr)
+    end
 
     // -----------------------------------------------------------------------
     // DUT
@@ -191,7 +198,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign perf_lmem_writes = dxa_perf.lmem_writes;
     assign perf_gmem_latency= dxa_perf.gmem_latency;
     `UNUSED_VAR (dxa_perf.noslot_stalls)
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     assign perf_tmap_hits   = dxa_perf.tmap_hits;
     assign perf_tmap_misses = dxa_perf.tmap_misses;
 `endif
@@ -199,7 +206,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     `UNUSED_PARAM (ENABLE)
 
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W (DLMEM_CORE_W)
@@ -214,7 +221,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign bg_compl = bg_compl_w;
 `endif
 
-`ifdef DXA_TMAP_L2_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     VX_tmap_l2_bus_if tmap_l2_bus_if[1]();
 
     VX_tmap_l2 #(
@@ -241,14 +248,15 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .req_bus_if        (req_bus_if),
         .smem_bus_if       (lmem_bus_if),
         .gmem_bus_if       (gmem_bus_if),
-    `ifdef DXA_MBAR_ENABLE
+    `ifdef VX_CFG_EXT_DXA_ENABLE
         .row_out_if        (row_out_if),
         .slot_stride       (slot_stride),
         .bg_compl_valid    (bg_compl_valid),
         .bg_compl          (bg_compl_w),
-    `ifdef DXA_TMAP_L2_ENABLE
+        .gmem_acc_valid    (gmem_acc_valid),
+        .gmem_acc_amo      (gmem_acc_amo),
+        .gmem_acc_tag      (gmem_acc_tag),
         .tmap_l2_bus_if    (tmap_l2_bus_if[0]),
-    `endif
     `endif
         .busy              (busy)
     );

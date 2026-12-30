@@ -40,7 +40,7 @@ import VX_raster_pkg::*;
     VX_dxa_req_bus_if.master dxa_req_bus_if,
     VX_txbar_bus_if.slave   dxa_txbar_bus_if,
 `endif
-`ifdef DXA_MBAR_ENABLE
+`ifdef VX_CFG_EXT_DXA_ENABLE
     // each warp's CTA slot and the slots' generations, recorded by a DXA issue
     input wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0] cta_warp_slot,
     input wire [`VX_CFG_NUM_WARPS-1:0][DXA_CTA_GEN_W-1:0] cta_slot_gen,
@@ -62,8 +62,6 @@ import VX_raster_pkg::*;
     VX_tex_bus_if.master    tex_bus_if,
 `endif
 
-`ifdef VX_CFG_EXT_OM_ENABLE
-`endif
 
     // RASTER has no SFU port at all now: the fragment shader is launched by the
     // raster engine (push, not pull) and its stamp arrives in the launch, so
@@ -221,15 +219,12 @@ import VX_raster_pkg::*;
     );
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
-`ifdef DXA_MBAR_ENABLE
     wire                              bg_evt_valid;
     VX_dxa_pkg::dxa_bg_evt_t          bg_evt;
     wire [`VX_CFG_NUM_WARPS-1:0]      bg_stall_op, bg_stall_commit;
     wire [`VX_CFG_NUM_WARPS-1:0][VX_dxa_pkg::DXA_BG_SEQ_W-1:0] bg_seq;
-`ifdef VX_CFG_H100_FE_ENABLE
     wire                              bg_rel_valid;
     wire [NW_WIDTH-1:0]               bg_rel_wid;
-`endif
 
     VX_bg_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-bg", INSTANCE_ID)))
@@ -245,13 +240,10 @@ import VX_raster_pkg::*;
         .seq          (bg_seq),
         .rd_pending   (bg_rd_pending),
         .wr_pending   (bg_wr_pending),
-    `ifdef VX_CFG_H100_FE_ENABLE
         .rel_valid    (bg_rel_valid),
         .rel_wid      (bg_rel_wid),
-    `endif
         .unlock_if    (bg_unlock_if)
     );
-`endif
 
     VX_dxa_unit #(
         .INSTANCE_ID (`SFORMATF(("%s-dxa", INSTANCE_ID))),
@@ -261,7 +253,6 @@ import VX_raster_pkg::*;
         .reset      (reset),
         .execute_if (pe_execute_if[PE_IDX_DXA]),
         .result_if  (pe_result_if[PE_IDX_DXA]),
-    `ifdef DXA_MBAR_ENABLE
         .cta_warp_slot (cta_warp_slot),
         .cta_slot_gen  (cta_slot_gen),
         .peer_rd_slot  (dxa_peer_rd_slot),
@@ -273,11 +264,8 @@ import VX_raster_pkg::*;
         .bg_stall_op   (bg_stall_op),
         .bg_stall_commit (bg_stall_commit),
         .bg_seq        (bg_seq),
-    `ifdef VX_CFG_H100_FE_ENABLE
         .rel_valid     (bg_rel_valid),
         .rel_wid       (bg_rel_wid),
-    `endif
-    `endif
         .dxa_req_bus_if (dxa_req_bus_if)
     );
 

@@ -44,7 +44,7 @@ public:
   SimChannel<MemReq>      LmemReqOut;   // the OUT_BUF=3 request buffer
   SimChannel<MemRsp>      LmemRspIn;    // never refused
   SimChannel<DlmemRspPkt> NetRspOut;
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // A peer's DXA row flits: a DATA word is a DMA-class write on LmemDmaOut,
   // which has no buffer of its own, so the next flit waits until the local
   // memory has taken it toward its bank; the COMPL then becomes a posted
@@ -72,41 +72,30 @@ private:
     bool ack = false;
     std::shared_ptr<mem_block_t> data;
     uint64_t uuid = 0;
-#line 74
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     bool posted = false;   // a COMPL's complete_tx: its response is dropped
 #endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     // An st.async / red.async: complete_tx of `bytes` on the mbarrier at
     // mbar_addr follows its access's commit, before its ack.
     bool     mbar = false;
     uint64_t mbar_addr = 0;
     uint32_t bytes = 0;
     bool     cx_sent = false;
-#else
-#line 77
-#endif
   };
 
   Config config_;
   std::vector<Slot> slots_;
   std::deque<uint32_t> done_;   // completion FIFO of slot indices
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // Takes the head DXA flit if it can; false leaves it at the head.
   bool accept_dxa(const DlmemReqPkt& pkt);
   bool accept_dxa_red(const DlmemReqPkt& pkt);
   void check_slot(const DlmemReqPkt& pkt) const;
 
   std::vector<bool> slot_valid_;
-#else
-#line 99
 #endif
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   bool cx_valid() const;
   MemReq complete_tx(uint32_t s) const;
-#else
-#line 89
-#endif
 
   friend class SimObject<DlmemIngress>;
 };

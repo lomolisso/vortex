@@ -26,7 +26,6 @@ DxaCompl::DxaCompl(const SimContext& ctx, const char* name, uint32_t num_banks)
   , TxbarOut(this)
   , FreeOut(this)
   , ReleaseIn(this, VX_CFG_NUM_WARPS * VX_CFG_NUM_DXA_CORES)
-#ifdef DXA_MBAR_ENABLE
   , ReqOut(this)
   , RspIn(this)
   , SlotIn(this, 4 * VX_CFG_NUM_WARPS + 8)
@@ -34,7 +33,6 @@ DxaCompl::DxaCompl(const SimContext& ctx, const char* name, uint32_t num_banks)
   , slot_gen_(VX_CFG_NUM_WARPS, 0)
   , slot_stride_(0)
   , sent_(false)
-#endif
   , landing_(0)
   , free_sent_(UINT32_MAX)
 {}
@@ -46,21 +44,14 @@ void DxaCompl::on_reset() {
   xfers_.clear();
   landing_ = 0;
   free_sent_ = UINT32_MAX;
-#ifdef DXA_MBAR_ENABLE
   std::fill(slot_valid_.begin(), slot_valid_.end(), false);
   std::fill(slot_gen_.begin(), slot_gen_.end(), 0);
   slot_stride_ = 0;
   sent_ = false;
-#endif
 }
 
 bool DxaCompl::entry_is_mbar(const Entry& e) const {
-#ifdef DXA_MBAR_ENABLE
   return e.tag.mode;
-#else
-  __unused(e);
-  return false;
-#endif
 }
 
 // The RTL completion unit queues a last beat in the cycle the bank takes it,
@@ -78,7 +69,6 @@ void DxaCompl::on_tick() {
   }
 
   bool popped = false;
-#ifdef DXA_MBAR_ENABLE
   while (!RspIn.empty()) {
     RspIn.pop();
   }
@@ -107,7 +97,6 @@ void DxaCompl::on_tick() {
     sent_ = false;
     popped = true;
   }
-#endif
 
   if (!popped && !fifo_.empty() && fifo_.front().push < now && !this->entry_is_mbar(fifo_.front())) {
     const auto& e = fifo_.front();
@@ -119,9 +108,7 @@ void DxaCompl::on_tick() {
 
   while (!WrIn.empty()) {
     const auto& c = WrIn.peek();
-  #ifdef DXA_MBAR_ENABLE
     this->check_live(c.tag.slot, c.tag.gen, c.uuid, "write");
-  #endif
     auto& x = xfers_[c.tag.xfer];
     ++x.committed;
     if (c.notify) {
@@ -139,12 +126,10 @@ void DxaCompl::on_tick() {
     WrIn.pop();
   }
 
-#ifdef DXA_MBAR_ENABLE
   if (!sent_ && !fifo_.empty() && fifo_.front().tag.mode && ReqOut.size() == 0) {
     this->send_complete_tx(fifo_.front());
     sent_ = true;
   }
-#endif
 
   this->send_free();
 }
@@ -164,7 +149,6 @@ void DxaCompl::send_free() {
   }
 }
 
-#ifdef DXA_MBAR_ENABLE
 void DxaCompl::check_live(uint32_t slot, uint32_t gen, uint64_t uuid, const char* what) const {
   if (slot_valid_.at(slot) && slot_gen_.at(slot) == gen)
     return;
@@ -210,4 +194,3 @@ void DxaCompl::send_complete_tx(const Entry& e) {
   DT(2, this->name() << " complete_tx: off=0x" << std::hex << e.tag.mbar_off << std::dec
      << ", bytes=" << e.tag.tx_bytes << ", slot=" << e.tag.slot << " (#" << e.uuid << ")");
 }
-#endif

@@ -1,9 +1,6 @@
 # Test cases for `regression`, drafted from regression.sh.in (review/collapse).
 category: regression
 defaults:
-  xlen:
-  - 32
-  - 64
   tier: smoke
 tests:
 - id: isa-1
@@ -33,36 +30,30 @@ tests:
   shape:
     threads: 32
 - id: occupancy-3
+  shape: {cores: 4, threads: 32, l2cache: true}
   via: blackbox
   drivers:
   - simx
   app: occupancy
-  shape:
-    threads: 32
-    cores: 4
 - id: occupancy-4
+  shape: {cores: 4, threads: 32, l2cache: true}
   via: blackbox
   drivers:
   - rtlsim
   app: occupancy
-  shape:
-    threads: 32
-    cores: 4
 - id: dogfood-1
+  shape: {cores: 2, l2cache: true}
   via: blackbox
   drivers:
   - simx
   app: dogfood
-  shape:
-    cores: 2
   args: -n1 -tgbar
 - id: dogfood-2
+  shape: {cores: 2, l2cache: true}
   via: blackbox
   drivers:
   - xrt
   app: dogfood
-  shape:
-    cores: 2
   args: -n1 -tgbar
 - id: dogfood-3
   via: blackbox
@@ -77,19 +68,17 @@ tests:
   app: dogfood
   args: -n1 -tbar
 - id: gbar-phase-1
+  shape: {cores: 2, l2cache: true}
   via: blackbox
   drivers:
   - simx
   app: gbar_phase
-  shape:
-    cores: 2
 - id: gbar-phase-2
+  shape: {cores: 2, l2cache: true}
   via: blackbox
   drivers:
   - xrt
   app: gbar_phase
-  shape:
-    cores: 2
 # SimX<->rtlsim cycle parity on the multi-core global barrier. Until this case
 # existed the gate could not observe the gbar path at all: every other parity
 # case is single-core, so USE_GBAR is 0 and the request queue is not built.
@@ -100,11 +89,10 @@ tests:
 # async_gbarrier exercises the same path over a 1024-iteration overlap window
 # and sits at 1.9%. Default tolerance, deliberately not widened.
 - id: model_parity-async-gbarrier
+  shape: {cores: 2, l2cache: true}
   check: model_parity
   via: blackbox
   app: async_gbarrier
-  shape:
-    cores: 2
 
 - id: bar-slot-phase-1
   via: blackbox
@@ -165,13 +153,12 @@ tests:
   - simx
   - rtlsim
   app: multikernel
+  shape: {cores: 2, l2cache: true}
   args: -c
   touches: [hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/VX_kmu.sv, hw/rtl/core/VX_kmu_bus_arb.sv,
             sim/simx/cta_dispatcher.cpp, sim/simx/kmu/, sim/simx/processor.cpp,
             sw/kernel/include/vx_spawn2.h, tests/regression/multikernel]
-# Warp lane gather (vx_wgather, vx_transpose4). Below 4 SIMD lanes a group of 4
-# threads spans several packets: -b checks only the source-lane-0 gather, which
-# stays exact there (vx_intrinsics.h).
+# Warp lane gather (vx_wgather, vx_transpose4).
 - id: wgather
   via: blackbox
   drivers:
@@ -182,30 +169,3 @@ tests:
             hw/rtl/core/VX_lane_dispatch.sv, hw/rtl/core/VX_opc_unit.sv,
             sim/simx/alu_unit, sim/simx/dispatcher, sw/kernel/include/vx_intrinsics.h,
             tests/regression/wgather]
-- id: wgather-simd2
-  via: blackbox
-  drivers:
-  - simx
-  - rtlsim
-  app: wgather
-  configs: -DVX_CFG_SIMD_WIDTH=2
-  args: -b
-  touches: *wgather_touches
-- id: wgather-simd1
-  via: blackbox
-  drivers:
-  - simx
-  - rtlsim
-  app: wgather
-  configs: -DVX_CFG_SIMD_WIDTH=1
-  args: -b
-  touches: *wgather_touches
-- id: wgather-lanes2
-  via: blackbox
-  drivers:
-  - simx
-  - rtlsim
-  app: wgather
-  configs: -DVX_CFG_NUM_ALU_LANES=2
-  args: -b
-  touches: *wgather_touches

@@ -1,13 +1,12 @@
 // dlmem_local: the distributed local memory window between the blocks of a
-// cluster, on a DLMEM device (RV64): same-core peers (SINGLE_CORE clusters) and,
-// with -s and K > 1, peers on other cores (SPREAD clusters).
+// cluster, on a DLMEM device (RV64). The peers sit on distinct cores.
 //
 //   default  three launches in one process: SPREAD K = 1 with 1 KB of local
-//            memory per block, SINGLE_CORE K = min(2, MAX) with 64 B and SINGLE_CORE
+//            memory per block, DEFAULT K = min(2, MAX) with 64 B and DEFAULT
 //            K = MAX with SRAM / K, where MAX is VX_CAPS_DLMEM_MAX_CLUSTER
 //   -k K     clusters of K x 1 x 1 instead (K <= MAX: the window names ranks
 //            up to MAX only), with 64 B, 1 KB and SRAM / K per block
-//   -s / -d  SPREAD / SINGLE_CORE (the default) policy for the -k launch
+//   -s / -d  SPREAD / DEFAULT (the default) policy for the -k launch
 //   -n G     clusters per launch (default: one round of the machine, plus one)
 //   -w W     warps per block (default 1)
 //   -l B     local-memory bytes per block, a multiple of 64; repeat for a sweep
@@ -31,9 +30,8 @@
 //            2-block cluster (needs MAX >= 3)
 //   -v       print every cluster's placement (core:slot by rank)
 //
-// Until the hardware cluster barrier is used (-c), a SINGLE_CORE cluster syncs on a
-// local barrier of its base slot: its blocks sit in consecutive slots of one core.
-// A SPREAD cluster of more than one block always uses the cluster barrier.
+// A cluster of more than one block syncs on the cluster barrier, a single block on
+// a local barrier unless -c.
 // A default launch the device cannot hold prints SKIPPED; a requested one fails.
 
 #include <vortex2.h>
@@ -64,7 +62,6 @@
 namespace {
 
 constexpr uint32_t kGlobFill   = 0xDEADBEEFu;
-constexpr uint32_t kParityLmem = 256;
 constexpr uint32_t kExitLmem   = 64;
 constexpr uint32_t kExitG      = 256;
 
@@ -107,7 +104,7 @@ void parse_args(int argc, char** argv) {
     switch (c) {
       case 'k': req_k      = (uint32_t)std::atoi(optarg); break;
       case 's': req_policy = VX_CLUSTER_POLICY_SPREAD;    break;
-      case 'd': req_policy = VX_CLUSTER_POLICY_SINGLE_CORE;   break;
+      case 'd': req_policy = VX_CLUSTER_POLICY_DEFAULT;   break;
       case 'n': req_g      = (uint32_t)std::atoi(optarg); break;
       case 'w': req_w      = (uint32_t)std::atoi(optarg); break;
       case 'l': req_lmem.push_back((uint32_t)std::atoi(optarg)); break;
@@ -136,7 +133,7 @@ void parse_args(int argc, char** argv) {
 }
 
 const char* policy_name(uint32_t p) {
-  return (p == VX_CLUSTER_POLICY_SPREAD) ? "SPREAD" : "SINGLE_CORE";
+  return (p == VX_CLUSTER_POLICY_SPREAD) ? "SPREAD" : "DEFAULT";
 }
 
 uint64_t footprint(uint32_t lmem) {
@@ -178,12 +175,6 @@ std::string infeasible(const Caps& caps, const Launch& L) {
       return "rank 2 lies past the window unless MAX >= 3";
     return "";
   }
-  // A same-core cluster syncs on one core, so all its blocks must fit there.
-  if (L.policy == VX_CLUSTER_POLICY_SINGLE_CORE && slots_per_core(caps, L) < L.k) {
-    std::snprintf(buf, sizeof(buf), "a core holds %u such blocks, the cluster needs %u",
-                  slots_per_core(caps, L), L.k);
-    return buf;
-  }
   return "";
 }
 
@@ -212,7 +203,7 @@ int run_launch(vx_device_h dev, vx_queue_h q, vx_module_h mod, const Caps& caps,
   r.nt = block_threads(caps, L);
   const uint32_t tests = (L.kind == Kind::Neg) ? neg_mode : (1u << (test - 1));
   // A local barrier cannot reach blocks on other cores.
-  const bool cbar = use_cbar || (L.policy == VX_CLUSTER_POLICY_SPREAD && L.k > 1);
+  const bool cbar = use_cbar || L.k > 1;
   std::printf("dlmem_local: %s, %s K=%u, %u clusters, %u warps and %u bytes of local memory"
               " per block, seed %#x%s\n", kname, policy_name(L.policy), L.k, L.g,
               L.w, L.lmem, seed, cbar ? ", cluster_group::sync()" : "");
@@ -311,12 +302,9 @@ int run_launch(vx_device_h dev, vx_queue_h q, vx_module_h mod, const Caps& caps,
       report(b, "vx_cluster_block_rank()", rec[REC_RANK], b % L.k);
     if (rec[REC_SIZE] != L.k)
       report(b, "vx_cluster_num_blocks()", rec[REC_SIZE], L.k);
-    const uint32_t* first = rec_of(b - b % L.k);
-    if (L.policy == VX_CLUSTER_POLICY_SINGLE_CORE && first[REC_RAN] == 1) {
-      if (rec[REC_CORE] != first[REC_CORE])
-        report(b, "core (a SINGLE_CORE cluster shares one)", rec[REC_CORE], first[REC_CORE]);
-      if (rec[REC_SLOT] != first[REC_SLOT] + b % L.k)
-        report(b, "slot (base + rank)", rec[REC_SLOT], first[REC_SLOT] + b % L.k);
+    for (uint32_t p = b - b % L.k; p < b; ++p) {
+      if (rec_of(p)[REC_RAN] == 1 && rec_of(p)[REC_CORE] == rec[REC_CORE])
+        report(b, "core (shared with an earlier rank of the cluster)", rec[REC_CORE], ~0u);
     }
     for (uint32_t t = 0; t < r.nt; ++t) {
       const uint32_t* e = &r.errs[((size_t)b * r.nt + t) * ERR_WORDS];
@@ -422,7 +410,7 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(dev, VX_CAPS_NUM_CLUSTERS,      &caps.num_clusters));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_WARPS,         &caps.num_warps));
   CHECK(vx_device_query(dev, VX_CAPS_NUM_THREADS,       &caps.num_threads));
-  CHECK(vx_device_query(dev, VX_CAPS_LOCAL_MEM_SIZE,    &caps.lmem_size));
+  CHECK(vx_device_query(dev, VX_CAPS_SMEM_PER_SM,       &caps.lmem_size));
   CHECK(vx_device_query(dev, VX_CAPS_DLMEM_MAX_CLUSTER, &caps.max_cluster));
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS,         &caps.isa));
   std::printf("dlmem_local: %u cores, %u warps of %u threads, %u bytes of local memory,"
@@ -439,7 +427,7 @@ int main(int argc, char** argv) {
   vx_module_h mod = nullptr;
   CHECK(vx_module_load_file(dev, kernel_file, &mod));
 
-  const uint32_t D = VX_CLUSTER_POLICY_SINGLE_CORE, S = VX_CLUSTER_POLICY_SPREAD;
+  const uint32_t D = VX_CLUSTER_POLICY_DEFAULT, S = VX_CLUSTER_POLICY_SPREAD;
   const uint32_t max_k = (uint32_t)caps.max_cluster;
   std::vector<Launch> launches;
   auto lmems = [&](uint32_t dflt) {
@@ -460,7 +448,8 @@ int main(int argc, char** argv) {
   if (neg_mode != 0) {
     add(Kind::Neg, D, 2, 64, true);
   } else if (parity) {
-    add(Kind::Parity, (req_policy < 0) ? D : (uint32_t)req_policy, req_k ? req_k : 1, kParityLmem, true);
+    add(Kind::Parity, (req_policy < 0) ? D : (uint32_t)req_policy, req_k ? req_k : 1,
+        2 * (req_k ? req_k : 1) * (uint32_t)caps.num_threads * (uint32_t)sizeof(uint32_t), true);
   } else if (burst) {
     add(Kind::Burst, D, 1, 64, true);
   } else if (exit_mode) {

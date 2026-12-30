@@ -21,10 +21,7 @@
 #include "core.h"
 #include "scheduler.h"
 #include "constants.h"
-#ifdef VX_CFG_H100_FE_ENABLE
 #include "uniform_ops.h"
-#endif
-#line 24
 
 using namespace vortex;
 
@@ -33,12 +30,9 @@ AluUnit::AluUnit(const SimContext& ctx, const char* name, Core* core)
 {}
 
 uint32_t AluUnit::latency_of(const instr_trace_t* trace) const {
-#ifdef VX_CFG_H100_FE_ENABLE
 	// VX_alu_uniform has VX_alu_int's single output register.
 	if (std::get_if<UniformType>(&trace->op_type))
 		return 2;
-#endif
-#line 32
 	if (std::get_if<AluType>(&trace->op_type)) {
 		auto alu_type = std::get<AluType>(trace->op_type);
 		switch (alu_type) {
@@ -135,7 +129,6 @@ void AluUnit::execute(instr_trace_t* trace) {
 	// commit_writeback gates regfile actual write on wb (skipped for x0 dst).
 	trace->dst_data.assign(num_threads, reg_data_t{});
 	auto& rd_data = trace->dst_data;
-#ifdef VX_CFG_H100_FE_ENABLE
 	if (auto ut = std::get_if<UniformType>(&trace->op_type)) {
 		uniform_execute(uint32_t(*ut), VX_CFG_XLEN, num_threads, tmask, rs1_data, rs2_data, rd_data);
 		DT(3, this->name() << " execute: op=" << *ut << ", " << *trace);
@@ -146,8 +139,6 @@ void AluUnit::execute(instr_trace_t* trace) {
 		DT(3, this->name() << " execute: op=" << *wt << ", " << *trace);
 		return;
 	}
-#endif
-#line 128
 
 	if (std::get_if<AluType>(&trace->op_type)) {
 		auto alu_type = std::get<AluType>(trace->op_type);
@@ -628,37 +619,31 @@ void AluUnit::wgather_split(instr_trace_t* trace, uint32_t src_offset) {
 }
 
 void AluUnit::on_tick() {
-  bool idle = true; VX_FE_ONLY(BlockFlags issued = {}; const uint64_t now = SimPlatform::instance().cycles();)
+  bool idle = true;
+  BlockFlags issued = {}; const uint64_t now = SimPlatform::instance().cycles();
   for (uint32_t b = 0; b < VX_CFG_NUM_ALU_BLOCKS; ++b) {
     auto& input = Inputs.at(b);
     if (!input.empty()) {
       auto& output = Outputs.at(b);
       if (!output.full()) {
         auto trace = input.peek();
-#ifdef VX_CFG_H100_FE_ENABLE
         if (is_warp_op(trace)) {
           idle = false;
           continue;
         }
-#endif
-#line 615
         this->execute(trace);
         uint32_t delay = this->latency_of(trace);
-#ifdef VX_CFG_H100_FE_ENABLE
         alu_rsp_.at(b).push_back(AluRsp{now + delay - 1, trace});
         input.pop();
         issued.at(b) = true;
         idle &= (input.size() == 0);
         continue;
-#endif
-#line 617
         output.send(trace, delay);
         input.pop();
       }
     }
     idle &= (input.size() == 0);
   }
-#ifdef VX_CFG_H100_FE_ENABLE
   BlockFlags granted = {};
   idle &= !this->warp_op_tick(issued, granted);
   for (uint32_t b = 0; b < VX_CFG_NUM_ALU_BLOCKS; ++b) {
@@ -671,15 +656,11 @@ void AluUnit::on_tick() {
     }
     idle &= q.empty();
   }
-#endif
-#line 623
   // no cross-tick state: sleep until a new trace is reserved toward an input.
   if (idle) {
     this->tick_sleep();
   }
 }
-
-#ifdef VX_CFG_H100_FE_ENABLE
 
 void AluUnit::on_reset() {
   for (auto& u : wop_units_)
@@ -743,4 +724,3 @@ bool AluUnit::warp_op_tick(const BlockFlags& issued, BlockFlags& granted) {
   return busy;
 }
 
-#endif

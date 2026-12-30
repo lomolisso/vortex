@@ -38,18 +38,21 @@ kernel_arg_t kernel_arg = {};
 
 static void show_usage() {
    std::cout << "Vortex Test." << std::endl;
-   std::cout << "Usage: [-k: kernel] [-n words] [-h: help]" << std::endl;
+   std::cout << "Usage: [-k: kernel] [-n words] [-a: atomics] [-h: help]" << std::endl;
 }
 
 static void parse_args(int argc, char **argv) {
   int c;
-  while ((c = getopt(argc, argv, "n:k:h")) != -1) {
+  while ((c = getopt(argc, argv, "n:k:ah")) != -1) {
     switch (c) {
     case 'n':
       count = atoi(optarg);
       break;
     case 'k':
       kernel_file = optarg;
+      break;
+    case 'a':   // an atomic on an I/O address has no unit to execute it: the run must stop
+      kernel_arg.atomic = 1;
       break;
     case 'h':
       show_usage();
@@ -226,7 +229,7 @@ int main(int argc, char *argv[]) {
   if (errors != 0) {
     std::cout << "Found " << std::dec << errors << " errors!" << std::endl;
     std::cout << "FAILED!" << std::endl;
-    return errors;
+    return errors ? 1 : 0;
   }
 
   std::cout << "PASSED!" << std::endl;

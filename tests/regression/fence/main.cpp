@@ -10,9 +10,8 @@
 //             of hanging it, and so does a done flag that a fence never makes
 //             visible.
 //   -t order: core 0 sends core 1 -n messages (default 32) of scattered stores
-//             behind a fence and a flag; the stores and the fence leave a
-//             two-port L1 through different ports. Needs an L1 per core and a
-//             shared cache.
+//             behind a fence and a flag. Needs an L1 per core and a shared
+//             cache.
 //   -x cluster: DLMEM. Clusters of -c blocks (default 2, DEFAULT policy, so
 //             on different cores) pass -n messages (default 16) in pairs
 //             through global memory with vx_fence_cluster(); the reader's L1

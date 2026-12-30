@@ -41,16 +41,12 @@ module VX_uop_release import VX_gpu_pkg::*; (
                && (ibuf_in.op_type == INST_OP_BITS'(INST_SFU_BAR))
                && (ibuf_in.op_args.wctl.is_sync_bar || ibuf_in.op_args.wctl.is_bar_arrive);
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // A plain store with the reserved funct3=4 also decodes to op_type 4'b1100.
     wire is_q  = (ibuf_in.ex_type == EX_LSU)
               && ibuf_in.op_args.lsu.is_async
               && (ibuf_in.op_type == INST_OP_BITS'(INST_LSU_SQ));
     wire is_sq = is_q && ibuf_in.op_args.lsu.is_store;
     assign is_release = is_rl_amo || is_bar || is_q;
-`else
-    assign is_release = is_rl_amo || is_bar;
-`endif
 
     ibuffer_t cfence;
     always_comb begin
@@ -61,18 +57,11 @@ module VX_uop_release import VX_gpu_pkg::*; (
         cfence.op_args  = '0;
         cfence.wb       = 1'b0;
         cfence.rd_xregs = '0;
-    `ifdef TCU_META_ENABLE
-        cfence.rd_xregs[XREG_0] = 1'b1;
-        cfence.rd_xregs[XREG_1] = 1'b1;
-    `endif
         cfence.wr_xregs = '0;
         cfence.used_rs  = '0;
         cfence.rd       = '0;
         cfence.bytesel  = BYTESEL_DEFAULT;
     end
-`ifndef VX_CFG_EXT_MBAR_ENABLE
-    assign ibuf_cfence = cfence;
-`endif
 
     ibuffer_t op;
     always_comb begin
@@ -80,7 +69,6 @@ module VX_uop_release import VX_gpu_pkg::*; (
         op.uuid = get_uop_uuid(ibuf_in.uuid, UOP_CTR_W'(1));
     end
 
-`ifdef VX_CFG_EXT_MBAR_ENABLE
     // The high st.async half's data is the odd register of the pair; x0 stands
     // for a zero pair. Both cp.async halves read the same src-size register.
     ibuffer_t sq_lo, sq_hi;
@@ -98,8 +86,5 @@ module VX_uop_release import VX_gpu_pkg::*; (
     end
     assign ibuf_cfence = is_q ? sq_lo : cfence;
     assign ibuf_op     = is_q ? sq_hi : op;
-`else
-    assign ibuf_op = op;
-`endif
 
 endmodule

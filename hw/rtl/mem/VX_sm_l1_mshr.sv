@@ -11,8 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-`ifdef VX_CFG_H100_SM_ENABLE
-
 `include "VX_define.vh"
 
 // The L1's miss entries: one per line in flight, holding the line's slot while
@@ -254,4 +252,3 @@ module VX_sm_l1_mshr import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif // VX_CFG_H100_SM_ENABLE

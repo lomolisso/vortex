@@ -15,8 +15,6 @@
 
 #include <VX_config.h>
 
-#ifdef VX_CFG_H100_SM_ENABLE
-
 #include <algorithm>
 #include "types.h"
 #include "cache.h"
@@ -141,11 +139,7 @@ public:
   // The pkg's stage counts (VX_gpu_pkg.sv).
   static constexpr uint32_t LMEM_CORE_STAGES    = 12 + OPC_ROUTE_STAGES;
   static constexpr uint32_t LMEM_SWITCH_STAGES  = 2;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   static constexpr uint32_t LMEM_XLATE_STAGES   = 1;
-#else
-  static constexpr uint32_t LMEM_XLATE_STAGES   = 0;
-#endif
   static constexpr uint32_t LMEM_PIPE_OVERHEAD  = LMEM_CORE_STAGES + LMEM_SWITCH_STAGES + LMEM_XLATE_STAGES;
   static_assert(LMEM_PIPE_OVERHEAD == vortex::smem_bank_ref::smem_pipe_stages(VX_CFG_NUM_OPCS, LMEM_XLATE_STAGES != 0),
                 "smem_pipe_stages() must count the stages the model builds");
@@ -205,17 +199,13 @@ public:
   std::vector<SimChannel<MemReq>> AmoIn;
   std::vector<SimChannel<MemRsp>> AmoRspOut;
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   // Per bank: a try_wait that found its phase open, or an mbarrier op that
   // completed the phase of the word at row.
   std::vector<SimChannel<MbarBankEvt>> MbarEvtOut;
-#endif
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // The counted lanes of an access as it commits: a shared wavefront access,
   // an LSU atomic, an mbarrier op.
   std::vector<SimChannel<WtInc>> CommitOut;
-#endif
 
   // The DSMEM merge register holds slots not yet in the array; sent as it
   // changes, for the next cycle.
@@ -245,4 +235,3 @@ protected:
 
 }
 
-#endif

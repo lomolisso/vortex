@@ -18,9 +18,7 @@
 // payload is a pattern of its tag, so the *_ok outputs prove that the
 // deserialiser rebuilt each request's address, enabled bytes and message bits.
 module VX_sm_port_top import VX_gpu_pkg::*;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     import VX_dlmem_pkg::*;
-`endif
 #(
     parameter NUM_SRCS  = 2,
     parameter LINE_SIZE = SM_PORT_LINE_SIZE,
@@ -148,7 +146,6 @@ module VX_sm_port_top import VX_gpu_pkg::*;
     assign mem_bus_if.rsp_data.tag  = mem_rsp_tag;
     assign mem_rsp_ready = mem_bus_if.rsp_ready;
 
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     VX_dlmem_bus_if #(.DATAW (DLMEM_REQ_DATAW), .DST_W (DLMEM_CORE_W)) dsm_req_in_if();
     VX_dlmem_bus_if #(.DATAW (DLMEM_REQ_DATAW), .DST_W (DLMEM_CORE_W)) dsm_req_out_if();
     VX_dlmem_bus_if #(.DATAW (DLMEM_RSP_DATAW), .DST_W (DLMEM_CORE_W)) dsm_rsp_in_if();
@@ -222,23 +219,6 @@ module VX_sm_port_top import VX_gpu_pkg::*;
     `UNUSED_VAR (arr_req_out_if.dst)
     `UNUSED_VAR (arr_rsp_out_if.data)
     `UNUSED_VAR (arr_rsp_out_if.dst)
-`else
-    assign dsm_req_in_ready  = 1'b0;
-    assign dsm_req_out_valid = 1'b0;
-    assign dsm_req_out_tag   = '0;
-    assign dsm_rsp_in_ready  = 1'b0;
-    assign dsm_rsp_out_valid = 1'b0;
-    assign dsm_rsp_out_tag   = '0;
-    assign dsm_req_out_ok    = 1'b0;
-    assign dsm_rsp_out_ok    = 1'b0;
-    assign arr_req_in_ready  = 1'b0;
-    assign arr_req_out_valid = 1'b0;
-    assign arr_rsp_in_ready  = 1'b0;
-    assign arr_rsp_out_valid = 1'b0;
-    `UNUSED_VAR ({dsm_req_in_valid, dsm_req_in_tag, dsm_req_out_ready, dsm_rsp_in_valid,
-                  dsm_rsp_in_tag, dsm_rsp_out_ready, arr_req_in_valid, arr_req_out_ready,
-                  arr_rsp_in_valid, arr_rsp_out_ready})
-`endif
 
     VX_sm_port #(
         .INSTANCE_ID   ("sm_port"),
@@ -250,7 +230,6 @@ module VX_sm_port_top import VX_gpu_pkg::*;
         .reset          (reset),
         .src_bus_if     (src_bus_if),
         .mem_bus_if     (mem_bus_if),
-    `ifdef VX_CFG_EXT_DLMEM_ENABLE
         .dsm_req_in_if  (dsm_req_in_if),
         .dsm_req_out_if (dsm_req_out_if),
         .dsm_rsp_in_if  (dsm_rsp_in_if),
@@ -259,12 +238,9 @@ module VX_sm_port_top import VX_gpu_pkg::*;
         .arr_req_out_if (arr_req_out_if),
         .arr_rsp_in_if  (arr_rsp_in_if),
         .arr_rsp_out_if (arr_rsp_out_if),
-    `endif
-    `ifdef VX_CFG_H100_FE_ENABLE
         `UNUSED_PIN (tma_acc_valid),
         `UNUSED_PIN (tma_acc_amo),
         `UNUSED_PIN (tma_acc_tag),
-    `endif
         .empty          (empty)
     );
 

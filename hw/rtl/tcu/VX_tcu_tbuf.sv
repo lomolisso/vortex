@@ -13,21 +13,15 @@
 
 `include "VX_define.vh"
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-
 //
 // TB-level WGMMA tile-buffer subsystem.
 //
 // Owns the entire tile-buffer + LMEM-port surface for a single TCU:
 //   - BLOCK_SIZE × VX_tcu_abuf  (per-block A buffers, k-stripe storage)
-//   - 1        × VX_tcu_bbuf   (TB-shared B buffer, 2-slot for sparse)
+//   - 1        × VX_tcu_bbuf   (TB-shared B buffer)
 //   - 1        × VX_mem_bus_arb    (LMEM masters → 1 LMEM port)
 //
 // LMEM master count: BLOCK_SIZE (abufs) + 1 (bbuf).
-//
-// Sparse-metadata note: WGMMA sparse — both RS and SS — preloads metadata
-// into VX_tcu_sp_meta SRAM via TCU_LD ahead of the MMA dispatch; no buffer
-// here participates in metadata fetch.
 //
 // Inputs are Q-replicated execute-side observations (one per block).
 // Outputs are Q-replicated operand buses; rs2 (B) is broadcast since the
@@ -55,11 +49,9 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
     // Per-block uop observation (sized BLOCK_SIZE; req.valid pre-gated to WGMMA)
     input  tcu_tbuf_req_t [BLOCK_SIZE-1:0]                              req,
-`ifdef VX_CFG_TCU_H100_ENABLE
     // Each block's CTA local-memory slot base and operand element size
     input  wire [BLOCK_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0]             req_slot_base,
     input  wire [BLOCK_SIZE-1:0]                                        req_esize16,
-`endif
 
     // Single LMEM master out (post-arb)
     VX_mem_bus_if.master                                                tcu_lmem_if,
@@ -71,12 +63,10 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // The buffers fetch through the shared-memory port, one port row at a time.
     localparam ROW_BANKS  = LMEM_DMA_DATA_SIZE / (`VX_CFG_XLEN / 8);
     localparam ROW_ADDR_W = BANK_ADDR_WIDTH + `CLOG2(NUM_BANKS / ROW_BANKS);
     `STATIC_ASSERT (NUM_BANKS % ROW_BANKS == 0, ("the shared-memory port must divide a bank row"))
-`endif
     localparam BBUF_IDX         = BLOCK_SIZE;
     localparam NUM_LMEM_MASTERS = BLOCK_SIZE + 1;
 
@@ -85,18 +75,10 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // -----------------------------------------------------------------------
 
     VX_mem_bus_if #(
-`ifdef VX_CFG_H100_SM_ENABLE
         .DATA_SIZE  (ROW_BANKS * (`VX_CFG_XLEN / 8)),
-`else
-        .DATA_SIZE  (NUM_BANKS * (`VX_CFG_XLEN / 8)),
-`endif
         .TAG_WIDTH  (TCU_LMEM_BLK_TAG_W),
         .ATTR_WIDTH (LMEM_DMA_ATTR_W),
-`ifdef VX_CFG_H100_SM_ENABLE
         .ADDR_WIDTH (ROW_ADDR_W)
-`else
-        .ADDR_WIDTH (BANK_ADDR_WIDTH)
-`endif
     ) lmem_masters[NUM_LMEM_MASTERS]();
 
     // -----------------------------------------------------------------------
@@ -114,19 +96,9 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_abufs
         VX_tcu_abuf #(
             .INSTANCE_ID    (`SFORMATF(("%s-abuf%0d", INSTANCE_ID, b))),
-`ifdef VX_CFG_H100_SM_ENABLE
             .NUM_BANKS      (ROW_BANKS),
-`else
-            .NUM_BANKS      (NUM_BANKS),
-`endif
-        `ifdef VX_CFG_TCU_H100_ENABLE
             .BLOCK_IDX      (b),
-        `endif
-`ifdef VX_CFG_H100_SM_ENABLE
             .BANK_ADDR_WIDTH(ROW_ADDR_W)
-`else
-            .BANK_ADDR_WIDTH(BANK_ADDR_WIDTH)
-`endif
         ) abuf (
             .clk            (clk),
             .reset          (reset),
@@ -142,17 +114,11 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             .req_step_k     (req[b].step_k),
             .req_desc_a     (req[b].desc_a),
             .req_a_is_smem  (req[b].a_is_smem),
-        `ifdef VX_CFG_TCU_SPARSE_ENABLE
-            .req_is_sparse  (req[b].is_sparse),
-        `else
             .req_is_sparse  (1'b0),
-        `endif
             .req_uuid       (req[b].uuid),
-        `ifdef VX_CFG_TCU_H100_ENABLE
             .req_is_first_uop (req[b].is_first_uop),
             .req_slot_base  (req_slot_base[b]),
             .req_esize16    (req_esize16[b]),
-        `endif
             .tcu_lmem_if    (lmem_masters[b]),
             .abuf_ready     (abuf_ready_w[b]),
             .abuf_rs1_data  (abuf_rs1_data_w[b])
@@ -182,13 +148,9 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     wire                          bbuf_req_is_sparse;
     wire [3:0]                    bbuf_req_step_m;
     wire [3:0]                    bbuf_req_step_k;
-`ifdef VX_CFG_TCU_H100_ENABLE
     wire [4:0]                    bbuf_req_step_n;
     wire [`VX_CFG_LMEM_LOG_SIZE-1:0] bbuf_req_slot_base;
     wire                          bbuf_req_esize16;
-`else
-    wire [3:0]                    bbuf_req_step_n;
-`endif
     wire [1:0]                    bbuf_req_cd_nregs;
     wire [NCTA_WIDTH-1:0]         bbuf_req_cta_id;
     wire [`VX_CFG_XLEN-1:0]       bbuf_req_desc_b;
@@ -199,21 +161,15 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         assign bbuf_req_valid        = req[0].valid;
         assign bbuf_req_setup        = req[0].setup_fire;
         assign bbuf_req_is_first_uop = req[0].is_first_uop;
-    `ifdef VX_CFG_TCU_SPARSE_ENABLE
-        assign bbuf_req_is_sparse    = req[0].is_sparse;
-    `else
         assign bbuf_req_is_sparse    = 1'b0;
-    `endif
         assign bbuf_req_step_m       = req[0].step_m;
         assign bbuf_req_step_k       = req[0].step_k;
         assign bbuf_req_step_n       = req[0].step_n;
         assign bbuf_req_cd_nregs     = req[0].cd_nregs;
         assign bbuf_req_cta_id       = req[0].cta_id;
         assign bbuf_req_desc_b       = req[0].desc_b;
-    `ifdef VX_CFG_TCU_H100_ENABLE
         assign bbuf_req_slot_base    = req_slot_base[0];
         assign bbuf_req_esize16      = req_esize16[0];
-    `endif
     end else begin : g_bbuf_inputs_pe
         wire [BLOCK_SIZE-1:0] req_valid_v;
         wire [BLOCK_SIZE-1:0] req_setup_v;
@@ -239,13 +195,9 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         logic              sel_is_sparse;
         logic [3:0]        sel_step_m;
         logic [3:0]        sel_step_k;
-    `ifdef VX_CFG_TCU_H100_ENABLE
         logic [4:0]        sel_step_n;
         logic [`VX_CFG_LMEM_LOG_SIZE-1:0] sel_slot_base;
         logic              sel_esize16;
-    `else
-        logic [3:0]        sel_step_n;
-    `endif
         logic [1:0]        sel_cd_nregs;
         logic [NCTA_WIDTH-1:0] sel_cta_id;
         logic [`VX_CFG_XLEN-1:0]  sel_desc_b;
@@ -260,16 +212,11 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             sel_cta_id       = '0;
             sel_desc_b       = '0;
             sel_uuid         = '0;
-        `ifdef VX_CFG_TCU_H100_ENABLE
             sel_slot_base    = '0;
             sel_esize16      = 1'b0;
-        `endif
             for (int b = 0; b < BLOCK_SIZE; ++b) begin
                 if (bbuf_sel_oh[b]) begin
                     sel_is_first_uop = req[b].is_first_uop;
-                `ifdef VX_CFG_TCU_SPARSE_ENABLE
-                    sel_is_sparse = req[b].is_sparse;
-                `endif
                     sel_step_m   = req[b].step_m;
                     sel_step_k   = req[b].step_k;
                     sel_step_n   = req[b].step_n;
@@ -277,10 +224,8 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
                     sel_cta_id   = req[b].cta_id;
                     sel_desc_b   = req[b].desc_b;
                     sel_uuid     = req[b].uuid;
-                `ifdef VX_CFG_TCU_H100_ENABLE
                     sel_slot_base = req_slot_base[b];
                     sel_esize16   = req_esize16[b];
-                `endif
                 end
             end
         end
@@ -296,24 +241,14 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         assign bbuf_req_cd_nregs     = sel_cd_nregs;
         assign bbuf_req_cta_id       = sel_cta_id;
         assign bbuf_req_desc_b       = sel_desc_b;
-    `ifdef VX_CFG_TCU_H100_ENABLE
         assign bbuf_req_slot_base    = sel_slot_base;
         assign bbuf_req_esize16      = sel_esize16;
-    `endif
     end
 
     VX_tcu_bbuf #(
         .INSTANCE_ID    (`SFORMATF(("%s-bbuf", INSTANCE_ID))),
-`ifdef VX_CFG_H100_SM_ENABLE
         .NUM_BANKS      (ROW_BANKS),
-`else
-        .NUM_BANKS      (NUM_BANKS),
-`endif
-`ifdef VX_CFG_H100_SM_ENABLE
         .BANK_ADDR_WIDTH(ROW_ADDR_W)
-`else
-        .BANK_ADDR_WIDTH(BANK_ADDR_WIDTH)
-`endif
     ) bbuf (
         .clk              (clk),
         .reset            (reset),
@@ -333,10 +268,8 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         .req_cta_id       (bbuf_req_cta_id),
         .req_desc_b       (bbuf_req_desc_b),
         .req_uuid         (bbuf_req_uuid),
-    `ifdef VX_CFG_TCU_H100_ENABLE
         .req_slot_base    (bbuf_req_slot_base),
         .req_esize16      (bbuf_req_esize16),
-    `endif
         .tcu_lmem_if      (lmem_masters[BBUF_IDX]),
         .bbuf_ready       (bbuf_ready_w),
         .bbuf_rs2_data    (bbuf_rs2_data_w)
@@ -347,35 +280,19 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // -----------------------------------------------------------------------
 
     VX_mem_bus_if #(
-`ifdef VX_CFG_H100_SM_ENABLE
         .DATA_SIZE  (ROW_BANKS * (`VX_CFG_XLEN / 8)),
-`else
-        .DATA_SIZE  (NUM_BANKS * (`VX_CFG_XLEN / 8)),
-`endif
         .TAG_WIDTH  (TCU_LMEM_TAG_W),
         .ATTR_WIDTH (LMEM_DMA_ATTR_W),
-`ifdef VX_CFG_H100_SM_ENABLE
         .ADDR_WIDTH (ROW_ADDR_W)
-`else
-        .ADDR_WIDTH (BANK_ADDR_WIDTH)
-`endif
     ) lmem_arb_out_if[1]();
 
     VX_mem_bus_arb #(
         .NUM_INPUTS  (NUM_LMEM_MASTERS),
         .NUM_OUTPUTS (1),
-`ifdef VX_CFG_H100_SM_ENABLE
         .DATA_SIZE   (ROW_BANKS * (`VX_CFG_XLEN / 8)),
-`else
-        .DATA_SIZE   (NUM_BANKS * (`VX_CFG_XLEN / 8)),
-`endif
         .TAG_WIDTH   (TCU_LMEM_BLK_TAG_W),
         .ATTR_WIDTH  (LMEM_DMA_ATTR_W),
-`ifdef VX_CFG_H100_SM_ENABLE
         .ADDR_WIDTH  (ROW_ADDR_W),
-`else
-        .ADDR_WIDTH  (BANK_ADDR_WIDTH),
-`endif
         .ARBITER     ("P")
     ) lmem_arb (
         .clk        (clk),
@@ -397,20 +314,12 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
     wire [BLOCK_SIZE-1:0] block_key_match;
     for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_block_match
-    `ifdef VX_CFG_TCU_H100_ENABLE
         // The whole descriptor: layout, offsets and the major flag all
         // change which bytes the shared buffer holds.
         wire same_desc_b = (req[b].desc_b == bbuf_req_desc_b);
-    `else
-        wire same_desc_b = (req[b].desc_b[15:0] == bbuf_req_desc_b[15:0]);
-    `endif
         wire same_step_k = (req[b].step_k       == bbuf_req_step_k);
-    `ifdef VX_CFG_TCU_H100_ENABLE
         // The shared buffer holds both column parities of a group.
         wire same_step_n = (req[b].step_n[4:1]  == bbuf_req_step_n[4:1]);
-    `else
-        wire same_step_n = (req[b].step_n       == bbuf_req_step_n);
-    `endif
         wire same_cd_n   = (req[b].cd_nregs     == bbuf_req_cd_nregs);
         // Inactive blocks always "match" (they don't consume bbuf data).
         // Active blocks must match the representative's key.
@@ -453,4 +362,3 @@ module VX_tcu_tbuf import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
 endmodule
 
-`endif // VX_CFG_TCU_WGMMA_ENABLE

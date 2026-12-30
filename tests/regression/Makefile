@@ -9,13 +9,11 @@ TESTS := \
     vecadd vecadd_v1 sgemm sgemmx sgemm_v1 conv3 relu sgemv           \
     sgemm2 sgemm2_v1 madmax stencil3d raycast bfs jacobi pathfinder   \
     softmax                                                           \
-    sgemm_tcu sgemm_tcu_mx sgemm_tcu_sp_mx sgemm_tcu_wg sgemm_tcu_wg_mx sgemm_tcu_sp sgemm_tcu_wg_sp  \
-    sgemm2_dxa sgemm2_tcu sgemm_tcu_wg_dxa sgemm_tcu_wg_sp_dxa        \
-    sgemm2_dxa_mcast sgemm_tcu_wg_dxa_mcast                           \
+    sgemm2_dxa sgemm2_dxa_mcast                                       \
     dxa_copy dxa_copy_mcast dxa_kmajor_check lmem_amo_dma lmem_lrsc_dma \
     lmem_fairness                                                     \
     async_barrier async_gbarrier gbar_phase bar_slot_phase packld wgather wsync quad_lod \
-    occupancy multikernel reopen module_reload single_cta            \
+    occupancy multikernel reopen module_reload single_cta warp_lanes \
     vm_test vm_fault vm_stress
 
 # Distributed local memory tests: the feature is RV64 only. cta_gang builds
@@ -23,7 +21,7 @@ TESTS := \
 ifeq ($(XLEN),64)
 TESTS += cta_gang cluster_rank cluster_sync dlmem_local \
          dlmem_store dlmem_load dlmem_atomic dlmem_stress lmem_bar_order \
-         dlmem_amo_order mbar_local mbar_wait mbar_remote sgemm_tcu_wg_mbar sgemm_tcu_mx_mbar \
+         dlmem_amo_order mbar_local mbar_wait mbar_remote \
          dxa_mbar dxa_load dxa_store dxa_tmap dlmem_dxa dlmem_st_async dlmem_bulk atomic_fp mbar_ops cp_async \
          mbar_init_fence
 endif

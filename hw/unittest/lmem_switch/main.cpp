@@ -43,28 +43,22 @@ constexpr uint32_t WORD_SIZE   = XLEN / 8;
 constexpr uint32_t NUM_LANES   = VX_CFG_NUM_LSU_LANES;
 // Must match the VX_lmem_switch_top localparams (checked there).
 constexpr uint32_t ADDR_BITS   = VX_CFG_MEM_ADDR_WIDTH - __CLOG2(WORD_SIZE);
-constexpr uint32_t TAG_BITS    = __CLOG2(VX_CFG_LSU_PENDING_SIZE);
+constexpr uint32_t TAG_BITS    = __CLOG2(2 * VX_CFG_LSU_PENDING_SIZE);  // VX_gpu_pkg LSU_PEND_POOL
 constexpr uint32_t AMO_OP_BITS = 4;
 constexpr uint32_t NUM_AMO_OPS = 10;
 
 constexpr uint64_t WORD_MASK = (XLEN == 64) ? ~0ull : 0xffffffffull;
 constexpr uint64_t ADDR_MASK = (ADDR_BITS >= 64) ? ~0ull : ((1ull << ADDR_BITS) - 1);
-constexpr uint32_t LANE_MASK = (1u << NUM_LANES) - 1;
+constexpr uint32_t LANE_MASK = ~0u >> (32 - NUM_LANES);
 constexpr uint32_t BE_MASK   = (1u << WORD_SIZE) - 1;
 constexpr uint32_t TAG_MASK  = (1u << TAG_BITS) - 1;
 
 constexpr int GLOBAL = 0;
 constexpr int LOCAL  = 1;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
 constexpr int REMOTE    = 2;
 constexpr int NUM_SIDES = 3;
 // The top's DLMEM default: round-robin merge, so fairness is checkable.
 constexpr bool RR_MERGE = true;
-#else
-constexpr int REMOTE    = -1;
-constexpr int NUM_SIDES = 2;
-constexpr bool RR_MERGE = false;
-#endif
 static const char* const side_name[3] = {"global", "local", "remote"};
 
 static_assert(NUM_LANES >= 1 && NUM_LANES <= 32, "unsupported lane count");
@@ -367,9 +361,7 @@ private:
     t->in_req_rw    = r.rw;
     set_bits(t->in_req_mask, 0, NUM_LANES, r.mask);
     set_bits(t->in_req_local, 0, NUM_LANES, r.local);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     set_bits(t->in_req_remote, 0, NUM_LANES, r.remote);
-#endif
     set_bits(t->in_req_amo, 0, NUM_LANES, r.amo);
     set_bits(t->in_req_tag, 0, TAG_BITS, r.tag);
     for (uint32_t i = 0; i < NUM_LANES; ++i) {
@@ -397,9 +389,7 @@ private:
     r.rw    = get_bits(t->out_req_rw, s, 1);
     r.mask  = static_cast<uint32_t>(get_bits(t->out_req_mask, s * NUM_LANES, NUM_LANES));
     r.local = static_cast<uint32_t>(get_bits(t->out_req_local, s * NUM_LANES, NUM_LANES));
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     r.remote = static_cast<uint32_t>(get_bits(t->out_req_remote, s * NUM_LANES, NUM_LANES));
-#endif
     r.amo   = static_cast<uint32_t>(get_bits(t->out_req_amo, s * NUM_LANES, NUM_LANES));
     r.tag   = static_cast<uint32_t>(get_bits(t->out_req_tag, s * TAG_BITS, TAG_BITS));
     for (uint32_t i = 0; i < NUM_LANES; ++i) {

@@ -207,13 +207,20 @@ private:
   friend class SimObject<LinkRx<Pkt>>;
 };
 
-// Both ends and the wires between them. Create the ends one by one where they
-// belong to different execution domains.
+// Both ends and the wires between them.
 template <typename Pkt>
 struct Link {
   typename LinkTx<Pkt>::Ptr tx;
   typename LinkRx<Pkt>::Ptr rx;
 
+  // Both ends in the execution domain that is being built.
+  Link(const std::string& name, const LinkCfg& cfg)
+    : tx(LinkTx<Pkt>::Create((name + "-tx").c_str(), cfg))
+    , rx(LinkRx<Pkt>::Create((name + "-rx").c_str(), cfg)) {
+    this->connect();
+  }
+
+  // The ends in two execution domains.
   Link(const std::string& name, const LinkCfg& cfg, uint32_t tx_domain, uint32_t rx_domain) {
     {
       SimPlatform::DomainScope scope(tx_domain);
@@ -223,6 +230,11 @@ struct Link {
       SimPlatform::DomainScope scope(rx_domain);
       rx = LinkRx<Pkt>::Create((name + "-rx").c_str(), cfg);
     }
+    this->connect();
+  }
+
+private:
+  void connect() {
     tx->WireOut.bind(&rx->WireIn);
     rx->CreditOut.bind(&tx->CreditIn);
   }

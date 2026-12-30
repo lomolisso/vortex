@@ -55,13 +55,8 @@ ProcessorImpl::ProcessorImpl()
                 "DOMAIN_BOUNDARY_DELAY must be 1: at least 1, at most the launch and credit edges' one register stage");
 
   // create kernel management unit (SimObject)
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // One launch lane, into the chip's cluster admission.
   kmu_ = Kmu::Create("kmu", 1);
-#else
-  constexpr uint32_t total_cores = VX_CFG_NUM_CLUSTERS * NUM_SOCKETS * VX_CFG_SOCKET_SIZE;
-  kmu_ = Kmu::Create("kmu", total_cores);
-#endif
 
   // create memory simulator
   memsim_ = Memory::Create("dram", Memory::Config{
@@ -72,10 +67,8 @@ ProcessorImpl::ProcessorImpl()
 
   char sname[100];
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Created ahead of the clusters so it ticks before their launch lanes, as the gang unit it replaces did.
-  admit_ = AdmitUnit::Create("cta-admit", dlmem_cfg(), !VX_CFG_H100_ORG_ENABLED && (NUM_SOCKETS * VX_CFG_SOCKET_SIZE) == 1);
-#endif
+  admit_ = AdmitUnit::Create("cta-admit", dlmem_cfg());
 
   // create the partitions, each with its clusters (GPCs)
   for (uint32_t p = 0; p < VX_CFG_NUM_PARTITIONS; ++p) {
@@ -86,7 +79,6 @@ ProcessorImpl::ProcessorImpl()
     }
   }
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   // Launch bus: a registered, credit-gated lane from the KMU to the chip's
   // cluster admission, then one lane per GPC into its launch fan-out; each
   // GPC's gang table trades events, pending releases and grants with it.
@@ -105,29 +97,6 @@ ProcessorImpl::ProcessorImpl()
     d.link(clusters_.at(i)->gang_relp_out(), admit_->relp_in.at(i));
     d.link(admit_->alloc_out.at(i), clusters_.at(i)->gang_alloc_in());
   }
-#else
-  // Launch bus: a registered, credit-gated lane from the KMU to each core's
-  // dispatcher; CTAs cross into the core's domain through the slice, and
-  // admission credits return to the KMU through a slice of their own.
-  constexpr uint32_t cores_per_cluster = NUM_SOCKETS * VX_CFG_SOCKET_SIZE;
-  for (uint32_t i = 0; i < total_cores; ++i) {
-    snprintf(sname, 100, "kmu-lane%d", i);
-    auto slice = RegSlice<kmu_req_t>::Create(sname, 1);
-    auto* core = clusters_.at(i / cores_per_cluster)->get_core(i % cores_per_cluster);
-    kmu_->bus_out.at(i).bind(&slice->In);
-    slice->Out.bind(&core->scheduler().cta_dispatcher()->bus_in);
-    snprintf(sname, 100, "kmu-credit%d", i);
-    RegSlice<uint8_t>::Ptr cslice;
-    {
-      // The return slice is owned by the sending core's partition so its
-      // output is the registered crossing back into the uncore domain.
-      SimPlatform::DomainScope core_scope(core);
-      cslice = RegSlice<uint8_t>::Create(sname, 1);
-    }
-    core->scheduler().cta_dispatcher()->credit_out.bind(&cslice->In);
-    cslice->Out.bind(&kmu_->credit_in.at(i));
-  }
-#endif
 
   // create L3 cache; when L3 is enabled it is the LLC, otherwise it is a
   // transparent bypass arbiter and the L2 (or L1) is the LLC.
@@ -178,14 +147,13 @@ ProcessorImpl::ProcessorImpl()
   // L1-only builds keep the dcache as the LLC and never enter this path.
 #endif
 
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   static_assert(VX_CFG_XLEN == 64, "DLMEM requires XLEN 64");
   static_assert(VX_CFG_LMEM_ENABLED, "DLMEM requires the local memory");
   static_assert(!VX_CFG_EXT_RASTER_ENABLED, "DLMEM does not support the raster extension");
   static_assert((VX_CFG_DLMEM_MAX_CLUSTER >= 1) && (VX_CFG_DLMEM_MAX_CLUSTER <= VX_CFG_NUM_CORES),
                 "DLMEM_MAX_CLUSTER must be between 1 and the cores of a cluster");
   // The window stride is the local-memory size, and the RV64 base is only 256 KB aligned.
-  static_assert(VX_CFG_LMEM_LOG_SIZE <= 18, "DLMEM requires a local memory of at most 256 KB");
+  static_assert(VX_CFG_LMEM_LOG_SIZE == 18, "the shared memory is 256 KB per SM: VX_CFG_LMEM_LOG_SIZE must be 18");
   // The window sits above global memory, aligned to its own size (local memory x rank field).
   static_assert(uint64_t(VX_CFG_GLOBAL_MEM_SIZE) <= uint64_t(VX_MEM_DLMEM_BASE_ADDR),
                 "DLMEM requires the DLMEM window above global memory (GLOBAL_MEM_SIZE <= DLMEM_BASE_ADDR)");
@@ -200,24 +168,18 @@ ProcessorImpl::ProcessorImpl()
   static_assert((log2ceil(VX_CFG_NUM_CLUSTERS) + log2ceil(NUM_SOCKETS) + log2ceil(VX_CFG_SOCKET_SIZE))
                   <= std::max<uint32_t>(1, log2ceil(VX_CFG_NUM_CLUSTERS * VX_CFG_NUM_CORES)),
                 "DLMEM requires the KMU dest field to hold every core's field-wise dest");
-#endif
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
-  static_assert(VX_CFG_EXT_DLMEM_ENABLED, "mbarriers require DLMEM");
-  static_assert(VX_CFG_EXT_A_ENABLED, "mbarriers require the A extension");
   // A try_wait must time out long before the RTL scheduler's STALL_TIMEOUT
   // (VX_gpu_pkg.sv) takes every warp being asleep for a hang.
   static_assert(VX_CFG_MBAR_SUSPEND_CYCLES < (VX_DBG_STALL_TIMEOUT) / 4,
                 "VX_CFG_MBAR_SUSPEND_CYCLES must stay well below the scheduler stall timeout");
-#endif
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
   static_assert(VX_CFG_XLEN == 64, "FPAMO requires XLEN 64");
   static_assert(VX_CFG_EXT_A_ENABLED, "FPAMO requires the A extension");
   // the forms the H100 runs as CAS loops are 32-bit CAS loops in the kernel headers
   static_assert(VX_CFG_EXT_ZACAS_ENABLED, "FPAMO requires Zacas");
-#else
-#line 178
 #endif
+  static_assert(VX_CFG_EXT_A_ENABLED, "mbarriers require the A extension");
 
   // connect L3 core interfaces; neither side registers its send, so a GPC boundary adds a stage
   for (uint32_t i = 0; i < VX_CFG_NUM_CLUSTERS; ++i) {
@@ -291,6 +253,7 @@ ProcessorImpl::ProcessorImpl()
 }
 
 ProcessorImpl::~ProcessorImpl() {
+  printf("PERF: cache write-back after the launches: %lu cycles, not in the cycles above\n", flush_cycles_);
   SimPlatform::instance().finalize();
 }
 
@@ -300,6 +263,7 @@ void ProcessorImpl::attach_ram(RAM* ram) {
 }
 
 void ProcessorImpl::flush_caches() {
+  const uint64_t start = SimPlatform::instance().cycles();
   // Cache hierarchy is drained inside-out: issue all L1 flush_begin() calls
   // up-front so icache, dcache, and graphics caches flush in parallel, then
   // tick until all surfaces report flush_done().
@@ -364,6 +328,7 @@ void ProcessorImpl::flush_caches() {
   while (!l3cache_->flush_done() || !SimPlatform::instance().idle()) {
     SimPlatform::instance().tick();
   }
+  flush_cycles_ += SimPlatform::instance().cycles() - start;
 }
 
 int ProcessorImpl::run() {
@@ -376,9 +341,7 @@ int ProcessorImpl::run() {
   do {
     SimPlatform::instance().tick();
     bool any_running = kmu_->running();
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     any_running = any_running || admit_->busy();
-#endif
     for (auto cluster : clusters_) {
       if (cluster->running()) {
         any_running = true;
@@ -453,7 +416,6 @@ bool ProcessorImpl::cycle() {
 }
 
 int ProcessorImpl::dcr_write(uint32_t addr, uint32_t value) {
-#ifdef VX_CFG_H100_SM_ENABLE
   // The carve-out sits past the KMU state range; the KMU stamps it on every
   // CTA message and every core latches it.
   if (addr == VX_DCR_KMU_SMEM_CONFIG) {
@@ -463,20 +425,13 @@ int ProcessorImpl::dcr_write(uint32_t addr, uint32_t value) {
     }
     return 0;
   }
-#else
-#line 413
-#endif
   // KMU DCRs route to the KMU; a DLMEM core also keeps a copy for its CSRs.
   bool is_kmu_dcr = (addr >= VX_DCR_KMU_STATE_BEGIN && addr < VX_DCR_KMU_STATE_END);
   if (is_kmu_dcr) {
     kmu_->dcr_write(addr, value);
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
     for (auto& cluster : clusters_) {
       cluster->dcr_write(addr, value);
     }
-#else
-#line 409
-#endif
     return 0;
   }
 #ifdef VX_CFG_VM_ENABLE
@@ -557,9 +512,7 @@ bool ProcessorImpl::any_running() const {
   for (auto& cluster : clusters_) {
     if (cluster->running()) return true;
   }
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   if (admit_->busy()) return true;
-#endif
   return kmu_->running() || !SimPlatform::instance().idle();
 }
 

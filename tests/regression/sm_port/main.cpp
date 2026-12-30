@@ -54,10 +54,6 @@ using namespace vortex::sm_port_ref;
     exit(-1);                                                   \
   } while (false)
 
-#ifndef VX_CFG_H100_SM_ENABLE
-#error "sm_port tests the H100 SM path: build with -DVX_CFG_H100_SM_ENABLE"
-#endif
-
 constexpr uint32_t LINE = VX_CFG_DCACHE_LINE_SIZE;
 constexpr uint32_t SPAN = 65536;
 
@@ -145,11 +141,7 @@ static SmPortCfg knob_cfg() {
   c.ingress_bytes = VX_CFG_SM_INGRESS_BYTES;
   c.w_fill        = VX_CFG_SM_INGRESS_FILL_WEIGHT;
   c.w_dsmem       = VX_CFG_SM_INGRESS_DSMEM_WEIGHT;
-#if VX_CFG_EXT_DLMEM_ENABLED
   c.rsp_slots     = VX_CFG_DLMEM_INGRESS_SLOTS;
-#else
-  c.rsp_slots     = 1;
-#endif
   return c;
 }
 
@@ -416,11 +408,6 @@ static void run_mode(int mode, const SmPortCfg& cfg) {
 
   const bool cluster_mode = (mode >= 4);
   if (cluster_mode) {
-#if !VX_CFG_EXT_DLMEM_ENABLED
-    std::cout << "Error: the SM-to-SM modes need -DVX_CFG_EXT_DLMEM_ENABLE" << std::endl;
-    ++errors;
-    return;
-#endif
     r.cluster = (mode == 5) ? 4 : 2;
     r.blocks = r.cluster;
     r.arg.lmem_bytes = SPAN;
@@ -552,7 +539,7 @@ static void run_mode(int mode, const SmPortCfg& cfg) {
     break;
   }
   case 10: {
-#if !(VX_CFG_EXT_DXA_ENABLED && VX_CFG_EXT_MBAR_ENABLED)
+#if !VX_CFG_EXT_DXA_ENABLED
     std::cout << "Error: the TMA mode needs DXA and MBAR" << std::endl;
     ++errors;
 #else
@@ -581,7 +568,7 @@ static void run_mode(int mode, const SmPortCfg& cfg) {
     break;
   }
   case 11: {
-#if !(VX_CFG_EXT_DXA_ENABLED && VX_CFG_EXT_MBAR_ENABLED)
+#if !VX_CFG_EXT_DXA_ENABLED
     std::cout << "Error: the fill-write mode needs DXA and MBAR" << std::endl;
     ++errors;
 #else
@@ -702,9 +689,7 @@ int main(int argc, char* argv[]) {
     return -1;
   }
   warp_lanes = (uint32_t)num_threads;
-#if VX_CFG_EXT_DLMEM_ENABLED
   RT_CHECK(vx_device_query(device, VX_CAPS_DLMEM_MAX_CLUSTER, &max_cluster));
-#endif
   const SmPortCfg cfg = knob_cfg();
   std::cout << "egress " << cfg.egress_bytes << " B/cycle, flit " << cfg.flit_bytes << " B, ejection "
             << cfg.eject_bytes << " B/cycle; " << num_cores

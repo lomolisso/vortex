@@ -13,12 +13,9 @@
 //            %cluster_nctaid, %clusterid, %nclusterid, %is_explicit_cluster,
 //            the shared-memory sizes) and address op (cvta, mapa, getctarank,
 //            isspacep) against a host model, over launches with no cluster
-//            shape and with 1-D, 2-D and 3-D clusters (DEFAULT policy), and a
-//            2-D single-core one
+//            shape and with 1-D, 2-D and 3-D clusters
 //
-// The rank launches keep each cluster on one core (VX_CLUSTER_POLICY_SINGLE_CORE),
-// whose slot window they check. A default launch the device cannot hold prints
-// SKIPPED; a requested one fails.
+// A default launch the device cannot hold prints SKIPPED; a requested one fails.
 
 #include <vortex2.h>
 #include <VX_types.h>
@@ -102,12 +99,11 @@ int run_rank(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel,
               k, s.cluster[0], s.cluster[1], s.cluster[2],
               s.grid[0], s.grid[1], s.grid[2], num_ctas,
               map_mode ? ", with the rank address map" : "");
-  // A same-core cluster holds K single-warp CTAs on one core.
-  if (k > caps.num_warps || (uint64_t)k * kRankLmemBytes > caps.lmem_size) {
-    std::printf("%s: clusters of %u need %u warps and %u bytes of local memory"
-                " per core; the device has %u and %u\n",
-                s.requested ? "Error" : "SKIPPED", k, k, k * kRankLmemBytes,
-                (uint32_t)caps.num_warps, (uint32_t)caps.lmem_size);
+  if (k > caps.max_cluster || kRankLmemBytes > caps.lmem_size) {
+    std::printf("%s: clusters of %u need %u bytes of local memory per block; the device takes"
+                " clusters of %u and has %u bytes\n",
+                s.requested ? "Error" : "SKIPPED", k, kRankLmemBytes,
+                (uint32_t)caps.max_cluster, (uint32_t)caps.lmem_size);
     return -1;
   }
 
@@ -139,7 +135,7 @@ int run_rank(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel,
   li.args_size    = sizeof(arg);
   li.ndim         = s.ndim;
   li.lmem_size    = kRankLmemBytes;
-  li.cluster_policy = VX_CLUSTER_POLICY_SINGLE_CORE;
+  li.cluster_policy = VX_CLUSTER_POLICY_DEFAULT;
   li.cluster_flags  = (k > VX_CLUSTER_MAX_PORTABLE) ? VX_CLUSTER_FLAG_NON_PORTABLE : 0;
   li.block_dim[0] = (uint32_t)caps.num_threads;
   li.block_dim[1] = 1;
@@ -186,9 +182,6 @@ int run_rank(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel,
           report(b, "get_cluster_rank()", rec[REC_SPAWN_RANK], rank);
         if (rec[REC_NUM_BLOCKS] != k)
           report(b, "vx_cluster_num_blocks()", rec[REC_NUM_BLOCKS], k);
-        // A same-core cluster's slot window opens at a multiple of K.
-        if (rec[REC_CTA_ID] % k != rank)
-          report(b, "slot % K", rec[REC_CTA_ID] % k, rank);
         if (!map_mode)
           continue;
         for (uint32_t r = 0; r < k; ++r) {
@@ -302,13 +295,9 @@ struct IdsShape {
   vx_cluster_policy_e policy;
 };
 
-// The slot the dispatcher gives a block: the request rounded up to a memory
-// block, or to a local-memory row in a DXA build.
+// The slot the dispatcher gives a block: the request rounded up to the slot alignment.
 uint32_t slot_bytes(uint32_t bytes) {
-  uint32_t align = VX_CFG_MEM_BLOCK_SIZE;
-#if VX_CFG_EXT_DXA_ENABLED
-  align = std::max<uint32_t>(align, VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8));
-#endif
+  const uint32_t align = VX_CFG_LMEM_SLOT_ALIGN;
   return (bytes + align - 1) / align * align;
 }
 
@@ -327,8 +316,7 @@ int run_ids(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel, const Caps& caps,
   const uint32_t k = dim[0] * dim[1] * dim[2];
   const uint32_t nb = grid[0] * grid[1] * grid[2];
   const uint32_t nt = (uint32_t)caps.num_threads;
-  std::printf("cluster_rank: ids %s, %s, cluster %ux%ux%u%s, grid %ux%ux%u\n", s.name,
-              s.policy == VX_CLUSTER_POLICY_SINGLE_CORE ? "SINGLE_CORE" : "DEFAULT",
+  std::printf("cluster_rank: ids %s, cluster %ux%ux%u%s, grid %ux%ux%u\n", s.name,
               dim[0], dim[1], dim[2], expl ? "" : " (none named)", grid[0], grid[1], grid[2]);
 
   const uint64_t rec_bytes = (uint64_t)nb * IDS_WORDS * sizeof(uint32_t);
@@ -477,8 +465,6 @@ int main(int argc, char** argv) {
       {"3d", 3, {c2, 1, 2}, {2 * c2, 3, 4}, D},
       {"3d-partial", 3, {0, 2, 1}, {3, 4, 2}, D},
     };
-    if (caps.num_warps >= 2)
-      ids.push_back({"2d-single-core", 2, {1, 2, 0}, {3, 4, 1}, VX_CLUSTER_POLICY_SINGLE_CORE});
     if (m < 2) {
       std::printf("*** -x ids needs a device whose largest cluster is at least 2\n");
       ++errors;

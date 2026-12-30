@@ -53,11 +53,8 @@ static uint32_t compute_bank_conflicts(const instr_trace_t* trace) {
       if ((trace->src_regs[i].type == RegType::None)
        || (trace->src_regs[j].type == RegType::None))
         continue;
-#ifdef VX_CFG_H100_FE_ENABLE
       if (trace->src_regs[i].type == RegType::Uniform || trace->src_regs[j].type == RegType::Uniform)
         continue; // a UR source takes no GPR bank port
-#endif
-#line 59
       if ((trace->src_regs[i].type == RegType::Integer && trace->src_regs[i].id() == 0)
        || (trace->src_regs[j].type == RegType::Integer && trace->src_regs[j].id() == 0))
         continue; // skip x0
@@ -70,7 +67,6 @@ static uint32_t compute_bank_conflicts(const instr_trace_t* trace) {
   return stalls;
 }
 
-#ifdef VX_CFG_H100_FE_ENABLE
 #include <uniform_ref.h>
 static uint32_t ur_read_slots(const instr_trace_t* trace) {
   uint32_t n = 0;
@@ -80,8 +76,6 @@ static uint32_t ur_read_slots(const instr_trace_t* trace) {
   }
   return n;
 }
-#endif
-#line 71
 void OpcUnit::on_tick() {
   auto cur_cycle = SimPlatform::instance().cycles();
 
@@ -99,10 +93,7 @@ void OpcUnit::on_tick() {
     uint32_t stalls = compute_bank_conflicts(trace);
     total_stalls_ += stalls;
     cur_trace_ = trace;
-#ifdef VX_CFG_H100_FE_ENABLE
     stalls = uniform_ref::collect_stalls(stalls, ur_read_slots(trace));
-#endif
-#line 88
     release_cycle_ = cur_cycle + 1 + stalls;
     Input.pop();
   }
@@ -192,7 +183,6 @@ void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
     }
     DPN(2, "} (#" << std::dec << trace->uuid << ")" << std::endl);
   } break;
-#ifdef VX_CFG_H100_FE_ENABLE
   case RegType::Uniform: {
     uint32_t t = 0;
     while (t < num_threads && !trace->tmask.test(t))
@@ -203,8 +193,6 @@ void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
              << " (#" << trace->uuid << ")" << std::endl);
     }
   } break;
-#endif
-#line 177
   default:
     std::cout << "Unrecognized register write back type: " << rdest.type << std::endl;
     std::abort();
@@ -212,7 +200,6 @@ void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
   }
 }
 
-#ifdef VX_CFG_H100_FE_ENABLE
 void OpcUnit::read_ur(RegDataVec& out, uint32_t wid, uint32_t idx, bool quad) const {
   const auto& urf = regs_[wid_to_opc_slot(wid)].ureg_file;
   auto ur = [&](uint32_t i) -> uint64_t {
@@ -222,4 +209,3 @@ void OpcUnit::read_ur(RegDataVec& out, uint32_t wid, uint32_t idx, bool quad) co
     out[t].u64 = quad ? ((t < 4) ? ur(idx + t) : 0) : ur(idx);
   }
 }
-#endif

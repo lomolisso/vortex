@@ -15,11 +15,7 @@
 
 // Cluster shape and offsets are sized for the largest cluster: one core's warps,
 // or a DLMEM cluster spanning several cores.
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
 `define KMU_CLUSTER_MSB (CLUSTER_SIZE_W-1)
-`else
-`define KMU_CLUSTER_MSB NW_WIDTH
-`endif
 
 module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     parameter `STRING INSTANCE_ID = ""
@@ -54,11 +50,9 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     reg [`VX_CFG_XLEN-1:0] dcr_param;
     reg [CTA_TID_WIDTH:0] dcr_block_size;
     reg [`VX_CFG_LMEM_LOG_SIZE:0] dcr_lmem_size;
-`ifdef VX_CFG_H100_SM_ENABLE
     // The launch's shared-memory carve-out S, stamped on every CTA message.
     reg [`VX_CFG_LMEM_LOG_SIZE:0] dcr_smem_r;
     `STATIC_ASSERT(`VX_CFG_SMEM_PER_SM_MAX <= (1 << `VX_CFG_LMEM_LOG_SIZE), ("the shared-memory maximum exceeds the shared-memory window"))
-`endif
     reg [2:0][CTA_TID_WIDTH-1:0] dcr_warp_step;
     // Cluster shape: CTAs in the same cluster are guaranteed
     // co-resident on the same core. Default (1,1,1) reproduces the
@@ -67,11 +61,9 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     // cluster, so sized at the source rather than stored 32-bit and sliced at
     // each use.
     reg [2:0][`KMU_CLUSTER_MSB:0] dcr_cluster_dim;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // Cluster placement policy (KMU_POLICY_*) and the explicit-cluster bit: sticky, like the other launch DCRs.
     reg dcr_policy_r;
     reg dcr_explicit_r;
-`endif
     `UNUSED_VAR(dcr_param)
 
     // Internal counters for CTA distribution.
@@ -96,11 +88,9 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     // axis), off the output and the KMU->core route.
     reg [2:0][31:0] block_idx_r;
     reg             is_first_r;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     // The intra-cluster walk is linear (x fastest), so a block's rank in its
     // cluster counts the beats since the cluster began.
     reg [RANK_W-1:0] rank_r;
-`endif
 
     // Per-kernel launch constants, computed once here and broadcast to every
     // core's dispatcher (identical for all cores, stable for the whole kernel).
@@ -115,9 +105,6 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
 `ifdef VX_CFG_EXT_DXA_ENABLE
     // A DXA multicast offsets its receivers by whole DMA words (a banked
     // local-memory row), so every slot must start on one.
-`ifndef VX_CFG_H100_SM_ENABLE
-    localparam SLOT_ALIGN = `MAX(`VX_CFG_MEM_BLOCK_SIZE, `VX_CFG_LMEM_NUM_BANKS * (`VX_CFG_XLEN / 8));
-`endif
 `endif
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -126,19 +113,9 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
         end else begin
             cluster_size_r <= (`KMU_CLUSTER_MSB+1)'(dcr_cluster_dim[0] * dcr_cluster_dim[1]
                                           * dcr_cluster_dim[2]);
-`ifdef VX_CFG_H100_SM_ENABLE
             aligned_lmem_size_r <=
                 ((`VX_CFG_LMEM_LOG_SIZE+1)'(dcr_lmem_size) + (`VX_CFG_LMEM_LOG_SIZE+1)'(`VX_CFG_LMEM_SLOT_ALIGN - 1))
                 & ~((`VX_CFG_LMEM_LOG_SIZE+1)'(`VX_CFG_LMEM_SLOT_ALIGN - 1));
-`elsif VX_CFG_EXT_DXA_ENABLE
-            aligned_lmem_size_r <=
-                ((`VX_CFG_LMEM_LOG_SIZE+1)'(dcr_lmem_size) + (`VX_CFG_LMEM_LOG_SIZE+1)'(SLOT_ALIGN - 1))
-                & ~((`VX_CFG_LMEM_LOG_SIZE+1)'(SLOT_ALIGN - 1));
-`else
-            aligned_lmem_size_r <=
-                ((`VX_CFG_LMEM_LOG_SIZE+1)'(dcr_lmem_size) + (`VX_CFG_LMEM_LOG_SIZE+1)'(`VX_CFG_MEM_BLOCK_SIZE - 1))
-                & ~((`VX_CFG_LMEM_LOG_SIZE+1)'(`VX_CFG_MEM_BLOCK_SIZE - 1));
-`endif
         end
     end
 
@@ -150,13 +127,9 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
             // Defaults to (1,1,1): the cluster shape sizes the launch message, so
             // a launch that never programs it would otherwise stall the stream.
             dcr_cluster_dim <= {3{(`KMU_CLUSTER_MSB+1)'(1)}};
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             dcr_policy_r    <= KMU_POLICY_DEFAULT;
             dcr_explicit_r  <= 1'b0;
-        `endif
-        `ifdef VX_CFG_H100_SM_ENABLE
             dcr_smem_r      <= (`VX_CFG_LMEM_LOG_SIZE+1)'(`VX_CFG_SMEM_PER_SM_MAX);
-        `endif
         end else if (dcr_req_valid && dcr_req_rw) begin
             case(dcr_req_addr)
                 // Program startup PC
@@ -182,9 +155,7 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
                 `VX_DCR_KMU_BLOCK_DIM_Z: dcr_block_dim[2] <= dcr_req_data[CTA_TID_WIDTH:0];
                 // Local memory size
                 `VX_DCR_KMU_LMEM_SIZE:   dcr_lmem_size  <= dcr_req_data[`VX_CFG_LMEM_LOG_SIZE:0];
-            `ifdef VX_CFG_H100_SM_ENABLE
                 `VX_DCR_KMU_SMEM_CONFIG: dcr_smem_r     <= dcr_req_data[`VX_CFG_LMEM_LOG_SIZE:0];
-            `endif
                 // Block size (total threads per CTA)
                 `VX_DCR_KMU_BLOCK_SIZE:  dcr_block_size <= dcr_req_data[CTA_TID_WIDTH:0];
                 // Warp steps
@@ -195,12 +166,10 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
                 `VX_DCR_KMU_CLUSTER_DIM_X: dcr_cluster_dim[0] <= dcr_req_data[`KMU_CLUSTER_MSB:0];
                 `VX_DCR_KMU_CLUSTER_DIM_Y: dcr_cluster_dim[1] <= dcr_req_data[`KMU_CLUSTER_MSB:0];
                 `VX_DCR_KMU_CLUSTER_DIM_Z: dcr_cluster_dim[2] <= dcr_req_data[`KMU_CLUSTER_MSB:0];
-            `ifdef VX_CFG_EXT_DLMEM_ENABLE
                 `VX_DCR_KMU_CLUSTER_POLICY: begin
                     dcr_policy_r   <= dcr_req_data[0];
                     dcr_explicit_r <= dcr_req_data[1];
                 end
-            `endif
                 default: ;
             endcase
         end
@@ -303,9 +272,7 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
             ctx_id_r  <= '0;
             block_idx_r <= '0;
             is_first_r  <= 1'b0;
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             rank_r      <= '0;
-        `endif
         end else if (start) begin
             running   <= grid_nonempty;
             cta_id    <= 0;
@@ -314,9 +281,7 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
             ctx_id_r  <= ctx_id_r + 8'(1);
             block_idx_r <= '0;        // CTA0 = (0,0,0)
             is_first_r  <= 1'b1;      // first CTA is the first of its cluster
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             rank_r      <= '0;
-        `endif
         end else if (kmu_bus_if_fire) begin
             cta_id <= cta_id + 1;
 
@@ -366,9 +331,7 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
             // block_idx / is_first tracked in lockstep (single 32-bit add/axis).
             // Next intra is all-zero exactly when this fire completes a cluster.
             is_first_r <= group_complete;
-        `ifdef VX_CFG_EXT_DLMEM_ENABLE
             rank_r     <= group_complete ? '0 : (rank_r + RANK_W'(1));
-        `endif
             if (group_complete) begin
                 // intra resets to 0 -> block_idx follows the next group origin
                 if (origin_x_n == dcr_grid_dim[0]) begin
@@ -411,10 +374,8 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     assign kmu_comp.block_size = dcr_block_size;
     assign kmu_comp.warp_step  = dcr_warp_step;
     assign kmu_comp.cluster_size = cluster_size_r;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign kmu_comp.cluster_rank = rank_r;
     assign kmu_comp.dlmem        = '{policy: dcr_policy_r, explicit_cluster: dcr_explicit_r, default: '0};
-`endif
     assign kmu_comp.is_first_of_cluster = is_first_r;
 
     kmu_req_t kmu_req;
@@ -424,9 +385,7 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     assign kmu_req.param     = `VX_CFG_MEM_ADDR_WIDTH'(dcr_param);
     assign kmu_req.ctx_id    = ctx_id_r;
     assign kmu_req.aligned_lmem_size = aligned_lmem_size_r;
-`ifdef VX_CFG_H100_SM_ENABLE
     assign kmu_req.smem_bytes = dcr_smem_r;
-`endif
     assign kmu_req.args.compute = kmu_comp;
 
     // A compute message is one CLUSTER and carries no placement hint: the fan-out
@@ -439,9 +398,7 @@ module VX_kmu import VX_gpu_pkg::*; import VX_trace_pkg::*; #(
     assign kmu_bus_if.kind  = kmu_req.kind;
     assign kmu_bus_if.eop   = is_last_r;
     assign kmu_bus_if.dest  = '0;
-`ifdef VX_CFG_EXT_DLMEM_ENABLE
     assign kmu_bus_if.pin   = 1'b0;
-`endif
 
     assign busy = running | raster_start_r;
 

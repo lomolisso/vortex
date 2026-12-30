@@ -1,9 +1,7 @@
 #include <vx_spawn2.h>
 #include <vx_intrinsics.h>
 #include <vx_atomic.h>
-#if VX_CFG_EXT_DLMEM_ENABLED
 #include <vx_dlmem.h>
-#endif
 #include "common.h"
 
 namespace {
@@ -134,21 +132,17 @@ INL uint64_t* out_data(const arg_t* a, uint32_t b) {
 }
 
 INL uint32_t my_rank(const arg_t* a) {
-#if VX_CFG_EXT_DLMEM_ENABLED
   if (a->space == SPACE_REMOTE)
     return vx_cluster_block_rank();
-#endif
   (void)a;
   return 0;
 }
 
 INL void space_sync(const arg_t* a) {
-#if VX_CFG_EXT_DLMEM_ENABLED
   if (a->space == SPACE_REMOTE) {
     vx_cluster_sync();
     return;
   }
-#endif
   (void)a;
   __syncthreads();
 }
@@ -159,10 +153,8 @@ INL char* target(const arg_t* a, uint32_t per_block, uint32_t rank) {
   if (a->space == SPACE_GLOBAL)
     return (char*)a->glob_addr + blockIdx.x * per_block;
   char* own = (char*)__local_mem();
-#if VX_CFG_EXT_DLMEM_ENABLED
   if (a->space == SPACE_REMOTE)
     return (char*)vx_cluster_map_shared_rank(own, rank);
-#endif
   (void)rank;
   return own;
 }
@@ -273,7 +265,6 @@ __kernel void contend_k(arg_t* __UNIFORM__ a) {
   space_sync(a);
 }
 
-#if VX_CFG_EXT_DLMEM_ENABLED
 // Every rank adds its vector into every peer's accumulator with
 // red.shared::cluster.add.f32, as the atomic_all_push collective.
 __kernel void allpush_k(arg_t* __UNIFORM__ a) {
@@ -295,7 +286,6 @@ __kernel void allpush_k(arg_t* __UNIFORM__ a) {
     out[e] = f2u(acc[e]);
   vx_cluster_sync();
 }
-#endif
 
 // The global 16-bit add loop, as ClusterFusion's atomicAdd(__half*): threads
 // of every block add 1.0 to the elements of one 16-byte vector.

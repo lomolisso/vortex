@@ -331,6 +331,8 @@ public:
   }
 };
 
+// The kernels compile to one fused multiply-add. A reference that rounds twice is off by more
+// ulps the more a * b and b cancel, which grows with the thread count.
 class Test_FMADD : public ITestCase {
 public:
   Test_FMADD(TestSuite* suite) : ITestCase(suite, "fmadd") {}
@@ -351,7 +353,7 @@ public:
     auto b = (float*)src2;
     auto c = (float*)dst;
     for (uint32_t i = 0; i < n; ++i) {
-      auto ref = a[i] * b[i] + b[i];
+      auto ref = std::fma(a[i], b[i], b[i]);
       if (!almost_equal(c[i], ref)) {
         std::cout << "error at result #" << std::dec << i << std::hex << ": expected=" << ref << ", actual=" << c[i] << ", a=" << a[i] << ", b=" << b[i] << std::endl;
         ++errors;
@@ -381,7 +383,7 @@ public:
     auto b = (float*)src2;
     auto c = (float*)dst;
     for (uint32_t i = 0; i < n; ++i) {
-      auto ref = a[i] * b[i] - b[i];
+      auto ref = std::fma(a[i], b[i], -b[i]);
       if (!almost_equal(c[i], ref)) {
         std::cout << "error at result #" << std::dec << i << std::hex << ": expected=" << ref << ", actual=" << c[i] << ", a=" << a[i] << ", b=" << b[i] << std::endl;
         ++errors;
@@ -411,7 +413,7 @@ public:
     auto b = (float*)src2;
     auto c = (float*)dst;
     for (uint32_t i = 0; i < n; ++i) {
-      auto ref = -a[i] * b[i] - b[i];
+      auto ref = std::fma(-a[i], b[i], -b[i]);
       if (!almost_equal(c[i], ref)) {
         std::cout << "error at result #" << std::dec << i << std::hex << ": expected=" << ref << ", actual=" << c[i] << ", a=" << a[i] << ", b=" << b[i] << std::endl;
         ++errors;
@@ -441,7 +443,7 @@ public:
     auto b = (float*)src2;
     auto c = (float*)dst;
     for (uint32_t i = 0; i < n; ++i) {
-      auto ref = -a[i] * b[i] + b[i];
+      auto ref = std::fma(-a[i], b[i], b[i]);
       if (!almost_equal(c[i], ref)) {
         std::cout << "error at result #" << std::dec << i << std::hex << ": expected=" << ref << ", actual=" << c[i] << ", a=" << a[i] << ", b=" << b[i] << std::endl;
         ++errors;

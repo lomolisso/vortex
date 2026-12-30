@@ -24,7 +24,6 @@
 #include <unordered_map>
 #include <util.h>
 #include <vector>
-#line 27
 
 using namespace vortex;
 
@@ -50,7 +49,6 @@ struct params_t {
   int32_t tag_select_addr_start;
   int32_t tag_select_addr_end;
 
-#line 52
   params_t(const Cache::Config &config) {
     int32_t offset_bits = config.L - config.W;
     int32_t index_bits = config.C - (config.L + config.A + config.B);
@@ -86,7 +84,6 @@ struct params_t {
     // Tag select
     this->tag_select_addr_start = (1 + this->set_select_addr_end);
     this->tag_select_addr_end = (config.addr_width - 1);
-#line 87
   }
 
   uint32_t addr_bank_id(uint64_t addr) const {
@@ -97,7 +94,6 @@ struct params_t {
   }
 
   uint32_t addr_set_id(uint64_t addr) const {
-#line 97
     if (set_select_addr_end >= set_select_addr_start)
       return (uint32_t)bit_getw(addr, set_select_addr_start, set_select_addr_end);
     else
@@ -120,7 +116,6 @@ struct params_t {
 
   uint64_t mem_addr(uint32_t bank_id, uint32_t set_id, uint64_t tag) const {
     uint64_t addr(0);
-#line 119
     if (bank_select_addr_end >= bank_select_addr_start)
       addr = bit_setw(addr, bank_select_addr_start, bank_select_addr_end, bank_id);
     if (set_select_addr_end >= set_select_addr_start)
@@ -391,7 +386,6 @@ struct bank_req_t {
   // still riding the pipe must not be ordered behind a younger request that
   // coalesced at admission).
   uint64_t adm_seq;
-#line 379
 
   // AMO state. memop_is_atomic(op) classifies the request; the LSU
   // packs rs2 into data at byte_off, so the cache extracts rhs via
@@ -667,10 +661,7 @@ public:
             const Cache::Config &config,
             const params_t &params,
             uint32_t bank_id)
-#line 654
       : SimObject<CacheBank>(ctx, name), core_req_in(this), core_rsp_out(this), mem_req_out(this), mem_rsp_in(this, 2 * config.mshr_size), config_(config), params_(params), bank_id_(bank_id), sets_(params.sets_per_bank, set_t(params.lines_per_set, params.sectors_per_line)), mshr_(config.mshr_size), pipe_req_(TFifo<bank_req_t>::Create("", config.latency)), rand_ctr_(0), adm_seq_ctr_(0)
-#line 656
-#line 655
 #if VX_CFG_EXT_A_ENABLED
       , amo_unit_(__MAX(2u, (uint32_t)VX_CFG_AMO_RS_SIZE))
 #endif
@@ -756,8 +747,6 @@ public:
   bool amo_holding() const {
     return amo_hold_ != 0;
   }
-#else
-#line 732
 #endif
 
 protected:
@@ -793,12 +782,8 @@ protected:
     fd_step_ = 0;
     fd_count_ = 0;
     fd_mshr_.clear();
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     amo_pending_.clear();
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 778
-#else
-#line 766
 #endif
     fd_mreq_ = 0;
     mreq_sent_ = 0;
@@ -806,8 +791,6 @@ protected:
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
     std::fill(fp_admitted_.begin(), fp_admitted_.end(), 0);
     fp_replay_hold_ = 0;
-#else
-#line 769
 #endif
 #if VX_CFG_EXT_A_ENABLED
     amo_unit_.reset();
@@ -815,13 +798,6 @@ protected:
       e = amo_passthru_entry_t{};
     }
     amo_passthru_live_ = 0;
-#endif
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 794
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 793
-#else
-#line 775
 #endif
 
   }
@@ -872,8 +848,6 @@ protected:
     if (fp_replay_hold_ != 0) {
       --fp_replay_hold_;
     }
-#else
-#line 819
 #endif
 
     // calculate memory latency
@@ -917,19 +891,10 @@ private:
     if (fp_replay_hold_ != 0 && mshr_.has_ready_reqs() && !fwd_consumed) {
       return;
     }
-#else
-#line 855
 #endif
     if (mshr_.has_ready_reqs() && !fwd_consumed) {
       bank_req_t bank_req;
       mshr_.dequeue(&bank_req);
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 893
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 892
-#else
-#line 857
-#endif
 
 #if VX_CFG_EXT_A_ENABLED
       // a storing atomic that replays after its fill commits like a hit
@@ -941,13 +906,8 @@ private:
           amo_hold_ += VX_CFG_FPAMO_LATENCY;
           fp_replay_hold_ = VX_CFG_FPAMO_LATENCY + 1;
         }
-#else
-#line 862
 #endif
       }
-#endif
-#ifndef VX_CFG_EXT_FPAMO_ENABLE
-#line 864
 #endif
       pipe_req_->push(bank_req);
       DT(3, this->name() << " replay-deq: " << bank_req);
@@ -996,13 +956,6 @@ private:
       bank_req.uuid    = root_peek.bank_req.uuid;
       bank_req.mshr_id = mshr_id;
       bank_req.data    = mem_rsp.data;
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 958
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 957
-#else
-#line 910
-#endif
 
       pipe_req_->push(bank_req);
       ++pipe_fill_count_;
@@ -1016,26 +969,13 @@ private:
     // a committing atomic holds it
     if (!this->core_req_in.empty() && fw_state_ != FenceWalk::Walk && amo_hold_ == 0) {
       auto &core_req = this->core_req_in.peek();
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 968
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE) && VX_CFG_EXT_A_ENABLED
-#line 952
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 969
-#else
-#line 922
-#endif
 
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       // Where atomics commit, the input holds a request while an atomic to its
       // line has not committed (it waits on its fill in the MSHR).
       if (this->amoPending(core_req.addr)) {
         return;
       }
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 968
-#else
-#line 922
 #endif
       // Conservative MSHR occupancy check: every request reserves a slot at
       // admission. Counts the allocated entries, the in-flight pipe requests
@@ -1141,12 +1081,8 @@ private:
             }
             if (is_amo) {
               this->commitWriterAdd(adm_set_id, adm_addr_tag, adm_sector, coalesced.adm_seq);
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
               this->amoPendingAdd(core_req.addr, coalesced.adm_seq, true);
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1078
-#else
-#line 1032
 #endif
             }
             DT(3, this->name() << " mshr-coalesce@admission: " << coalesced);
@@ -1161,8 +1097,6 @@ private:
             }
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
             this->fp_admit(core_req);
-#else
-#line 1043
 #endif
             this->core_req_in.pop();
             return;
@@ -1190,13 +1124,6 @@ private:
       bank_req.flags   = core_req.flags;
       pipe_req_->push(bank_req);
       DT(3, this->name() << " core-req: " << core_req);
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 1134
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 1119
-#else
-#line 1068
-#endif
 
       // pending_mshr_size_ tracks Core-typed in-flight requests so the
       // MSHR pre-reservation in processInputs is conservative. AmoProbe
@@ -1209,12 +1136,8 @@ private:
         if (is_amo) {
           this->commitWriterAdd(params_.addr_set_id(core_req.addr), params_.addr_tag(core_req.addr),
                                 params_.addr_sector_id(core_req.addr), bank_req.adm_seq);
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
           this->amoPendingAdd(core_req.addr, bank_req.adm_seq, !this->sectorResident(core_req.addr));
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1131
-#else
-#line 1080
 #endif
         }
       }
@@ -1229,20 +1152,13 @@ private:
         if (memop_is_fp_amo(core_req.op)) {
           amo_hold_ += VX_CFG_FPAMO_LATENCY;
         }
-#else
-#line 1089
 #endif
       }
-#endif
-#ifndef VX_CFG_EXT_FPAMO_ENABLE
-#line 1091
 #endif
       if (core_req.is_write()) ++perf_stats_.writes;
       else                ++perf_stats_.reads;
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
       this->fp_admit(core_req);
-#else
-#line 1093
 #endif
       this->core_req_in.pop();
       return;
@@ -1418,7 +1334,6 @@ private:
     if (hit_sec.data) {
       old_word = amo_load_word(hit_sec.data->data(), byte_off, width);
     }
-#ifdef VX_CFG_H100_SM_ENABLE
     // An SM sends a compare-and-swap's comparand in the other 16-B half of
     // the operand's 32-B sector, the flit that carries both operands.
     const uint64_t cas_cmp = bank_req.data
@@ -1429,16 +1344,6 @@ private:
                                cas_cmp, amo_ref::SITE_LLC);
 #else
     auto rmw = amo_unit_.compute(op, width, old_word, rhs, unsigned_minmax, cas_cmp);
-#endif
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1269
-    auto rmw = amo_compute_ptx(op, width, old_word, rhs, unsigned_minmax,
-                               bank_req.amo_cmp, amo_ref::SITE_LLC);
-#else
-#line 1268
-    auto rmw = amo_unit_.compute(op, width, old_word, rhs, unsigned_minmax,
-                                 bank_req.amo_cmp);
-#line 1269
 #endif
 
     // Build response payload: a fresh block with the relevant word at byte_off.
@@ -1465,13 +1370,9 @@ private:
       std::memset(store_block->data(), 0, store_block->size());
       amo_store_word(store_block->data(), byte_off, width, rmw.new_word);
       uint64_t byteen = amo_byteen(byte_off, width);
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
       // A DXA reduction's 16-bit pair at a box edge writes only its own half.
       byteen &= bank_req.byteen;
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1367
-#else
-#line 1294
 #endif
       sector_merge(hit_sec, store_block, byteen);
       if (config_.write_back) {
@@ -1500,18 +1401,11 @@ private:
     crsp_sent_ = true;
     DT(3, this->name() << " amo-rsp op=" << op << " sc_fail=" << sc_fail << ": " << rsp);
     this->commitWriterErase(bank_req.adm_seq);
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     this->amoPendingErase(bank_req.adm_seq);
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1394
-#else
-#line 1321
 #endif
     return true;
   }
-#endif
-#ifndef VX_CFG_EXT_FPAMO_ENABLE
-#line 1324
 #endif
 
   // Pipeline tail: process the head of pipe_req_ — at most one bank_req_t per tick.
@@ -1563,16 +1457,6 @@ private:
 
   void processRequests() {
     const bank_req_t &bank_req = pipe_req_->peek();
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 1484
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE) && VX_CFG_EXT_A_ENABLED
-#line 1447
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1464
-#else
-#line 1373
-#endif
-
 
     // Stores get a response when (a) the cache is configured to always emit
     // them (config_.write_reponse, global), or (b) the request opts in via
@@ -2093,41 +1977,14 @@ private:
         for (auto &line : set.lines) {
           line.reset();
         }
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2004
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE) && VX_CFG_EXT_A_ENABLED
-#line 1967
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1984
-#else
-#line 1893
-#endif
 
       }
       if (++fw_ctr_ == steps) {
         // Bank 0 reports next cycle; the others first let the walk's last
         // operation leave their pipeline.
         fw_settle_ = config_.latency;
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2010
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE) && VX_CFG_EXT_A_ENABLED
-#line 1973
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1990
-#else
-#line 1899
-#endif
         fw_state_ = (bank_id_ == 0) ? FenceWalk::End : FenceWalk::Settle;
 
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2011
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE) && VX_CFG_EXT_A_ENABLED
-#line 1974
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 1991
-#else
-#line 1900
-#endif
         DT(3, this->name() << " fence-walk-end");
       }
       return;
@@ -2218,15 +2075,6 @@ private:
   // Every memory request leaves through here, so a drain can tell when the
   // ones queued at a given point have all left.
   void memReqSend(const MemReq &req) {
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2100
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE) && VX_CFG_EXT_A_ENABLED
-#line 2063
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 2080
-#else
-#line 1989
-#endif
 
     this->mem_req_out.send(req, MEM_REQ_DELAY);
     ++mreq_sent_;
@@ -2332,7 +2180,7 @@ private:
   uint64_t   mreq_sent_;  // memory requests sent so far
 
   uint32_t   amo_hold_;   // cycles core admission stays held by a committing atomic
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   // Atomics admitted where atomics commit and not yet committed. The input
   // holds a request one cycle behind an atomic that allocates on a miss, and
   // from the cycle after that a request to the line of an atomic waiting in
@@ -2378,10 +2226,6 @@ private:
     }
     return false;
   }
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 2169
-#else
-#line 2093
 #endif
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
   // Float atomics admitted per cache input, and the cycles the replay port
@@ -2396,8 +2240,6 @@ private:
       ++fp_admitted_.at(core_req.tag & ((1ull << params_.log2_num_inputs) - 1));
     }
   }
-#else
-#line 2093
 #endif
 
 #if VX_CFG_EXT_A_ENABLED
@@ -2421,14 +2263,6 @@ private:
   std::vector<amo_passthru_entry_t> amo_passthru_ = std::vector<amo_passthru_entry_t>(config_.mshr_size);
   uint32_t amo_passthru_live_ = 0;
   uint32_t amo_passthru_tag_base() const { return mshr_.capacity(); }
-#endif
-
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2297
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2208
-#else
-#line 2116
 #endif
 
   friend class SimObject<CacheBank>;
@@ -2476,41 +2310,12 @@ public:
 
     // Create bank's memory arbiter
     snprintf(sname, 100, "%s-mem_arb", simobject->name().c_str());
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2343
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2254
-#else
-#line 2162
-#endif
     auto bank_mem_arb = MemArbiter::Create(sname, ArbiterType::RoundRobin, num_banks, config_.mem_ports);
 
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2344
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2255
-#else
-#line 2163
-#endif
-
     // Connect bank's memory arbiter to non-cacheable arbiter's input port 0
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2346
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2257
-#else
-#line 2165
-#endif
     for (uint32_t i = 0; i < config_.mem_ports; ++i) {
       bank_mem_arb->ReqOut.at(i).bind(&nc_mem_arbs_.at(i)->ReqIn.at(0));
 
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2348
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2259
-#else
-#line 2167
-#endif
       nc_mem_arbs_.at(i)->RspOut.at(0).bind(&bank_mem_arb->RspIn.at(i));
     }
 
@@ -2522,14 +2327,6 @@ public:
                                             return params_.addr_bank_id(req.addr);
                                           });
 
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2358
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2269
-#else
-#line 2177
-#endif
-
     // Create cache banks
     for (uint32_t i = 0, n = num_banks; i < n; ++i) {
       snprintf(sname, 100, "%s-bank%d", simobject->name().c_str(), i);
@@ -2538,14 +2335,6 @@ public:
       // bind core ports
       bank_core_xbar_->ReqOut.at(i).bind(&banks_.at(i)->core_req_in);
       banks_.at(i)->core_rsp_out.bind(&bank_core_xbar_->RspIn.at(i));
-
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2367
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2278
-#else
-#line 2186
-#endif
 
       // bind memory ports
       banks_.at(i)->mem_req_out.bind(&bank_mem_arb->ReqIn.at(i));
@@ -2557,23 +2346,15 @@ public:
     if (config_.bypass)
       return;
     // calculate cache initialization cycles
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     // The tag walk runs once from power-on and goes on across launches; a
     // launch's reset finds tags the previous launch's flush invalidated.
     const uint32_t init_left = powered_on_ ? init_cycles_ : params_.sets_per_bank;
     powered_on_ = true;
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 2285
-#else
-#line 2193
 #endif
     init_cycles_ = params_.sets_per_bank;
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
     init_cycles_ = init_left;
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 2286
-#else
-#line 2194
 #endif
     fence_state_ = FenceLock::Idle;
     drain_phase_ = DrainPhase::Transit;
@@ -2588,8 +2369,6 @@ public:
 #ifdef VX_CFG_EXT_FPAMO_ENABLE
     std::fill(fp_sent_.begin(), fp_sent_.end(), 0);
     std::fill(fp_waited_.begin(), fp_waited_.end(), false);
-#else
-#line 2204
 #endif
   }
 
@@ -2603,14 +2382,6 @@ public:
       DT(3, simobject_->name() << " init: line=" << init_cycles_);
       return;
     }
-
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2424
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2314
-#else
-#line 2216
-#endif
 
     // handle cache bypasss responses
     for (uint32_t i = 0, n = config_.mem_ports; i < n; ++i) {
@@ -2654,10 +2425,7 @@ public:
         }
         const bool fp_amo = config_.is_llc && memop_is_fp_amo(core_req.op);
         const uint32_t fp_bank = params_.addr_bank_id(core_req.addr);
-#else
-#line 2253
 #endif
-      #ifdef VX_CFG_EXT_DLMEM_ENABLE
         // A CTA fence ends here: it goes on as a plain read of its line.
         if (config_.fence_cta && core_req.flags.fence_cta) {
           MemReq rd_req(core_req);
@@ -2670,7 +2438,6 @@ public:
           }
           continue;
         }
-      #endif
         if (bank_core_xbar_->ReqIn.at(req_id).try_send(core_req, 0)) {
           core_req_in.pop();
           fired_.at(req_id) = true;
@@ -2680,8 +2447,6 @@ public:
             ++fp_sent_.at(req_id);
             fp_bank_.at(req_id) = fp_bank;
           }
-#else
-#line 2271
 #endif
         }
       }
@@ -2736,8 +2501,6 @@ private:
     }
     return fp_waited_.at(input);
   }
-#else
-#line 2304
 #endif
 
   // Fence admission in front of the banks, the counterpart of the hardware's
@@ -2757,7 +2520,6 @@ private:
       any_fence_ = any_fence_ || fence_head_.at(i);
       fired_.at(i) = false;
     }
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     // A fence drains at the shared level, and a CTA fence also at the level
     // that ends it; any other fence walks.
     any_drain_ = false;
@@ -2770,9 +2532,6 @@ private:
       walk_req_ = walk_req_ || (fence_head_.at(i) && !drain);
     }
     const bool walk_req = walk_req_;
-  #else
-    const bool walk_req = any_fence_ && !config_.fence_shared;
-  #endif
     for (uint32_t i = 0; i < n; ++i) {
       bool enable = false;
       switch (fence_state_) {
@@ -2801,7 +2560,6 @@ private:
       return pending;
     };
     switch (fence_state_) {
-  #ifdef VX_CFG_EXT_DLMEM_ENABLE
     case FenceLock::Idle:
       if (walk_req_) {
         fence_state_ = FenceLock::Flush;
@@ -2825,24 +2583,6 @@ private:
         DTN(3, "}" << std::endl);
       }
       break;
-  #else
-    case FenceLock::Idle:
-      if (any_fence_ && !config_.fence_shared) {
-        fence_state_ = FenceLock::Flush;
-        DT(3, simobject_->name() << " fence-walk");
-      } else if (any_fence_) {
-        // Only the fences waiting now: a later fence's earlier requests may
-        // still be accepted while this drain runs.
-        for (uint32_t i = 0; i < n; ++i) {
-          released_.at(i) = fence_head_.at(i);
-          drain_fwd_.at(i) = fwd_cnt_.at(i);
-        }
-        drain_phase_ = DrainPhase::Transit;
-        fence_state_ = FenceLock::Drain;
-        DT(3, simobject_->name() << " fence-drain");
-      }
-      break;
-  #endif
     case FenceLock::Flush:
       for (auto &bank : banks_) {
         bank->fence_walk_begin();
@@ -2967,14 +2707,6 @@ private:
     return true;
   }
 
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2779
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2669
-#else
-#line 2531
-#endif
-
   Cache *const simobject_;
   Config config_;
   params_t params_;
@@ -2989,11 +2721,9 @@ private:
   FenceLock  fence_state_;
   DrainPhase drain_phase_;
   bool       any_fence_;
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   bool       any_drain_ = false;
   bool       walk_req_ = false;
   std::vector<bool> drain_head_ = std::vector<bool>(config_.num_inputs, false);  // a fence head that drains
-#endif
   std::vector<bool> fence_head_;  // input head is a fence token
   std::vector<bool> admit_;       // input may pass to the banks this cycle
   std::vector<bool> fired_;       // input passed to the banks this cycle
@@ -3006,51 +2736,16 @@ private:
   std::vector<uint64_t> fp_sent_ = std::vector<uint64_t>(config_.num_inputs, 0); // per input: float atomics sent
   std::vector<uint32_t> fp_bank_ = std::vector<uint32_t>(config_.num_inputs, 0); // per input: bank of the last one
   std::vector<bool>     fp_waited_ = std::vector<bool>(config_.num_inputs, false); // per input: it waited on a hold
-#else
-#line 2559
 #endif
-#ifdef DXA_MBAR_ENABLE
+#ifdef VX_CFG_EXT_DXA_ENABLE
   bool powered_on_ = false;  // the power-on tag walk has started
-#elif defined(VX_CFG_EXT_FPAMO_ENABLE)
-#line 2704
-#else
-#line 2559
 #endif
 };
 
 ///////////////////////////////////////////////////////////////////////////////
 
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2822
-#elif (defined(DXA_MBAR_ENABLE))
-#line 2565
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2707
-#else
-#line 2562
-#endif
-
 Cache::Cache(const SimContext &ctx, const char *name, const Config &config)
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2824
-#elif (defined(DXA_MBAR_ENABLE))
-#line 2567
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2709
-#else
-#line 2564
-#endif
     : SimObject<Cache>(ctx, name), core_req_in(config.num_inputs, this), core_rsp_out(config.num_inputs, this), mem_req_out(config.mem_ports, this), mem_rsp_in(config.mem_ports, this), impl_(new Impl(this, config)) {}
-
-#if (defined(DXA_MBAR_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2825
-#elif (defined(DXA_MBAR_ENABLE))
-#line 2568
-#elif (defined(VX_CFG_EXT_DLMEM_ENABLE) && defined(VX_CFG_EXT_FPAMO_ENABLE)) || (defined(VX_CFG_EXT_FPAMO_ENABLE))
-#line 2710
-#else
-#line 2565
-#endif
 
 Cache::~Cache() {
   delete impl_;

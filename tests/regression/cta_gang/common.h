@@ -13,6 +13,9 @@ typedef struct {
   uint32_t bound;        // rendezvous polls before giving up
   uint32_t work;         // ALU iterations every thread runs first
   uint32_t tail_work;    // ALU iterations the last rank runs before it exits
+  uint64_t live_addr;    // 0, or 1 + cores words: blocks started, then blocks resident on each core
+  uint32_t wave;         // blocks of the first wave; each block waits until that many started
+  uint32_t hold;         // ALU iterations a block stays resident after the wave has met
 } gang_arg_t;
 
 #define REC_BLOCK    0  // blockIdx.x
@@ -25,6 +28,8 @@ typedef struct {
 #define REC_RUNS     7  // times the block ran (1 if it ran, without the A extension)
 #define REC_LMEM_OK  8  // 1 when the first and last words of the slice read back
 #define REC_POLLS    9  // rendezvous polls until the whole cluster arrived; 0 on a timeout
-#define REC_WORDS    10
+#define REC_LIVE     10 // blocks resident on the core when this one started, itself included
+#define REC_WAVE     11 // 1 + the polls until the first wave met; 0 on a timeout
+#define REC_WORDS    12
 
 #endif

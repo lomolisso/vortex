@@ -257,14 +257,6 @@ private:
     h.aux.aop   = noc_amo_code(req.op);
     h.aux.esize = log2ceil(size) - 1;
     h.aux.ekind = noc_amo_kind(req.op, req.flags.amo_unsigned);
-#ifndef VX_CFG_H100_SM_ENABLE
-    // The H100 SM path already sends the comparand this way.
-    if (req.op == MemOp::AMO_CAS) {
-      const uint32_t at = uint32_t(req.addr % packet_ref::LINE_SIZE) ^ (packet_ref::SECTOR_SIZE / 2);
-      for (uint32_t b = 0; b < size; ++b)
-        pkt->data.at(at + b) = uint8_t(req.amo_cmp >> (8 * b));
-    }
-#endif
     return pkt;
   }
 
@@ -390,12 +382,6 @@ private:
         const uint32_t size = 2u << h.aux.esize;
         first = first / size * size;
         req.flags.amo_unsigned = (h.aux.ekind == packet_ref::ELEM_UNSIGNED);
-#ifndef VX_CFG_H100_SM_ENABLE
-        if (req.op == MemOp::AMO_CAS) {
-          for (uint32_t b = 0; b < size; ++b)
-            req.amo_cmp |= uint64_t(req.data->at((first ^ (packet_ref::SECTOR_SIZE / 2)) + b)) << (8 * b);
-        }
-#endif
       }
       addr += first % NOC_HALF;
     }
@@ -510,11 +496,10 @@ public:
     send_ = NocReqSend::Create((name + "-req-send").c_str(), ports, [this](uint32_t p) {
       return req_.at(p).tx->quiet() && recv_.at(p)->Out.size() == 0;
     });
-    const uint32_t domain = SimPlatform::instance().build_domain();
     for (uint32_t p = 0; p < ports.size(); ++p) {
       auto id = std::to_string(p);
       open_.push_back(std::make_shared<NocOpen>());
-      req_.emplace_back(name + "-req" + id, req_cfg_, domain, domain);
+      req_.emplace_back(name + "-req" + id, req_cfg_);
       recv_.push_back(NocReqRecv::Create((name + "-req-recv" + id).c_str(), req_cfg_.credits[0], open_.at(p)));
       send_->Out.at(p).bind(&req_.at(p).tx->In.at(0));
       req_.at(p).rx->Out.at(0).bind(&recv_.at(p)->In);
@@ -525,11 +510,10 @@ public:
   NocMemPath& operator=(const NocMemPath&) = delete;
 
   void create_reply() {
-    const uint32_t domain = SimPlatform::instance().build_domain();
     for (uint32_t p = 0; p < ports_.size(); ++p) {
       auto id = std::to_string(p);
       rsp_send_.push_back(NocRspSend::Create((name_ + "-rsp-send" + id).c_str(), open_.at(p)));
-      rsp_.emplace_back(name_ + "-rsp" + id, rsp_cfg_, domain, domain);
+      rsp_.emplace_back(name_ + "-rsp" + id, rsp_cfg_);
       rsp_recv_.push_back(NocRspRecv::Create((name_ + "-rsp-recv" + id).c_str(), rsp_cfg_.credits[0], ports_.at(p)));
       rsp_send_.at(p)->Out.bind(&rsp_.at(p).tx->In.at(0));
       rsp_.at(p).rx->Out.at(0).bind(&rsp_recv_.at(p)->In);

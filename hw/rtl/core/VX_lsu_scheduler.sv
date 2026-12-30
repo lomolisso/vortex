@@ -87,11 +87,9 @@ module VX_lsu_scheduler import VX_gpu_pkg::*; #(
         assign client_if[i].rsp_valid = cli_rsp_valid[i];
         assign client_if[i].rsp_data  = cli_rsp_data[i];
         assign cli_rsp_ready[i] = client_if[i].rsp_ready;
-    `ifdef VX_CFG_EXT_MBAR_ENABLE
         // Consumed by the DLMEM translation ahead of the scheduler.
         `UNUSED_VAR (cli_req_data[i].is_async)
         `UNUSED_VAR (cli_req_data[i].mbar_addr)
-    `endif
     end
 
     if (NUM_CLIENTS == 1) begin : g_no_arb
@@ -206,11 +204,9 @@ module VX_lsu_scheduler import VX_gpu_pkg::*; #(
 
     wire                                       sched_req_queue_empty;
 
-`ifdef VX_CFG_H100_SM_ENABLE
     // Both LSU credit classes hold entries; the memory tag's id field is sized by the pool.
     `STATIC_ASSERT (`CLOG2(PENDING_SIZE + LSU_PEND_POOL - `VX_CFG_LSU_PENDING_SIZE) == `CLOG2(LSU_PEND_POOL),
         ("the LSU scheduler's pending table must fill the two-class pool's tag range"))
-`endif
     VX_mem_scheduler #(
         .INSTANCE_ID (`SFORMATF(("%s-memsched", INSTANCE_ID))),
         .CORE_REQS   (NUM_LANES),
@@ -222,11 +218,7 @@ module VX_lsu_scheduler import VX_gpu_pkg::*; #(
         .TAG_WIDTH   (SCHED_TAG_WIDTH),
         .CORE_QUEUE_SIZE (CORE_QUEUE_SIZE),
         .MEM_QUEUE_SIZE (MEM_QUEUE_SIZE),
-    `ifdef VX_CFG_H100_SM_ENABLE
         .PENDING_SIZE   (PENDING_SIZE + LSU_PEND_POOL - `VX_CFG_LSU_PENDING_SIZE),
-    `else
-        .PENDING_SIZE   (PENDING_SIZE),
-    `endif
         .UUID_WIDTH  (UUID_WIDTH),
         .RSP_PARTIAL (1),
         .MEM_OUT_BUF (0),

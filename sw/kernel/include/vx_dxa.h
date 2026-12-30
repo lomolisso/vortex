@@ -17,17 +17,13 @@
 #include <vx_intrinsics.h>
 #include <stdint.h>
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 #include <vx_mbar.h>
 #include <vx_dlmem.h>
 #include <dxa_meta.h>
 #ifdef __cplusplus
 #include <dxa_tmap.h>
 #endif
-#endif
-#if VX_CFG_H100_FE_ENABLED
 #include <vx_uniform.h>
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,13 +34,8 @@ extern "C" {
 
 // The UR-form opcode exists only on devices whose DXA completes on mbarriers;
 // a barrier-id-only DXA keeps the vector-operand form under the front end.
-#if VX_CFG_H100_FE_ENABLED && defined(VX_CFG_EXT_MBAR_ENABLE)
 #define __VX_DXA_UR_FORM 1
-#else
-#define __VX_DXA_UR_FORM 0
-#endif
 
-#if VX_CFG_H100_FE_ENABLED
 // One UR-form op (funct7 VX_FE_F7_DXA_UR) issued by any non-empty set of active
 // threads: the first active thread's operands go to UR0-UR3 (the 0x03 form's rs1
 // lanes 0-3) and UR4-UR7 (its rs2 lanes 0-3) in the op's own asm block.
@@ -59,7 +50,6 @@ extern "C" {
 #define __VX_DXA_UR_TMAP(op, map) __asm__ volatile (                                           \
     VX_UASM_R2UR(0, "%0") ".insn r 0x0b, 7, " VX_UASM_STR(VX_FE_F7_DXA_UR) ", x0, x0, x" #op "\n\t" \
     :: "r"(map) : "memory")
-#endif
 
 // Packed launch metadata:
 // meta[3:0]   = descriptor slot (up to 16 descriptors)
@@ -103,7 +93,7 @@ inline void vx_dxa_issue_1d_wg(uint32_t desc_slot,
                                 uint32_t coord0) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)0u,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)0u,
               0, 0, 0, 0);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -126,7 +116,7 @@ inline void vx_dxa_issue_2d_wg(uint32_t desc_slot,
                                 uint32_t coord1) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               0, 0, 0, 0);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -150,7 +140,7 @@ inline void vx_dxa_issue_3d_wg(uint32_t desc_slot,
                                 uint32_t coord2) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)coord2, (size_t)0u, (size_t)0u, (size_t)0u);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -178,7 +168,7 @@ inline void vx_dxa_issue_4d_wg(uint32_t desc_slot,
                                 uint32_t coord3) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)coord2, (size_t)coord3, (size_t)0u, (size_t)0u);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -207,7 +197,7 @@ inline void vx_dxa_issue_5d_wg(uint32_t desc_slot,
                                 uint32_t coord4) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)coord2, (size_t)coord3, (size_t)coord4, (size_t)0u);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -226,7 +216,6 @@ inline void vx_dxa_issue_5d_wg(uint32_t desc_slot,
 #endif
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // mbarrier completion, like a TMA load with .mbarrier::complete_tx::bytes:
 // once the box (tile0 x .. x tile4 x elem_bytes, out-of-bounds fill
 // included) has landed, the engine applies complete_tx(box bytes) to `mbar`,
@@ -326,20 +315,8 @@ inline void vx_dxa_issue_5d_mbar_cluster(uint32_t desc_slot, uint64_t* mbar, voi
 // order earlier stores to it with vx_fence_proxy_async(). Same issue rules as
 // the tensor issue: rs1 = wgather(dst, mbar, src, size), funct3 = 1.
 inline void vx_dxa_bulk_copy(void* dst, const void* src, uint32_t size, uint64_t* mbar) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(1, (size_t)(uintptr_t)dst, (size_t)(uintptr_t)mbar, (size_t)(uintptr_t)src, (size_t)size,
               0, 0, 0, 0);
-#else
-  const size_t a0 = vx_wgather((size_t)(uintptr_t)dst,
-                               (size_t)(uintptr_t)mbar,
-                               (size_t)(uintptr_t)src,
-                               (size_t)size);
-  __asm__ volatile (
-      ".insn r %0, 1, %1, x0, %2, x0\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(a0)
-      : "memory");
-#endif
 }
 
 // fence.proxy.async: holds the warp until its earlier stores to local memory
@@ -372,25 +349,8 @@ inline size_t __vx_dxa_pair(int32_t lo, int32_t hi) {
 inline void __vx_dxa_tload(uint32_t ctl, void* dst, uint64_t* mbar,
                            int32_t c0, int32_t c1, int32_t c2, int32_t c3, int32_t c4,
                            uint32_t o1, uint32_t o2, uint32_t o3, uint32_t cta_mask) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(2, (size_t)(uintptr_t)dst, (size_t)(uintptr_t)mbar, __vx_dxa_pair(c0, c1), __vx_dxa_pair(c2, c3),
               ((size_t)ctl << 32) | (size_t)(uint32_t)c4, ((size_t)(o3 & 0xFFFFu) << 48) | ((size_t)(o2 & 0xFFFFu) << 32) | ((size_t)(o1 & 0xFFFFu) << 16) | (size_t)(cta_mask & 0xFFFFu), (size_t)0, (size_t)0);
-#else
-  const size_t a0 = vx_wgather((size_t)(uintptr_t)dst,
-                               (size_t)(uintptr_t)mbar,
-                               __vx_dxa_pair(c0, c1),
-                               __vx_dxa_pair(c2, c3));
-  const size_t a1 = vx_wgather(((size_t)ctl << 32) | (size_t)(uint32_t)c4,
-                               ((size_t)(o3 & 0xFFFFu) << 48) | ((size_t)(o2 & 0xFFFFu) << 32)
-                                 | ((size_t)(o1 & 0xFFFFu) << 16) | (size_t)(cta_mask & 0xFFFFu),
-                               (size_t)0,
-                               (size_t)0);
-  __asm__ volatile (
-      ".insn r %0, 2, %1, x0, %2, %3\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(a0), "r"(a1)
-      : "memory");
-#endif
 }
 
 inline void vx_dxa_load_1d(uint32_t slot, void* dst, uint64_t* mbar, int32_t c0) {
@@ -584,57 +544,23 @@ inline void vx_dxa_prefetch_im2col_5d(uint32_t slot, int32_t c0, int32_t c1, int
 // of 16 and `gsrc` and `dst` are 16-byte aligned.
 // funct3 = 3: rs1 = wgather(dst, mbar, gsrc, size), rs2 = x0 or wgather(0, cta_mask, 0, 0).
 inline void vx_dxa_bulk_load(void* dst, const void* gsrc, uint32_t size, uint64_t* mbar) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(3, (size_t)(uintptr_t)dst, (size_t)(uintptr_t)mbar, (size_t)(uintptr_t)gsrc, (size_t)size,
               0, 0, 0, 0);
-#else
-  const size_t a0 = vx_wgather((size_t)(uintptr_t)dst,
-                               (size_t)(uintptr_t)mbar,
-                               (size_t)(uintptr_t)gsrc,
-                               (size_t)size);
-  __asm__ volatile (
-      ".insn r %0, 3, %1, x0, %2, x0\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(a0)
-      : "memory");
-#endif
 }
 
 // .multicast::cluster: lands in every rank set in `cta_mask` at the
 // block-relative offsets of the issuer's local `dst` and `mbar`.
 inline void vx_dxa_bulk_load_multicast(void* dst, const void* gsrc, uint32_t size, uint64_t* mbar,
                                        uint16_t cta_mask) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(3, (size_t)(uintptr_t)dst, (size_t)(uintptr_t)mbar, (size_t)(uintptr_t)gsrc, (size_t)size,
               (size_t)0, (size_t)cta_mask, (size_t)0, (size_t)0);
-#else
-  const size_t a0 = vx_wgather((size_t)(uintptr_t)dst,
-                               (size_t)(uintptr_t)mbar,
-                               (size_t)(uintptr_t)gsrc,
-                               (size_t)size);
-  const size_t a1 = vx_wgather((size_t)0, (size_t)cta_mask, (size_t)0, (size_t)0);
-  __asm__ volatile (
-      ".insn r %0, 3, %1, x0, %2, %3\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(a0), "r"(a1)
-      : "memory");
-#endif
 }
 
 // cp.async.bulk.prefetch.L2.global: reads [gsrc, gsrc + size) into the L2.
 // funct3 = 4: rs1 = wgather(0, 0, gsrc, size), rs2 = x0.
 inline void vx_dxa_prefetch_l2(const void* gsrc, uint32_t size) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(4, (size_t)0, (size_t)0, (size_t)(uintptr_t)gsrc, (size_t)size,
               0, 0, 0, 0);
-#else
-  const size_t a0 = vx_wgather((size_t)0, (size_t)0, (size_t)(uintptr_t)gsrc, (size_t)size);
-  __asm__ volatile (
-      ".insn r %0, 4, %1, x0, %2, x0\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(a0)
-      : "memory");
-#endif
 }
 
 // TMA stores and reductions, PTX cp.async.bulk{,.tensor}.global.shared::cta,
@@ -647,7 +573,7 @@ inline void vx_dxa_prefetch_l2(const void* gsrc, uint32_t size) {
 // vx_bulk_wait_group_read<N>() has released the group, and the writes are
 // performed once vx_bulk_wait_group<N>() has; a later generic load of them
 // also needs vx_fence_proxy_async_global(). Groups are tracked per warp.
-// The writes bypass the issuing SM's L1: on the H100 SM path the write-form
+// The writes bypass the issuing SM's L1: the write-form
 // wait is followed by vx_l1_inval(), as ptxas follows it with CCTL.IVALL, so
 // no stale line of the destination survives it; the .read form invalidates
 // nothing.
@@ -664,18 +590,8 @@ inline uint32_t vx_dxa_st_ctl(uint32_t kind, uint32_t op, uint32_t type, uint32_
 }
 
 inline void __vx_dxa_store(uint32_t ctl, const void* src, size_t a1, size_t a2, size_t a3, int32_t c4) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(5, (size_t)(uintptr_t)src, a1, a2, a3,
               ((size_t)ctl << 32) | (size_t)(uint32_t)c4, (size_t)0, (size_t)0, (size_t)0);
-#else
-  const size_t r1 = vx_wgather((size_t)(uintptr_t)src, a1, a2, a3);
-  const size_t r2 = vx_wgather(((size_t)ctl << 32) | (size_t)(uint32_t)c4, (size_t)0, (size_t)0, (size_t)0);
-  __asm__ volatile (
-      ".insn r %0, 5, %1, x0, %2, %3\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(r1), "r"(r2)
-      : "memory");
-#endif
 }
 
 inline void __vx_dxa_store_tensor(uint32_t ctl, const void* src, int32_t c0, int32_t c1, int32_t c2, int32_t c3,
@@ -846,9 +762,7 @@ inline void vx_bulk_commit_group(void) {
 inline void vx_bulk_wait_all(void) {
   vx_bulk_commit_group();
   __asm__ volatile (".insn r %0, 6, %1, x0, x1, x0" :: "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7) : "memory");
-#ifdef VX_CFG_H100_SM_ENABLE
   vx_l1_inval();
-#endif
 }
 
 // fence.proxy.async.global: vx_fence_proxy_async(), and the warp's earlier
@@ -862,7 +776,6 @@ inline void vx_fence_proxy_async_global(void) {
 inline void vx_fence_proxy_async_all(void) {
   __asm__ volatile (".insn r %0, 7, 1, x0, x2, x0" :: "i"(RISCV_CUSTOM2) : "memory");
 }
-#endif // VX_CFG_EXT_MBAR_ENABLE
 
 // Multicast DXA issues read GMEM once and replay SMEM writes to multiple
 // CTAs within the same SM core.
@@ -875,7 +788,7 @@ inline void vx_dxa_issue_1d_multicast_wg(uint32_t desc_slot,
                                           uint32_t cta_mask) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)0u,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)0u,
               (size_t)0, (size_t)0, (size_t)0, (size_t)cta_mask);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -903,7 +816,7 @@ inline void vx_dxa_issue_2d_multicast_wg(uint32_t desc_slot,
                                           uint32_t cta_mask) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)0, (size_t)0, (size_t)0, (size_t)cta_mask);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -932,7 +845,7 @@ inline void vx_dxa_issue_3d_multicast_wg(uint32_t desc_slot,
                                           uint32_t cta_mask) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)coord2, (size_t)0, (size_t)0, (size_t)cta_mask);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -962,7 +875,7 @@ inline void vx_dxa_issue_4d_multicast_wg(uint32_t desc_slot,
                                           uint32_t cta_mask) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)coord2, (size_t)coord3, (size_t)0, (size_t)cta_mask);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -993,7 +906,7 @@ inline void vx_dxa_issue_5d_multicast_wg(uint32_t desc_slot,
                                           uint32_t cta_mask) {
   const uint32_t meta = vx_dxa_pack_meta(desc_slot, barrier_id);
 #if __VX_DXA_UR_FORM
-  __VX_DXA_UR(0, (uint32_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
+  __VX_DXA_UR(0, (size_t)(uintptr_t)smem_addr, (size_t)meta, (size_t)coord0, (size_t)coord1,
               (size_t)coord2, (size_t)coord3, (size_t)coord4, (size_t)cta_mask);
 #else
   const uint32_t a0 = (uint32_t)vx_wgather((size_t)(uintptr_t)smem_addr,
@@ -1012,7 +925,6 @@ inline void vx_dxa_issue_5d_multicast_wg(uint32_t desc_slot,
 #endif
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // Cluster multicast, like cp.async.bulk.tensor.shared::cluster with
 // .multicast::cluster and .mbarrier::complete_tx::bytes: one read of the box,
 // landing in every block of the issuer's cluster whose rank r has bit r set in
@@ -1052,7 +964,6 @@ inline void vx_dxa_issue_5d_mbar_multicast(uint32_t desc_slot, uint64_t* mbar, v
   vx_dxa_issue_5d_multicast_wg(desc_slot, __vx_dxa_mbar_payload(mbar), smem_addr,
                                coord0, coord1, coord2, coord3, coord4, cta_mask);
 }
-#endif // VX_CFG_EXT_MBAR_ENABLE
 
 #ifdef __cplusplus
 }
@@ -1227,7 +1138,6 @@ private:
   vortex::group_barrier&  group_bar_;
 };
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 // ════════════════════════════════════════════════════════════════════════
 //  C++ helper API — vortex::dxa_multicast_cluster_Nd
 //
@@ -1322,13 +1232,12 @@ public:
                                      coord3, coord4);
   }
 };
-#endif // VX_CFG_EXT_MBAR_ENABLE
 
 } // namespace vortex
 
 #endif // __cplusplus
 
-#if defined(__cplusplus) && defined(VX_CFG_EXT_MBAR_ENABLE)
+#ifdef __cplusplus
 // cp.async.bulk.wait_group N: holds the warp until every committed group of
 // the warp but the N most recent has its writes performed; operations not
 // yet committed are not waited for. N >= DXA_BG_GROUPS returns at once.
@@ -1337,9 +1246,7 @@ inline void vx_bulk_wait_group() {
   static_assert(N < 32, "wait_group N is 0-31");
   __asm__ volatile (".insn r %0, 6, %1, x0, x1, x%2" :: "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "i"(N)
                     : "memory");
-#ifdef VX_CFG_H100_SM_ENABLE
   vx_l1_inval();
-#endif
 }
 
 // cp.async.bulk.wait_group.read N: the same, until the groups' sources have been read.
@@ -1351,7 +1258,7 @@ inline void vx_bulk_wait_group_read() {
 }
 #endif
 
-#if defined(__cplusplus) && defined(VX_CFG_EXT_MBAR_ENABLE)
+#ifdef __cplusplus
 // ════════════════════════════════════════════════════════════════════════
 //  Tensor maps in memory (PTX §5.5.8, the CUtensorMap model)
 //
@@ -1372,25 +1279,8 @@ inline void vx_bulk_wait_group_read() {
 inline void __vx_dxa_tload_map(uint32_t ctl, const vx_tensor_map_t* map, void* dst, uint64_t* mbar,
                                int32_t c0, int32_t c1, int32_t c2, int32_t c3, int32_t c4,
                                uint32_t o1, uint32_t o2, uint32_t o3, uint32_t cta_mask) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(2, (size_t)(uintptr_t)dst, (size_t)(uintptr_t)mbar, __vx_dxa_pair(c0, c1), __vx_dxa_pair(c2, c3),
               ((size_t)(ctl | (1u << DXA_TL_CTL_MAP_LSB)) << 32) | (size_t)(uint32_t)c4, ((size_t)(o3 & 0xFFFFu) << 48) | ((size_t)(o2 & 0xFFFFu) << 32) | ((size_t)(o1 & 0xFFFFu) << 16) | (size_t)(cta_mask & 0xFFFFu), (size_t)(uintptr_t)map, (size_t)0);
-#else
-  const size_t a0 = vx_wgather((size_t)(uintptr_t)dst,
-                               (size_t)(uintptr_t)mbar,
-                               __vx_dxa_pair(c0, c1),
-                               __vx_dxa_pair(c2, c3));
-  const size_t a1 = vx_wgather(((size_t)(ctl | (1u << DXA_TL_CTL_MAP_LSB)) << 32) | (size_t)(uint32_t)c4,
-                               ((size_t)(o3 & 0xFFFFu) << 48) | ((size_t)(o2 & 0xFFFFu) << 32)
-                                 | ((size_t)(o1 & 0xFFFFu) << 16) | (size_t)(cta_mask & 0xFFFFu),
-                               (size_t)(uintptr_t)map,
-                               (size_t)0);
-  __asm__ volatile (
-      ".insn r %0, 2, %1, x0, %2, %3\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(a0), "r"(a1)
-      : "memory");
-#endif
 }
 
 inline void vx_dxa_load_1d(const vx_tensor_map_t* map, void* dst, uint64_t* mbar, int32_t c0) {
@@ -1583,19 +1473,8 @@ inline void vx_dxa_prefetch_im2col_5d(const vx_tensor_map_t* map, int32_t c0, in
 
 inline void __vx_dxa_store_tensor_map(uint32_t ctl, const vx_tensor_map_t* map, const void* src, int32_t c0,
                                       int32_t c1, int32_t c2, int32_t c3, int32_t c4) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR(5, (size_t)(uintptr_t)src, __vx_dxa_pair(c0, c1), __vx_dxa_pair(c2, c3), (size_t)0,
               ((size_t)(ctl | (1u << DXA_ST_CTL_MAP_LSB)) << 32) | (size_t)(uint32_t)c4, (size_t)(uintptr_t)map, (size_t)0, (size_t)0);
-#else
-  const size_t r1 = vx_wgather((size_t)(uintptr_t)src, __vx_dxa_pair(c0, c1), __vx_dxa_pair(c2, c3), (size_t)0);
-  const size_t r2 = vx_wgather(((size_t)(ctl | (1u << DXA_ST_CTL_MAP_LSB)) << 32) | (size_t)(uint32_t)c4,
-                               (size_t)(uintptr_t)map, (size_t)0, (size_t)0);
-  __asm__ volatile (
-      ".insn r %0, 5, %1, x0, %2, %3\n\t"
-      :
-      : "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(r1), "r"(r2)
-      : "memory");
-#endif
 }
 
 inline void vx_dxa_store_1d(const vx_tensor_map_t* map, const void* src, int32_t c0) {
@@ -1664,12 +1543,7 @@ inline void vx_dxa_reduce_im2col_5d(const vx_tensor_map_t* map, const void* src,
 // prefetch{.param,.const,.global}.tensormap [map]: brings the map into the
 // descriptor cache; the warp does not wait. funct3 7, rs1 = map, rs2 field 0.
 inline void vx_prefetch_tensormap(const vx_tensor_map_t* map) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR_TMAP(0, map);
-#else
-  __asm__ volatile (".insn r %0, 7, %1, x0, %2, x0"
-                    :: "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(map) : "memory");
-#endif
 }
 
 // fence.proxy.tensormap::generic.acquire.{cta,cluster,gpu,sys} [map], 128:
@@ -1677,12 +1551,7 @@ inline void vx_prefetch_tensormap(const vx_tensor_map_t* map) {
 // operations (and its block's, after a block barrier) read it again. Each
 // block that uses a rewritten map acquires it itself. rs2 field 1.
 inline void vx_fence_proxy_tensormap_acquire(const vx_tensor_map_t* map) {
-#if VX_CFG_H100_FE_ENABLED
   __VX_DXA_UR_TMAP(1, map);
-#else
-  __asm__ volatile (".insn r %0, 7, %1, x0, %2, x1"
-                    :: "i"(VX_DXA_EXT_OPCODE), "i"(VX_DXA_FUNCT7), "r"(map) : "memory");
-#endif
 }
 
 // fence.proxy.tensormap::generic.release.{cta,cluster,gpu,sys}: the warp's
@@ -1737,6 +1606,6 @@ inline void vx_tensormap_replace_swizzle_mode(vx_tensor_map_t* map, uint32_t v) 
 inline void vx_tensormap_replace_fill_mode(vx_tensor_map_t* map, uint32_t v) {
   vortex::dxa_tmap::replace_fill_mode(map->w, v);
 }
-#endif // __cplusplus && VX_CFG_EXT_MBAR_ENABLE
+#endif
 
 #endif // __VX_DXA_H__

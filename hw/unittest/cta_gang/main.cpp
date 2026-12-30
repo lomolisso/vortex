@@ -60,11 +60,7 @@
 #include "VVX_cta_gang_top.h"
 #include "VX_config.h"
 #include "dlmem_ref.h"
-#ifdef VX_CFG_H100_SM_ENABLE
 #include "smem_carveout.h"
-#else
-#line 62
-#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -131,18 +127,12 @@ constexpr uint32_t NT          = VX_CFG_NUM_THREADS;
 constexpr uint32_t MAXC        = VX_CFG_DLMEM_MAX_CLUSTER;
 constexpr uint32_t LMEM_LOG    = VX_CFG_LMEM_LOG_SIZE;
 constexpr uint32_t LMEM_SIZE   = 1u << LMEM_LOG;
-#ifdef VX_CFG_H100_SM_ENABLE
 constexpr uint32_t BLOCK_ALIGN = VX_CFG_LMEM_SLOT_ALIGN;
-#else
-#line 129
-constexpr uint32_t BLOCK_ALIGN = VX_CFG_MEM_BLOCK_SIZE;
-#line 129
-#endif
 constexpr uint32_t NUM_GANGS   = VX_CFG_DLMEM_NUM_GANGS;
 // shortest interval between two committed placements of clusters of 1 in one launch
 static uint64_t g_min_place_gap = ~0ull;
 // the GPC boundary between the admission and the gang table, as Vortex.sv composes them
-constexpr uint32_t BD          = VX_CFG_H100_ORG_ENABLED ? VX_CFG_DOMAIN_BOUNDARY_DELAY : 0;
+constexpr uint32_t BD          = VX_CFG_DOMAIN_BOUNDARY_DELAY;
 constexpr uint32_t CORE_W      = c_up(c_clog2(NCC));
 constexpr uint32_t NW_W        = c_up(c_clog2(NW));
 constexpr uint32_t K_W         = c_clog2(MAXC + 1);
@@ -158,9 +148,6 @@ static Cfg make_cfg() {
   Cfg c = {NCC, NW, NT, MAXC, LMEM_LOG, NUM_GANGS, SOCKET_SIZE, NUM_SOCKETS, 0, 0};
   c.nslots           = VX_CFG_MAX_CTAS_PER_SM;
   c.max_cluster_ctas = VX_CFG_MAX_CTAS_PER_SM_CLUSTER;
-#ifdef VX_CFG_CLUSTER_PLACEMENT_H100
-  c.policy           = PLACE_H100;
-#endif
   return c;
 }
 static const Cfg CFG = make_cfg();
@@ -427,21 +414,15 @@ public:
           if (id_free && (!failed_ || dirty_)) {
             start = true;
             uint32_t W = warps_of(head->block_size, NT);
-#ifdef VX_CFG_H100_SM_ENABLE
             uint32_t U = smem_usable_slots(VX_CFG_SMEM_PER_SM_MAX, head->stride, slots(CFG), smem_carve_cfg());
-#else
-#line 419
-            uint32_t U = usable_slots(CFG, head->stride);
-#line 419
-#endif
             Mirror s = m_;
-            ok_ = place_gpc(CFG, s, K, W, U, members_);
+            ok_ = place(CFG, s, K, W, U, members_);
             fail_step_ = K;
             if (!ok_) {
               for (uint32_t kk = 1; kk <= K; ++kk) {
                 Mirror t = m_;
                 std::vector<Peer> tmp;
-                if (!place_gpc(CFG, t, kk, W, U, tmp)) {
+                if (!place(CFG, t, kk, W, U, tmp)) {
                   fail_step_ = kk - 1;
                   break;
                 }
@@ -466,7 +447,6 @@ public:
           m_.free[p.core] &= ~(uint64_t(1) << p.slot);
           m_.used[p.core] += w_;
         }
-        m_.rr = (members_.back().core + 1) % NCC;
         if (k_ > 1) {
           int id = alloc(a_, k_);
           if (id < 0) {

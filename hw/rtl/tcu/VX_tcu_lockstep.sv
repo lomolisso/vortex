@@ -13,8 +13,6 @@
 
 `include "VX_define.vh"
 
-`ifdef VX_CFG_TCU_WGMMA_ENABLE
-
 // CTA lockstep gate for the shared VX_tcu_tbuf bbuf.
 //
 // The shared bbuf assumes single-CTA occupancy across all blocks. A new
@@ -152,4 +150,3 @@ module VX_tcu_lockstep import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
 endmodule
 
-`endif // VX_CFG_TCU_WGMMA_ENABLE

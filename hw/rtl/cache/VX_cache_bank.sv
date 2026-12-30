@@ -1324,6 +1324,15 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
 
     assign mreq_queue_pop = mem_req_valid && mem_req_ready;
 
+    // The last-level cache executes the atomic itself: what it sends on is a plain
+    // fill or write, and the memory has no atomic unit.
+    wire [`UP(MEM_ATTR_WIDTH)-1:0] mreq_queue_attr;
+    if ((AMO_ENABLE != 0) && (IS_LLC != 0)) begin : g_mreq_attr_llc
+        assign mreq_queue_attr = stC.req.attr & ~(`UP(MEM_ATTR_WIDTH)'({AMO_REQ_BITS{1'b1}}) << MEM_ATTR_AMO_OFFS);
+    end else begin : g_mreq_attr
+        assign mreq_queue_attr = stC.req.attr;
+    end
+
     VX_fifo_queue #(
         .DATAW    (1 + `CS_LINE_SECTOR_ADDR_WIDTH + SECTOR_SIZE + `CS_SECTOR_WIDTH + MEM_TAG_WIDTH + `UP(MEM_ATTR_WIDTH)),
         .DEPTH    (MREQ_QUEUE_SIZE),
@@ -1334,7 +1343,7 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
         .reset    (reset),
         .push     (mreq_queue_push),
         .pop      (mreq_queue_pop),
-        .data_in  ({mreq_queue_rw, mreq_queue_addr, mreq_queue_byteen, mreq_queue_data, mreq_queue_tag, stC.req.attr}),
+        .data_in  ({mreq_queue_rw, mreq_queue_addr, mreq_queue_byteen, mreq_queue_data, mreq_queue_tag, mreq_queue_attr}),
         .data_out ({mem_req_rw, mem_req_addr, mem_req_byteen, mem_req_data, mem_req_tag, mem_req_attr}),
         .empty    (mreq_queue_empty),
         .alm_full (mreq_queue_alm_full),

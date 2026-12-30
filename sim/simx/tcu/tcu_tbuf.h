@@ -14,11 +14,7 @@
 #pragma once
 
 #include "types.h"
-#ifdef VX_CFG_TCU_H100_ENABLE
 #include "tcu_h100.h"
-#else
-#line 16
-#endif
 
 namespace vortex {
 
@@ -29,9 +25,6 @@ namespace vortex {
 //
 //   abuf × Q   per-block A-tile line cache (one per warp lane)
 //   bbuf × 1   shared B-tile line cache (TB-shared across all Q blocks)
-//
-// Sparse metadata is preloaded into the TcuUnit's per-warp `sparse_meta_`
-// SRAM via TCU_LD ahead of the MMA dispatch; it does not flow through this buffer.
 //
 // All line caches are address-keyed. The consumer (TcuUnit) plans the set
 // of line addresses each cache should fetch for the current WGMMA, waits
@@ -45,23 +38,9 @@ public:
   // (abuf × Q, bbuf × 1) into one bank-row request channel.
   SimChannel<MemReq> lmem_req_out;
   SimChannel<MemRsp> lmem_rsp_in;
-#ifdef VX_CFG_H100_SM_ENABLE
 
-  // The local-memory inputs the buffers take. A read fetches a whole port row
-  // in one cycle as the RTL does, its 64-B blocks after the first on the
-  // adjacent inputs below; the TCU_H100 buffers read through one input.
-#ifdef VX_CFG_TCU_H100_ENABLE
+  // The local-memory inputs the buffers take.
   static constexpr uint32_t LMEM_PORTS = 1;
-#else
-  static constexpr uint32_t LMEM_PORTS =
-      (VX_CFG_LMEM_PORT_BYTES > VX_CFG_MEM_BLOCK_SIZE)
-          ? (VX_CFG_LMEM_PORT_BYTES / VX_CFG_MEM_BLOCK_SIZE) : 1;
-  std::vector<SimChannel<MemReq>> lmem_row_req_out;
-  std::vector<SimChannel<MemRsp>> lmem_row_rsp_in;
-#endif
-#else
-#line 42
-#endif
 
   TcuTbuf(const SimContext& ctx, const char* name);
   virtual ~TcuTbuf();
@@ -81,13 +60,11 @@ public:
 
   // Total LMEM port-cycles issued since last reset (perf counter).
   uint64_t reads() const;
-#ifdef VX_CFG_TCU_H100_ENABLE
 
+#ifdef VX_CFG_EXT_TCU_ENABLE
   // The descriptor-addressed buffers that replace the line caches.
   TcuH100Bufs& h100() { return h100_; }
   const TcuH100Bufs& h100() const { return h100_; }
-#else
-#line 61
 #endif
 
 protected:
@@ -97,10 +74,8 @@ protected:
 private:
   class Impl;
   Impl* impl_;
-#ifdef VX_CFG_TCU_H100_ENABLE
+#ifdef VX_CFG_EXT_TCU_ENABLE
   TcuH100Bufs h100_;
-#else
-#line 69
 #endif
 
   friend class SimObject<TcuTbuf>;

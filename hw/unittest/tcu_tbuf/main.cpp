@@ -56,7 +56,7 @@ static_assert(VX_CFG_NUM_TCU_BLOCKS == 4, "tcu_tbuf bench: 4 blocks");
 constexpr int NB          = VX_CFG_NUM_TCU_BLOCKS;
 constexpr int LMEM_LOG    = VX_CFG_LMEM_LOG_SIZE;
 constexpr uint32_t LMEM_SIZE = 1u << LMEM_LOG;
-constexpr int ROW_BYTES   = VX_CFG_LMEM_NUM_BANKS * (VX_CFG_XLEN / 8);
+constexpr int ROW_BYTES   = VX_CFG_LMEM_PORT_BYTES;
 constexpr int ROW_WORDS   = ROW_BYTES / 4;
 constexpr int TC_M = 8, TC_N = 4, FEDP_K = 4;
 constexpr int A_LANES = TC_M * FEDP_K;    // rs1 words per block

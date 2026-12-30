@@ -592,11 +592,11 @@ __kernel void red_k(bulk_arg_t* __UNIFORM__ arg) {
   finish(arg, b, tid, nthr, err, tries);
 }
 
-// -g rcloc (and -x rcclu): GK_RCWIN through local pointers. The cluster runs
-// on one core; rank r addresses rank q = (r + 1) % K's destination and
+// -g rcloc (and -x rcclu): GK_RCWIN through local pointers. With -g rcloc the
+// cluster runs on one core; rank r addresses rank q = (r + 1) % K's destination and
 // mbarrier at its own local base plus (slot q - slot r) block strides, the
-// slots read from the blocks' records. -x rcclu: rank 0 reduces into the
-// first slot of the core outside its cluster.
+// slots read from the blocks' records. -x rcclu: the cluster is
+// spread over cores and rank 0 reduces into another slot of its own core.
 __kernel void redl_k(bulk_arg_t* __UNIFORM__ arg) {
   const uint32_t tid  = threadIdx.x;
   const uint32_t nthr = blockDim.x;

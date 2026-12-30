@@ -5,7 +5,6 @@
 category: amo
 defaults:
   configs: "-DVX_CFG_EXT_A_ENABLE"
-  xlen: [32, 64]
   tier: smoke
   touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lsu_slice.sv,
             hw/rtl/VX_gpu_pkg.sv, hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_socket.sv,
@@ -18,10 +17,12 @@ tests:
     dir: tests/riscv/isa
     target: "run-{driver}-{xlen}a"
     drivers: [simx, rtlsim]
-  # Single-core L1 = LLC. Default config (4 warps x 4 threads = 16 harts).
+    configs+: "-DVX_CFG_L2_ENABLE"
+  # One core: its L2 executes the atomics. Default config (4 warps x 32 threads = 128 harts).
   - id: base
     app: amo
     drivers: [simx, rtlsim]
+    shape: {l2cache: true}
   # Native compare-and-swap. The cas_ladder case is compiled out when the
   # extension is off, which is the default, so without this spec nothing
   # exercises the compare-and-swap datapath at all.
@@ -29,6 +30,7 @@ tests:
     app: amo
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_ZACAS_ENABLE"
+    shape: {l2cache: true}
   # Compare-and-swap whose comparand is not zero, hit and miss, per hart:
   # amocas.w, and amocas.d at RV64, on global and on local memory. The
   # cas_ladder races compare against 0 only, which a comparand dropped on the
@@ -40,6 +42,7 @@ tests:
     args: "-t cas-global"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/VX_gpu_pkg.sv,
               sim/simx/amo, sim/simx/mem, tests/regression/amo]
+    shape: {l2cache: true}
   - id: cas-local
     app: amo
     drivers: [simx, rtlsim]
@@ -50,20 +53,13 @@ tests:
   # Fewer LSU lanes than threads, so a warp's request is split into packets and
   # threads a lane-width apart ride the same LSU lane. Each must still hold its
   # own LR/SC reservation.
-  - id: lsu-lanes2
+  - id: lsu-lanes16
     app: amo
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_NUM_LSU_LANES=2"
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lane_dispatch.sv,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/VX_gpu_pkg.sv, sim/simx/amo, sim/simx/mem]
-  # The same split made at dispatch: a SIMD width below the thread count
-  # narrows the LSU lanes with every other unit's.
-  - id: simd2
-    app: amo
-    drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_SIMD_WIDTH=2"
-    touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lane_dispatch.sv,
-              hw/rtl/core/VX_lsu_slice.sv, hw/rtl/VX_gpu_pkg.sv, sim/simx/amo, sim/simx/mem]
+    shape: {l2cache: true}
   # Local-memory atomics racing DXA tile writes on the same banks: a DXA beat
   # landing inside an atomic's read-modify-write must not drop its write-back.
   - id: lmem-dma
@@ -95,7 +91,7 @@ tests:
   - id: lmem-2blocks
     app: amo
     drivers: [simx, rtlsim]
-    shape: {warps: 32, threads: 8}
+    shape: {warps: 32, threads: 16}
     args: "-n8 -tlrsc_lmem"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/libs/VX_stream_xbar.sv, hw/rtl/libs/VX_stream_arb.sv,
@@ -109,7 +105,7 @@ tests:
   - id: lmem-fairness
     app: lmem_fairness
     drivers: [simx, rtlsim]
-    shape: {warps: 32, threads: 8}
+    shape: {warps: 32, threads: 16}
     touches: [hw/rtl/mem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv,
               hw/rtl/libs/VX_stream_xbar.sv, hw/rtl/libs/VX_stream_arb.sv,
               hw/rtl/libs/VX_generic_arbiter.sv, hw/rtl/libs/VX_rr_arbiter.sv,
@@ -117,16 +113,7 @@ tests:
   - id: lmem-fairness-4blocks
     app: lmem_fairness
     drivers: [simx, rtlsim]
-    shape: {warps: 64, threads: 4}
-    tier: full
-    touches: [hw/rtl/mem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/libs/VX_stream_xbar.sv, hw/rtl/libs/VX_stream_arb.sv,
-              hw/rtl/libs/VX_generic_arbiter.sv, hw/rtl/libs/VX_rr_arbiter.sv,
-              hw/rtl/VX_gpu_pkg.sv, sim/simx/mem, sim/simx/types.h]
-  - id: lmem-fairness-flat
-    app: lmem_fairness
-    drivers: [simx, rtlsim]
-    shape: {warps: 32, threads: 4}
+    shape: {warps: 64, threads: 16}
     tier: full
     touches: [hw/rtl/mem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv,
               hw/rtl/libs/VX_stream_xbar.sv, hw/rtl/libs/VX_stream_arb.sv,
@@ -142,46 +129,32 @@ tests:
     touches: [hw/rtl/mem, hw/rtl/cache, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/VX_gpu_pkg.sv, sim/simx/amo, sim/simx/mem,
               tests/regression/amo]
-  # Write-back D-cache variants (rtlsim only in the legacy suite).
-  - id: wb-dirtybytes0
-    app: amo
-    drivers: [rtlsim]
-    configs+: "-DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_DIRTYBYTES=0 -DVX_CFG_DCACHE_NUM_WAYS=4"
-  - id: wb-dirtybytes1
-    app: amo
-    drivers: [rtlsim]
-    configs+: "-DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_DIRTYBYTES=1 -DVX_CFG_DCACHE_NUM_WAYS=4"
-  - id: wb
-    app: amo
-    drivers: [simx]
-    configs+: "-DVX_CFG_DCACHE_WRITEBACK=1 -DVX_CFG_DCACHE_NUM_WAYS=4"
-  # 8 threads, single block.
-  - id: threads8
+    shape: {l2cache: true}
+  # 16 threads, single block.
+  - id: threads16
     app: amo
     drivers: [simx, rtlsim]
-    shape: {threads: 8}
+    shape: {threads: 16, l2cache: true}
     args: "-n1"
-  # Eight threads split into four LSU packets: a reservation holder's warp
+  # A warp split into two LSU packets: a reservation holder's warp
   # siblings and the other warps all issue their LRs inside its LR->SC window.
   # Every contended retry loop, global and local, must still make progress.
-  # The split-warp starvation at 4 warps reproduces at RV32 at this size.
-  - id: threads8-lanes2
+  - id: threads32-lanes16
     app: amo
     drivers: [simx, rtlsim]
-    xlen: [32]
-    shape: {threads: 8}
-    configs+: "-DVX_CFG_NUM_LSU_LANES=2"
+    shape: {threads: 32, l2cache: true}
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
     args: "-n8 -tlrsc_counter -tlrsc_counter_aqrl -tlrsc_lmem"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lane_dispatch.sv,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/VX_gpu_pkg.sv,
               sim/simx/amo, sim/simx/mem]
-  # The same with eight warps: 64 harts contend, and a fixed 7-refusal budget
+  # The same with eight warps: 256 harts contend, and a fixed 7-refusal budget
   # starves here.
-  - id: warps8-threads8-lanes2
+  - id: warps8-lanes16
     app: amo
     drivers: [simx, rtlsim]
-    shape: {warps: 8, threads: 8}
-    configs+: "-DVX_CFG_NUM_LSU_LANES=2"
+    shape: {warps: 8, threads: 32, l2cache: true}
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
     args: "-n1 -tlrsc_counter -tlrsc_counter_aqrl -tlrsc_lmem"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lane_dispatch.sv,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/VX_gpu_pkg.sv,
@@ -194,14 +167,14 @@ tests:
     shape: {cores: 4, l2cache: true}
     args: "-n8"
     tier: full
-  # 4 cores of 8 warps x 8 threads behind one L2, each warp split into LSU
-  # packets of 2: 256 harts contend for one word, and the LLC hold budget
+  # 4 cores of 8 warps x 32 threads behind one L2, each warp split into LSU
+  # packets of 16: 1024 harts contend for one word, and the LLC hold budget
   # rises above its 63-refusal floor.
-  - id: mc-l2-w8t8-lanes2
+  - id: mc-l2-w8-lanes16
     app: amo
     drivers: [simx, rtlsim]
-    shape: {cores: 4, l2cache: true, warps: 8, threads: 8}
-    configs+: "-DVX_CFG_NUM_LSU_LANES=2"
+    shape: {cores: 4, l2cache: true, warps: 8, threads: 32}
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
     args: "-n1 -tlrsc_counter -tlrsc_counter_aqrl"
     tier: full
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lane_dispatch.sv,
@@ -234,8 +207,8 @@ tests:
   # Per-word order of atomics while a line fills (cache_order): a hart's
   # amoadd or LR after its own store, an amoadd racing another warp's store, a
   # hart's load after its own amoadd, and every hart's adds on cold and
-  # resident lines of one bank, none lost. One core: the dcache is the
-  # write-back last level.
+  # resident lines of one bank, none lost. One core: the
+  # write-back L2 is the last level.
   - id: cache-order
     app: cache_order
     drivers: [simx, rtlsim]
@@ -244,6 +217,7 @@ tests:
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_socket.sv,
               sim/simx/amo, sim/simx/mem, sim/simx/processor.cpp, sim/simx/cluster.cpp,
               sim/simx/socket.cpp, tests/regression/cache_order]
+    shape: {l2cache: true}
   # The atomics execute at a write-back L2 under write-through L1s. The L1
   # passthrough's input guard usually holds a hart's atomic behind its own older
   # accesses there (with known windows), so this shape runs the races between harts.
@@ -262,20 +236,19 @@ tests:
     app: cache_order
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_SOCKET_SIZE=4"
-    shape: {cores: 4}
+    shape: {cores: 4, l2cache: true}
     args: "-tstore_amo -tstore_lr -tamo_store -tamo_storm"
     touches: [hw/rtl/cache, hw/rtl/mem, hw/rtl/core/VX_decode.sv, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/Vortex.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_socket.sv,
               sim/simx/amo, sim/simx/mem, sim/simx/processor.cpp, sim/simx/cluster.cpp,
               sim/simx/socket.cpp, tests/regression/cache_order]
 
-  # E12: the H100 SM path (VX_CFG_H100_SM_ENABLE); expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
+  # The SM's memory path; expectations come from sw/common/{smem_bank,l1,sm_port}_ref.h.
   - id: org-amo
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
@@ -289,9 +262,8 @@ tests:
   - id: org-amo-lmem
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: amo
-    configs: &amo_lmem_cfg "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: &amo_lmem_cfg "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: &amo_lmem_shape {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-n8 -tamoadd_lmem -tlrsc_lmem -tcas_lmem -tlrsc_foreign_lmem -tamo_mixed_lmem -tld_mixed_lmem -tlrsc_wide_lmem"
     touches: &amo_lmem_touches [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem/VX_sm_sram.sv,
@@ -301,7 +273,6 @@ tests:
   # its two-beat compare-and-swap, cycle for cycle on both models.
   - id: model_parity-org-amo-lmem-rsv
     check: model_parity
-    xlen: [64]
     app: amo
     configs: *amo_lmem_cfg
     shape: *amo_lmem_shape
@@ -315,58 +286,101 @@ tests:
   - id: org-amo-lrsc
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-tlrsc_counter"
     touches: &org_amo_gl_touches [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem/VX_sm_l1.sv, hw/rtl/mem/VX_sm_port.sv,
             hw/rtl/cache, hw/rtl/core/VX_lsu_slice.sv, sim/simx/mem/sm_l1.h, sim/simx/mem/sm_l1.cpp,
             sim/simx/mem/sm_port.h, sim/simx/mem/cache.cpp, sim/simx/amo, sim/simx/lsu_unit.cpp, tests/regression/amo]
-  # Global compare-and-swap on the H100 SM path: the comparand travels in the
+  # Global compare-and-swap: the comparand travels in the
   # operand's sector at offset ^ 16 of the request data and the L2's AMO unit
   # reads it there.
   - id: org-amo-cas-global
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-tcas-global -tcas_ladder"
     touches: *org_amo_gl_touches
   - id: model_parity-org-amo-cas-global
     check: model_parity
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-tcas-global -tcas_ladder"
     touches: *org_amo_gl_touches
   - id: org-amo-lrsc-aqrl
     via: blackbox
     drivers: [simx]
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-tlrsc_counter_aqrl"
     touches: *org_amo_gl_touches
   - id: org-amo-lrsc-n8
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-n8 -tlrsc_counter"
     touches: *org_amo_gl_touches
   - id: org-amo-lrsc-aqrl-n8
     via: blackbox
     drivers: [simx, rtlsim]
-    xlen: [64]
     app: amo
-    configs: "-DVX_CFG_H100_SM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-n8 -tlrsc_counter_aqrl"
     touches: *org_amo_gl_touches
+
+  # Global atomics execute in the shared cache. Without one, or on an I/O address, which no
+  # cache holds, the first atomic must stop the run; waiting for its answer would hang.
+  - id: x-no-shared-cache
+    via: script
+    driver: simx
+    configs+: "-DVX_CFG_EXT_ZACAS_ENABLE"
+    env: {DRIVER: simx, APP: amo, ARGS: "-n1", EXPECT: "an atomic reached the memory, which has no atomic unit"}
+    run: &expect_fail_run |
+      set -u
+      tmp=$(mktemp -d)
+      if ! make -C sw/runtime/"$DRIVER" > "$tmp/build.log" 2>&1 \
+         || ! make -C tests/regression/"$APP" >> "$tmp/build.log" 2>&1; then
+        echo "FAIL: the build failed with CONFIGS=${CONFIGS:-}"; tail -n 20 "$tmp/build.log"
+        rm -rf "$tmp"; exit 1
+      fi
+      timeout 120 ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
+      rc=$?
+      fail=0
+      if [ $rc -eq 0 ]; then
+        echo "FAIL: '$ARGS' ran to completion on $DRIVER"; fail=1
+      elif [ $rc -eq 124 ]; then
+        echo "FAIL: '$ARGS' timed out on $DRIVER"; fail=1
+      elif ! grep -qF "$EXPECT" "$tmp/run.log"; then
+        echo "FAIL: '$ARGS' failed on $DRIVER (exit $rc) without '$EXPECT'"; fail=1
+      else
+        echo "OK: '$ARGS' stops $DRIVER (exit $rc): $(grep -F -m1 "$EXPECT" "$tmp/run.log")"
+      fi
+      [ $fail -eq 0 ] || tail -n 20 "$tmp/run.log"
+      rm -rf "$tmp"
+      exit $fail
+  - id: x-no-shared-cache
+    via: script
+    driver: rtlsim
+    configs+: "-DVX_CFG_EXT_ZACAS_ENABLE"
+    env: {DRIVER: rtlsim, APP: amo, ARGS: "-n1", EXPECT: "an atomic reached the memory, which has no atomic unit"}
+    run: *expect_fail_run
+  - id: x-io-address
+    via: script
+    driver: simx
+    configs+: "-DVX_CFG_L2_ENABLE"
+    env: {DRIVER: simx, APP: io_addr, ARGS: "-a", EXPECT: "an atomic reached the memory, which has no atomic unit"}
+    run: *expect_fail_run
+  - id: x-io-address
+    via: script
+    driver: rtlsim
+    configs+: "-DVX_CFG_L2_ENABLE"
+    env: {DRIVER: rtlsim, APP: io_addr, ARGS: "-a", EXPECT: "an atomic reached the memory, which has no atomic unit"}
+    run: *expect_fail_run

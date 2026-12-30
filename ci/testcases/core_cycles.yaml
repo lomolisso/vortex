@@ -1,0 +1,39 @@
+# When a core's cycle counter runs, and a copy that fills the last cache level
+# with dirty lines and evicts them (tests/regression/core_cycles/main.cpp). The
+# L2's banks share the memory channels, on xrt also with the command processor:
+# misses and write-backs of all banks together must not block each other.
+category: core_cycles
+defaults:
+  tier: smoke
+  touches: [hw/rtl/core/VX_scheduler.sv, hw/rtl/cache, hw/rtl/libs/VX_mem_to_axi.sv,
+            hw/rtl/libs/VX_mm_axi_arb.sv, hw/rtl/afu, hw/rtl/Vortex_axi.sv, sim/simx/core.cpp,
+            sim/simx/processor.cpp, tests/regression/core_cycles]
+tests:
+  - id: launches
+    app: core_cycles
+    drivers: [simx]
+    shape: {cores: 4, l2cache: true}
+  - id: launches-2cl
+    app: core_cycles
+    drivers: [simx]
+    shape: {clusters: 2, cores: 2, l2cache: true, l3cache: true}
+  - id: launches-short
+    app: core_cycles
+    drivers: [rtlsim]
+    shape: {clusters: 2, cores: 2, l2cache: true, l3cache: true}
+    args: "-n 4"
+  # 6144 misses with as many write-backs, over one channel and over four.
+  - id: evict-1ch
+    tier: nightly
+    app: core_cycles
+    drivers: [xrt]
+    shape: {cores: 4, l2cache: true}
+    configs: "-DVX_CFG_L2_SIZE=131072"
+    args: "-n 12 -g 16000"
+  - id: evict-4ch
+    tier: nightly
+    app: core_cycles
+    drivers: [xrt]
+    shape: {cores: 4, l2cache: true}
+    configs: "-DVX_CFG_L2_SIZE=131072 -DVX_CFG_SLICES_PER_LTC=4"
+    args: "-n 12 -g 16000"

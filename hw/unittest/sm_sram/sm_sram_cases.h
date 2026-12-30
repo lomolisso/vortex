@@ -111,11 +111,7 @@ inline bool gl_lane_ok(const gl::Req& r, uint32_t i, uint64_t word) {
 }
 
 inline SmemCfg knob_cfg() {
-#ifdef VX_CFG_EXT_DLMEM_ENABLE
   return SmemCfg{VX_CFG_LMEM_NUM_BANKS, VX_CFG_LMEM_BANK_BYTES, smem_pipe_stages(VX_CFG_NUM_OPCS, true)};
-#else
-  return SmemCfg{VX_CFG_LMEM_NUM_BANKS, VX_CFG_LMEM_BANK_BYTES, smem_pipe_stages(VX_CFG_NUM_OPCS, false)};
-#endif
 }
 
 // The bench sees a CAS taken with its second (comparand) beat.
@@ -147,15 +143,12 @@ inline SramPortCfg knob_port_cfg() {
   return c;
 }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
 namespace mbr = vortex::mbar_ref;
 
 // mbarrier words: one per bank pair from the end of the pattern window.
 constexpr uint64_t MBAR_BASE  = WINDOW;
 constexpr uint32_t MBAR_WORDS = VX_CFG_LMEM_NUM_BANKS / 2;
 static_assert(MBAR_BASE + 8 * MBAR_WORDS <= VX_CFG_SMEM_PER_SM_MAX, "the mbarrier words must fit the reset carve-out");
-
-#endif
 
 // The array's split at shared-memory size s_bytes (smem_cfg_t).
 struct ArrayCfg {
@@ -393,12 +386,10 @@ public:
     if (nblocks_ > 1)
       this->blocks();
     this->random(seed, random_reqs);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     this->mbar_isolated();
     this->mbar_streams();
     this->mbar_riders();
     this->mbar_cpa_arrive();
-#endif
     for (const auto& r : recs_) {
       if (r.lacc)
         this->check(r.committed, "%s: %ld counted lanes never committed (id %ld)", r.name, r.lacc, r.id);
@@ -1205,7 +1196,6 @@ private:
       most = std::max(most, s.max_pairs);
     }
     this->check(most == 3, "%s: at most %ld bank pairs in one RD_AMO grant, expected %ld", "amo together", most, 3);
-#ifdef VX_CFG_EXT_MBAR_ENABLE
     // An mbarrier arrive ahead of the atomic, its word on a fourth bank pair:
     // its lane-update joins the same RD_AMO grant.
     mword_.assign(MBAR_WORDS, 0);
@@ -1240,12 +1230,18 @@ private:
       }
       this->drain(ids);
       this->shadow_check(s, ids, "amo4");
-      for (auto id : ids)
-        this->latency_check(recs_[id]);
+      // The two answers share the one response port, in-order answers first:
+      // the arrive waits a cycle when the atomic's leaves in its own.
+      const Rec& arr = recs_[ids[0]];
+      const Rec& atom = recs_[ids[1]];
+      this->latency_check(atom);
+      const uint64_t due = arr.accept + arr.gold + k_;
+      const uint64_t exp = due + (atom.rsp == due);
+      this->check(arr.rsp == exp, "%s: answered at +%ld after issue, expected +%ld", arr.name,
+                  (long)(arr.rsp - arr.accept), (long)(exp - arr.accept));
       most = std::max(most, s.max_pairs);
     }
     this->check(most == 4, "%s: at most %ld bank pairs in one RD_AMO grant, expected %ld", "amo with arrive", most, 4);
-#endif
   }
 
   // A new split between launches holds from the next cycle: the first access
@@ -1882,7 +1878,6 @@ private:
       std::fprintf(csv_, "evt,%u,%u,%u,%llu\n", x.id, e.blk, e.cnt, (unsigned long long)(c - r.accept));
   }
 
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   static uint64_t mbar_addr(uint32_t w) { return MBAR_BASE + 8ull * w; }
 
   // One lane-0 op on word w: response word, response time and bank event
@@ -2202,7 +2197,6 @@ private:
     }
     this->mbar_words("mcw");
   }
-#endif
 
   struct RowRec {
     uint64_t gnt;
@@ -2235,9 +2229,7 @@ private:
   std::vector<uint64_t> ds_acc_c_, ds_busy_c_;
   int amo_lat_ = -1;
   std::deque<MbarEvt> mevt_;
-#ifdef VX_CFG_EXT_MBAR_ENABLE
   std::vector<uint64_t> mword_;
-#endif
   uint32_t next_tag_[8] = {};
   uint32_t next_row_tag_ = 0;
   uint32_t checks_ = 0, errors_ = 0;

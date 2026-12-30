@@ -525,7 +525,7 @@ the same executor with timing removed, for full-speed architectural runs
   domain waits for the boundary — so `Q` around 100 is a good start. The
   timed kernel keeps per-cycle lockstep and rejects `Q > 1`.
 - Cycle counts are monotonic but **non-physical**: a functional build must
-  never feed `perf_gate`, `model_parity`, or baseline regeneration.
+  never feed `model_parity`.
 
 Component code is identical under both kernels; the choice is per build
 tree, and a mixed-kernel link fails at link time for kernel symbols

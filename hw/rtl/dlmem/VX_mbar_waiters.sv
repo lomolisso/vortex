@@ -13,7 +13,6 @@
 
 // Gated on the knob so the file preprocesses to nothing with it off: VX_define.vh
 // itself emits DPI imports.
-`ifdef VX_CFG_EXT_MBAR_ENABLE
 
 `include "VX_define.vh"
 
@@ -30,12 +29,8 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
     parameter NUM_BANKS      = `VX_CFG_LMEM_NUM_BANKS,
     parameter NUM_RETIRES    = `VX_CFG_NUM_LSU_BLOCKS,
     parameter ROW_WIDTH      = 1,
-`ifdef VX_CFG_H100_FE_ENABLE
     parameter SUSPEND_CYCLES = `VX_CFG_MBAR_SUSPEND_CYCLES,
     parameter PARTIAL_RETURN = 1
-`else
-    parameter SUSPEND_CYCLES = `VX_CFG_MBAR_SUSPEND_CYCLES
-`endif
 ) (
     input wire                                  clk,
     input wire                                  reset,
@@ -45,10 +40,8 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
     input wire [NUM_BANKS-1:0]                  evt_flip,
     input wire [NUM_BANKS-1:0][NW_WIDTH-1:0]    evt_wid,
     input wire [NUM_BANKS-1:0][ROW_WIDTH-1:0]   evt_row,
-`ifdef VX_CFG_H100_FE_ENABLE
     // An insert's waiting lanes
     input wire [NUM_BANKS-1:0][`CLOG2(`VX_CFG_NUM_THREADS + 1)-1:0] evt_lanes,
-`endif
 
     // Per LSU block, the last response of a try_wait has left the block
     input wire [NUM_RETIRES-1:0]                retire_valid,
@@ -61,9 +54,7 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
 
     localparam BANK_WIDTH  = `UP(`CLOG2(NUM_BANKS));
     localparam TIMER_WIDTH = `UP(`CLOG2(SUSPEND_CYCLES + 1));
-`ifdef VX_CFG_H100_FE_ENABLE
     localparam CNT_WIDTH   = `CLOG2(`VX_CFG_NUM_THREADS + 1);
-`endif
 
     `STATIC_ASSERT (`VX_CFG_MBAR_SUSPEND_CYCLES < STALL_TIMEOUT / 4,
         ("VX_CFG_MBAR_SUSPEND_CYCLES must stay well below the scheduler stall timeout"))
@@ -100,7 +91,6 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
         end
 
         wire valid_i = valid_r[w] || ins;
-`ifdef VX_CFG_H100_FE_ENABLE
         wire [CNT_WIDTH-1:0] cnt_i;
         if (PARTIAL_RETURN != 0) begin : g_cnt
             reg [CNT_WIDTH-1:0] cnt_r;
@@ -121,9 +111,9 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
             end
         end else begin : g_no_cnt
             assign cnt_i = CNT_WIDTH'(`VX_CFG_NUM_THREADS);
+            `UNUSED_VAR (evt_lanes)
         end
         wire partial = (cnt_i < CNT_WIDTH'(`VX_CFG_NUM_THREADS));
-`endif
 
         reg flip_hit;
         always @(*) begin
@@ -143,13 +133,8 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
         end
         wire ret = (| ret_hit);
 
-`ifdef VX_CFG_H100_FE_ENABLE
         // A retire releases its warp at once when no lane is waiting, a flip already came or the warp is partial.
         wire ret_release = ret && (~valid_i || woke_f || partial);
-`else
-        // A retire releases its warp at once when no lane is waiting or a flip already came.
-        wire ret_release = ret && (~valid_i || woke_f);
-`endif
         wire retired_n   = retired_r[w] || (ret && ~ret_release);
         wire [TIMER_WIDTH-1:0] timer_n = (ret && ~ret_release) ? TIMER_WIDTH'(SUSPEND_CYCLES) : timer_r[w];
 
@@ -229,4 +214,3 @@ module VX_mbar_waiters import VX_gpu_pkg::*; #(
 
 endmodule
 
-`endif

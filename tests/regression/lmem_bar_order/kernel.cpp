@@ -290,20 +290,16 @@ __kernel void order_k(kernel_arg_t* __UNIFORM__ arg) {
   res[tid * RES_WORDS + RES_STALE]   = stale;
 }
 
-#if VX_CFG_EXT_MBAR_ENABLED
 #include <vx_mbar.h>
-#endif
 
 // The producer's X store and its release in one asm block, so they issue back to back.
 static inline __attribute__((always_inline)) void gstore_rl(volatile uint64_t* p, volatile uint64_t* f, uint64_t v) {
   __asm__ volatile ("sd %0, 0(%1)\n\tamoswap.d.rl zero, %0, (%2)" :: "r"(v), "r"(p), "r"(f) : "memory");
 }
-#if VX_CFG_EXT_MBAR_ENABLED
 static inline __attribute__((always_inline)) void gstore_arrive(volatile uint64_t* p, uint64_t* obj, uint64_t v) {
   __asm__ volatile ("sd %0, 0(%1)\n\t.insn r %3, 0, 0, zero, %2, %4"
                     :: "r"(v), "r"(p), "r"(obj), "i"(RISCV_CUSTOM2), "r"(1ull) : "memory");
 }
-#endif
 
 // order_k's layout with X in global memory: the producer stores the round into
 // X and releases the consumers through the group barrier (bar), amoswap.d.rl
@@ -335,10 +331,8 @@ __kernel void global_k(kernel_arg_t* __UNIFORM__ arg) {
     *obj = 0;
     *flag = 0;
     *done = 0;
-#if VX_CFG_EXT_MBAR_ENABLED
     if (rel == MODE_MBAR)
       vx_mbar_init(const_cast<uint64_t*>(obj), nt);
-#endif
     vx_fence();
   }
   __syncthreads();
@@ -383,10 +377,8 @@ __kernel void global_k(kernel_arg_t* __UNIFORM__ arg) {
           reinterpret_cast<uintptr_t>(mine) ^ ((reinterpret_cast<uintptr_t>(mine) ^ reinterpret_cast<uintptr_t>(X)) & to_x));
       if (rel == MODE_RL) {
         gstore_rl(last, flag, r);
-#if VX_CFG_EXT_MBAR_ENABLED
       } else if (rel == MODE_MBAR) {
         gstore_arrive(last, const_cast<uint64_t*>(obj), r);
-#endif
       } else {
         *last = r;
         grp.arrive_and_wait();
@@ -399,11 +391,9 @@ __kernel void global_k(kernel_arg_t* __UNIFORM__ arg) {
       } else {
         uint32_t spins = 0;
         bool ok;
-#if VX_CFG_EXT_MBAR_ENABLED
         if (rel == MODE_MBAR) {
           while (!(ok = vx_mbar_test_wait_parity(const_cast<uint64_t*>(obj), r - 1)) && ++spins < SPIN_LIMIT) {}
         } else
-#endif
         {
           while (!(ok = (*flag >= r)) && ++spins < SPIN_LIMIT) {}
         }
@@ -433,14 +423,12 @@ static inline __attribute__((always_inline)) uint64_t gload_rl(volatile uint64_t
   __asm__ volatile ("ld %0, 0(%1)\n\tamoswap.d.rl zero, %3, (%2)" : "=&r"(v) : "r"(p), "r"(f), "r"(r) : "memory");
   return v;
 }
-#if VX_CFG_EXT_MBAR_ENABLED
 static inline __attribute__((always_inline)) uint64_t gload_arrive(volatile uint64_t* p, uint64_t* obj) {
   uint64_t v;
   __asm__ volatile ("ld %0, 0(%1)\n\t.insn r %3, 0, 0, zero, %2, %4"
                     : "=&r"(v) : "r"(p), "r"(obj), "i"(RISCV_CUSTOM2), "r"(1ull) : "memory");
   return v;
 }
-#endif
 static inline __attribute__((always_inline)) void swap_rl(volatile uint64_t* f, uint64_t v) {
   __asm__ volatile ("amoswap.d.rl zero, %0, (%1)" :: "r"(v), "r"(f) : "memory");
 }
@@ -482,10 +470,8 @@ __kernel void release_k(kernel_arg_t* __UNIFORM__ arg) {
     *obj = 0;
     *flag = 0;
     *done = 0;
-#if VX_CFG_EXT_MBAR_ENABLED
     if (rel == MODE_MBAR)
       vx_mbar_init(const_cast<uint64_t*>(obj), elect ? 1 : nt);
-#endif
     vx_fence();
   }
   __syncthreads();
@@ -535,10 +521,8 @@ __kernel void release_k(kernel_arg_t* __UNIFORM__ arg) {
       if (ld) {
         if (rel == MODE_RL) {
           seen = gload_rl(last, flag, r);
-#if VX_CFG_EXT_MBAR_ENABLED
         } else if (rel == MODE_MBAR) {
           seen = gload_arrive(last, const_cast<uint64_t*>(obj));
-#endif
         } else {
           seen = *last;
           if (arg->fpu) {
@@ -555,11 +539,9 @@ __kernel void release_k(kernel_arg_t* __UNIFORM__ arg) {
       } else {
         *last = r;
         if (lane == 0) {
-#if VX_CFG_EXT_MBAR_ENABLED
           if (rel == MODE_MBAR)
             vx_mbar_arrive(const_cast<uint64_t*>(obj), 1);
           else
-#endif
             swap_rl(flag, r);
         }
       }
@@ -576,11 +558,9 @@ __kernel void release_k(kernel_arg_t* __UNIFORM__ arg) {
       } else {
         uint32_t spins = 0;
         bool ok;
-#if VX_CFG_EXT_MBAR_ENABLED
         if (rel == MODE_MBAR) {
           while (!(ok = vx_mbar_test_wait_parity(const_cast<uint64_t*>(obj), r - 1)) && ++spins < SPIN_LIMIT) {}
         } else
-#endif
         {
           while (!(ok = (*flag >= r)) && ++spins < SPIN_LIMIT) {}
         }

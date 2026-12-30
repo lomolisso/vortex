@@ -16,6 +16,7 @@
 #include <vector>
 #include <queue>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 #include <iostream>
 #include <stdlib.h>
@@ -127,6 +128,10 @@ public:
 				continue;
 
 			auto& mem_req = mem_xbar_->ReqOut.at(c).peek();
+			// Atomics execute in the shared cache. Without one, or on an uncached I/O
+			// address, which bypasses it, the request would never be answered.
+			if (memop_is_amo(mem_req.op))
+				throw std::runtime_error("an atomic reached the memory, which has no atomic unit: a global atomic needs a shared cache (VX_CFG_L2_ENABLE or VX_CFG_L3_ENABLE) and a cached address");
 			auto& dram = this->dram_of(c);
 			uint32_t local = c % DramSim::channels_per_system();
 			bool is_write = mem_req.is_write();

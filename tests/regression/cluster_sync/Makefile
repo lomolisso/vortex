@@ -1,8 +1,10 @@
 ROOT_DIR := $(realpath ../../..)
 include $(ROOT_DIR)/config.mk
 
+# Global atomics run in the shared cache, so the default device has one.
+CONFIGS := $(or $(CONFIGS),-DVX_CFG_L2_ENABLE)
+
 # The cluster barrier exists only on a DLMEM device.
-CONFIGS := $(if $(findstring -DVX_CFG_EXT_DLMEM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_DLMEM_ENABLE)
 
 PROJECT := cluster_sync
 
