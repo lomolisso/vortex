@@ -35,6 +35,15 @@
     end \
     /* verilator lint_on GENUNNAMED */
 
+// Stops the build, for use inside a generate branch. $error is only a warning
+// under -Wno-fatal; two enum members of equal value are illegal in every build.
+`define ELAB_REFUSE(name, msg) \
+    $error msg; \
+    typedef enum logic { \
+        name``_a = 1'b0, \
+        name``_b = 1'b0 \
+    } name``_t;
+
 `define PACKAGE_ASSERT(cond) \
     /* verilator lint_on UNUSED */ \
     typedef bit [((cond) ? 0 : -1) : 0] static_assertion_at_line_`__LINE__; \
@@ -154,9 +163,19 @@
         package_assert_no_`__LINE__ = 1'b0, \
         package_assert_yes_`__LINE__ = ((cond) ? 1'b1 : 1'b0) \
     } package_assert_at_line_`__LINE__;
+`define ELAB_REFUSE(name, msg) \
+    $error msg; \
+    typedef enum logic { \
+        name``_a = 1'b0, \
+        name``_b = 1'b0 \
+    } name``_t;
 `else
 `define STATIC_ASSERT(cond, msg)
 `define PACKAGE_ASSERT(cond)
+// sv2v checks enum values in branches that are not selected too. A module that does not exist
+// stops a synthesis only where its branch is selected.
+`define ELAB_REFUSE(name, msg) \
+    name refused_by_design ();
 `endif
 `define ERROR(msg)                  //
 `define ASSERT(cond, msg)           //

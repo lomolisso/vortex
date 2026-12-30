@@ -103,9 +103,7 @@ module Vortex_axi import VX_gpu_pkg::*; #(
     // that read's port, and the device stops. Refused at elaboration: a lint or a
     // bitstream build never runs the initial block of a STATIC_ASSERT.
     if ((VX_MEM_TAG_A_WIDTH > TID_BITS) && (`CLOG2(MAX_FILLS) > TID_BITS)) begin : g_refuse_tid_width
-        $error("AXI_TID_WIDTH is too small for the open fills of the last-level cache: %0d ID bits per port, %0d needed", TID_BITS, `CLOG2(MAX_FILLS));
-        // $error is a warning under -Wno-fatal (xrtsim); two equal enum values stop that build too
-        typedef enum logic { AXI_TID_WIDTH_TOO_SMALL = 1'b0, AXI_TID_WIDTH_REFUSED = 1'b0 } refuse_t;
+        `ELAB_REFUSE (axi_tid_width_too_small, ("AXI_TID_WIDTH is too small for the open fills of the last-level cache: %0d ID bits per port, %0d needed", TID_BITS, `CLOG2(MAX_FILLS)))
     end
 
     `STATIC_ASSERT (`IS_POW2(`VX_CFG_DRAM_CHANNELS), ("invalid parameter"))
