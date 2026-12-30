@@ -1124,19 +1124,37 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
 
     // Responses: lanes' words gathered per client as their final pass computes.
     reg [NAC-1:0][LANES-1:0][63:0] rs_acc_r;
-    reg [NAC-1:0][LANES-1:0][63:0] rs_acc;
+    wire [NAC-1:0][LANES-1:0][63:0] rs_acc;
+    // Per lane one AND-OR over the banks: a loop that writes rs_acc[client][lane] once per bank becomes BANKS
+    // variable writes in series.
+    wire [BANKS-1:0] c_lead;        // answers the lane the riding phase checks share
+    reg  [63:0]      c_lead_ret;
+    for (genvar bk = 0; bk < BANKS; ++bk) begin : g_c_lead
+        assign c_lead[bk] = c_own[bk] && (c_cl[bk] == 2'd2) && (c_ln[bk] == c_fol_ln);
+    end
     always @(*) begin
-        rs_acc   = rs_acc_r;
+        c_lead_ret = '0;
         for (integer bk = 0; bk < BANKS; ++bk) begin
-            if (c_own[bk]) begin
-                rs_acc[c_cl[bk]][c_ln[bk]] = rs_acc[c_cl[bk]][c_ln[bk]] | c_ret[bk];
-                if (c_cl[bk] == 2'd2 && c_ln[bk] == c_fol_ln) begin
-                    for (integer j = 0; j < LANES; ++j) begin
-                        if (c_fol[j])
-                            rs_acc[2][j] = rs_acc[2][j] | c_ret[bk];
-                    end
+            c_lead_ret = c_lead_ret | ({64{c_lead[bk]}} & c_ret[bk]);
+        end
+    end
+    for (genvar a = 0; a < NAC; ++a) begin : g_rs_acc
+        for (genvar l = 0; l < LANES; ++l) begin : g_lane
+            wire [BANKS-1:0] hit;
+            reg  [63:0]      got;
+            for (genvar bk = 0; bk < BANKS; ++bk) begin : g_hit
+                assign hit[bk] = c_own[bk] && (c_cl[bk] == 2'(a)) && (c_ln[bk] == LANE_W'(l));
+            end
+            always @(*) begin
+                got = '0;
+                for (integer bk = 0; bk < BANKS; ++bk) begin
+                    got = got | ({64{hit[bk]}} & c_ret[bk]);
                 end
             end
+            assign rs_acc[a][l] = rs_acc_r[a][l] | got | ((a == 2 && c_fol[l]) ? c_lead_ret : 64'h0);
+            // A lane-op has one first bank and an 8-B one answers from its even bank only; a riding check is not granted.
+            `RUNTIME_ASSERT($onehot0({hit, (a == 2) && c_fol[l] && (| c_lead)}),
+                ("%t: *** %s two banks answer client %0d lane %0d", $time, INSTANCE_ID, a, l))
         end
     end
     // A phase check's insert also covers the checks riding on its pass.
