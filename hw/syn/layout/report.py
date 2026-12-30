@@ -27,7 +27,7 @@ target = float(run['period'])
 expect = [x.split() for x in text('ram/expect.txt').splitlines()]
 marks = text('ram/marks.txt')
 at = run.get('corner', 'tt')
-out = [run['block'], f'target {target:.0f} ps at {at}']
+out = [run['block'], f'optimised at {at} for {target:.0f} ps']
 
 
 def slowest_macro(corner):

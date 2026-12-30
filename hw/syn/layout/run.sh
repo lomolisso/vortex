@@ -3,12 +3,14 @@
 # usage, in an empty build folder:  run.sh BLOCK CLOCK_PS RESULT_DIR
 #        UTIL=0.60  share of the core area filled by cells;  STAGES="syn pnr ext sta late"
 #        FROM=dir   take the netlist of an earlier result and start at the layout; with STAGES="sta late" take its layout and wires
-#        CORNER=ss  synthesise and lay out for setup at the slow corner (default tt); hold is always repaired at tt, ss and ff
+#        CORNER=tt  synthesise and lay out for setup at the typical corner (default ss, the slow one; with FROM the corner of that
+#                   result); hold is always repaired at tt, ss and ff
 #        LATE=100   ps more access time in stage late, for the memories that are not drawn and qualified
 # Any stage that does not reach its last line, an empty or missing module, and any difference between the macros of the
 # RTL, the netlist and the layout end the run with an error.
 set -e -o pipefail
-export FLOW="$(cd "$(dirname "$0")" && pwd)" KIT=${KIT:-asap7} PERIOD=$2 UTIL=${UTIL:-0.60} NCPU=${THREADS:-4} CORNER=${CORNER:-tt}
+export FLOW="$(cd "$(dirname "$0")" && pwd)" KIT=${KIT:-asap7} PERIOD=$2 UTIL=${UTIL:-0.60} NCPU=${THREADS:-4} CORNER
+[ -n "$CORNER" ] || CORNER=$([ -z "$FROM" ] || sed -n 's/^corner //p' "$FROM/run.txt"); CORNER=${CORNER:-ss}
 block=$1 res=$3; [ -n "$res" ] || { sed -n 3,4p "$0"; exit 2; }
 row=$(awk -F'\t' -v b="$block" 'NR > 1 && $1 == b' "$FLOW/blocks.tsv"); [ -n "$row" ] || { echo "no block $block in blocks.tsv"; exit 2; }
 IFS=$'\t' read -r _ TOP bench shape defines params must one_port note <<< "$row"; [ "$params" = - ] && params=""

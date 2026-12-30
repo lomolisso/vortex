@@ -15,7 +15,7 @@ The machine needs Genus, Innovus, Quantus and Tempus, the ASAP7 kit under `~/pdk
 The last line of the output, also `line.txt` in the result folder, holds the clock, areas, wire length, violations, macro check and mark.
 The rest of the folder: `rpt/`, one log per stage, netlist, layout and extracted wires. `FROM=<result folder>` before `run.sh` starts at the layout with that netlist.
 
-- Setup is optimised at tt (0.7 V, 25 C) or, with `CORNER=ss` before `run.sh`, at ss (0.63 V, 100 C); use ss when the question is which clock a block reaches. The clock is reported at both, always with typical wires, the only deck of the kit.
+- Setup is optimised at ss (0.63 V, 100 C); 1,000 ps is the usual clock. `CORNER=tt` before `run.sh` optimises at tt (0.7 V, 25 C) instead; the ss clock of such a run says little about what the block can reach (one L2 bank: 1,445 ps, against 1,037 ps when optimised at ss). The result line names the corner of the optimisation. The clock is reported at both, always with typical wires, the only deck of the kit.
 - Hold is repaired and reported at tt, ss and ff (0.77 V, 0 C). A run with a hold failure is not clean. At ff the memories are not qualified: their hold times and early outputs are assumed.
 - A clock counts only register to register; the ports have placeholder constraints.
 - Memories: `asap7/drawn.json` lists the drawn macros and their simulated times; every other shape is a model scaled to them. `rams.tsv` splits the memories that exist only in a reduced shape; all others are in `hw/syn/sram/macros.tsv`. A result with macros is marked assumed until its macros are qualified.

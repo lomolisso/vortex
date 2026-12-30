@@ -1,6 +1,6 @@
 # Settings of every stage, all from the environment (run.sh).
 foreach v {TOP PERIOD UTIL NCPU FLOW WORK KIT} { set $v $::env($v) }
-set CORNER [expr {[info exists ::env(CORNER)] ? $::env(CORNER) : "tt"}]
+set CORNER $::env(CORNER)
 source $FLOW/$KIT/kit.tcl
 set s $K(scale)
 lappend K(libs) {*}[glob -nocomplain $WORK/ram/$CORNER/*.lib]
