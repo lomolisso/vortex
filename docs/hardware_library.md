@@ -1208,10 +1208,31 @@ Specialized arithmetic building blocks for high-speed multi-operand addition, pr
 
 Parameterized memory primitives with support for FPGA (LUTRAM/BRAM) and ASIC synthesis.
 
+### VX_ram
+
+**File:** `VX_ram.sv`  
+**Purpose:** The wrapper of every memory. Simulation, flip-flops and generated macros (`hw/syn/sram/macros.tsv`) stand behind the same ports.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `DATAW` | - | Data width in bits |
+| `SIZE` | - | Number of entries |
+| `MASKW` | 1 | Number of write-mask bits per word |
+| `PORTS` | "1R1W" | "1R1W", or "1RW" for one shared port |
+| `BANKS` | 1 | Number of independent banks |
+| `LATENCY` | 1 | Cycles from read to data, 1 to 3; 0 is an asynchronous read and needs flip-flops |
+| `INTERVAL` | 1 | Cycles between two accesses of a bank |
+| `COLLISION` | "X" | What a read returns that meets a write of the same word: "X" unknown data, "NEW" the written word, "OLD" the old one (flip-flops only) |
+| `STORE` | "AUTO" | "AUTO", "SRAM" or "FLOPS" |
+
+`rdata` stays until the next read; with "1RW" a write ends it too. Simulation returns wrong data for a collision with "X", so a design that relies on it fails.
+
+---
+
 ### VX_dp_ram
 
 **File:** `VX_dp_ram.sv`  
-**Purpose:** Dual-port RAM with configurable read/write semantics.
+**Purpose:** Dual-port RAM with configurable read/write semantics. Older: new memories use `VX_ram`.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
@@ -1239,7 +1260,7 @@ Parameterized memory primitives with support for FPGA (LUTRAM/BRAM) and ASIC syn
 ### VX_sp_ram
 
 **File:** `VX_sp_ram.sv`  
-**Purpose:** Single-port RAM with configurable modes.
+**Purpose:** Single-port RAM with configurable modes. Older: new memories use `VX_ram`.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
@@ -1318,7 +1339,7 @@ Parameterized memory primitives with support for FPGA (LUTRAM/BRAM) and ASIC syn
 **Features:**
 - Circular buffer with read/write pointers
 - Configurable almost-full and almost-empty thresholds for flow control
-- Backed by `VX_dp_ram` for efficient storage
+- Backed by `VX_ram`, or by `VX_fifo_ram` (one-port macros) from 64 entries and 2,048 bits on
 - Optional output register for timing
 
 ---
@@ -1336,7 +1357,7 @@ Parameterized memory primitives with support for FPGA (LUTRAM/BRAM) and ASIC syn
 
 **Features:**
 - Uses `VX_allocator` for free-slot management
-- `VX_dp_ram` for data storage
+- `VX_ram` (flip-flops, asynchronous read) for data storage
 - Acquire returns next free index; release frees a specific index
 - Used for tag/transaction tracking in memory subsystems
 

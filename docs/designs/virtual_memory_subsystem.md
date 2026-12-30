@@ -253,7 +253,7 @@ is `{lane, req_fields}`). Its four operations:
 The associative state (`valid`, `vpn`, `issued`, `filled`, `fault`) is
 flip-flops, because an all-entry parallel compare cannot come from an
 addressable RAM; the wide payloads (token pool, fill result) live in
-`VX_dp_ram` with registered reads. One size-independent timing contract.
+`VX_ram` with a latency of one cycle. One size-independent timing contract.
 
 ### 3.5 Replay, kill, and ordering
 

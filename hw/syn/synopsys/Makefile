@@ -177,6 +177,7 @@ all: synthesis
 
 NETLIST := $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY).mapped.v
 REGISTERS := $(BUILD_DIR)/reports/registers.txt
+AREA := $(BUILD_DIR)/reports/area.rpt
 RAM_FLOPS := $(BUILD_DIR)/reports/ram_flops.txt
 
 # The backend and the contents of everything the memories are made from; its time changes only with them.
@@ -204,7 +205,7 @@ check-macros:
 # A script that DC stops (sh_continue_on_error, set_message_info -stop_on) leaves DC at its prompt, where the end of the
 # input would exit with 0. The prompt reads "exit 1" instead; a script that gets to its end has left DC before.
 synthesis: $(BUILD_DIR)/sources.txt
-	rm -f $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY).mapped.* $(REGISTERS) $(RAM_FLOPS)
+	rm -f $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY).mapped.* $(REGISTERS) $(AREA) $(RAM_FLOPS)
 	cd $(BUILD_DIR) && echo "exit 1" | \
 	TOP=$(TOP_LEVEL_ENTITY) \
 	CLOCK_FREQ=$(CLOCK_FREQ) \
@@ -223,7 +224,7 @@ synthesis: $(BUILD_DIR)/sources.txt
 	WALL_IGNORE=$(WALL_IGNORE) \
 	dc_shell -f $(SRC_DIR)/project.tcl
 	@test -s $(NETLIST) || { echo "ERROR: DC wrote no $(NETLIST)" >&2; exit 1; }
-	$(REG_ARRAYS) names $(REGISTERS) --head RAM_BACKEND=$(RAM_BACKEND) > $(RAM_FLOPS)
+	$(REG_ARRAYS) names $(REGISTERS) --area $(AREA) --head RAM_BACKEND=$(RAM_BACKEND) > $(RAM_FLOPS)
 	$(if $(filter provisional asap7,$(RAM_BACKEND)),$(if $(RAM_HAVE),$(CHECK_MACROS),@echo "WARNING: macros not compared with the table: RAM_HAVE is empty"))
 	$(if $(filter provisional asap7,$(RAM_BACKEND)),$(if $(RAM_HAVE),,@cat $(RAM_FLOPS)),@cat $(RAM_FLOPS))
 

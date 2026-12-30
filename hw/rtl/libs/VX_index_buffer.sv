@@ -48,21 +48,31 @@ module VX_index_buffer #(
         .full       (full)
     );
 
-    VX_dp_ram #(
-        .DATAW (DATAW),
-        .SIZE  (SIZE),
-        .LUTRAM (LUTRAM),
-        .RDW_MODE ("W")
+    `UNUSED_PARAM (LUTRAM)
+
+    // Flip-flops, read asynchronously: read_data follows read_addr without a release
+    // too. An entry is read while it is taken and written while it is free.
+    `RUNTIME_ASSERT(~(acquire_en && release_en && (write_addr == read_addr)),
+        ("%t: *** entry %0d taken and released in one cycle", $time, read_addr))
+
+    VX_ram #(
+        .DATAW     (DATAW),
+        .SIZE      (SIZE),
+        .LATENCY   (0),
+        .COLLISION ("OLD"),
+        .STORE     ("FLOPS")
     ) data_table (
         .clk   (clk),
         .reset (reset),
-        .read  (1'b1),
+        .read  (release_en),
+        .raddr (read_addr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (read_data),
         .write (acquire_en),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (write_addr),
         .wdata (write_data),
-        .raddr (read_addr),
-        .rdata (read_data)
+        `UNUSED_PIN (wr_ready)
     );
 
 endmodule

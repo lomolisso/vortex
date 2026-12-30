@@ -684,7 +684,7 @@ cycle late, so the count left for the warp being latched now excludes them.
 ### 5.3 Context tables and the TID ripple
 
 Storing per-warp context as full-record flops is too expensive, so it lives
-in two `VX_dp_ram`s (both `RDW_MODE="R"`, `OUT_REG=1`):
+in two `VX_ram`s with one read and one write port and a latency of one cycle:
 
 - **`cta_ctx_ram`** — per CTA slot: `cta_size`, `block_idx[3]`,
   `block_dim[3]`, `grid_dim[3]`, `entry`, `param`, `lmem_addr`,

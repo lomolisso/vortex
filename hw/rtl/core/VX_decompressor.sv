@@ -33,7 +33,7 @@
 //   - state[]  + buf_pc[]    : flops (small, 64x33b ≈ 2K flops at NW=64,
 //                               needed combinationally for sched_buffered_match
 //                               and fast-path gating)
-//   - {payload, uuid, tmask} : VX_dp_ram, OUT_REG=1, async write/read-first
+//   - {payload, uuid, tmask} : VX_ram, read a cycle ahead
 //                               (the bulky payload, ~96b × NW)
 //
 // Pipelining:
@@ -371,25 +371,26 @@ module VX_decompressor import VX_gpu_pkg::*; #(
     logic [NW_WIDTH-1:0]        buf_waddr;
     buf_data_t                  buf_wdata;
     logic [NW_WIDTH-1:0]        buf_raddr;
-    buf_data_t                  buf_rdata;       // registered (OUT_REG=1)
+    buf_data_t                  buf_rdata;       // one cycle after buf_read
     logic                       buf_read;        // gates rdata_r update during stall
 
-    VX_dp_ram #(
-        .DATAW   ($bits(buf_data_t)),
-        .SIZE    (`VX_CFG_NUM_WARPS),
-        .OUT_REG (1),
-        .LUTRAM  (1),
-        .RDW_MODE("R")
+    // A response that stashes its high half emits its low half, or nothing, so the
+    // word read in that cycle is not used.
+    VX_ram #(
+        .DATAW ($bits(buf_data_t)),
+        .SIZE  (`VX_CFG_NUM_WARPS)
     ) buffer_ram (
         .clk   (clk),
         .reset (reset),
         .read  (buf_read),
+        .raddr (buf_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (buf_rdata),
         .write (buf_we),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (buf_waddr),
         .wdata (buf_wdata),
-        .raddr (buf_raddr),
-        .rdata (buf_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // ------------------------------------------------------------------

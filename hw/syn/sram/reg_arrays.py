@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Memory arrays that synthesis builds from flip-flops, whatever module or wrapper they are written in.
 
-  reg_arrays.py names FILE [--head TEXT]             FILE: the full name of every register bit, one per line (DC)
+  reg_arrays.py names FILE [--head TEXT] [--area RPT]
+      FILE: the full name of every register bit, one per line (DC). RPT: DC's area report of the finished design;
+      no name beside sequential cells means that the names were not found, not that there are no registers.
   reg_arrays.py json  FILE --top TOP [--head TEXT]   FILE: yosys' write_json, after `proc` and before `memory`
 
 One line per array with module path, words x bits and "flip-flops"; the last line is the sum.
@@ -123,6 +125,7 @@ def main():
     p.add_argument('file')
     p.add_argument('--top')
     p.add_argument('--head', default='')
+    p.add_argument('--area')
     a = p.parse_args()
     if a.kind == 'json' and not a.top:
         p.error('json needs --top')
@@ -134,6 +137,13 @@ def main():
             large[path + INDEX.sub('[*]', name), words, bits, shape] += 1
         for name, bits, shape in module.rest:
             rest[path + name, bits, shape] += 1
+    if a.area:
+        with open(a.area) as f:
+            cells = re.search(r'^Number of sequential cells:\s*(\d+)', f.read(), re.M)
+        if not cells:
+            sys.exit(f'ERROR: {a.area} does not count the sequential cells')
+        if not total and int(cells.group(1)):
+            sys.exit(f'ERROR: {a.file} names no register, {a.area} has {cells.group(1)} sequential cells')
 
     def times(n):
         return f', {n} times' if n > 1 else ''

@@ -55,26 +55,33 @@ module VX_fetch import VX_gpu_pkg::*; #(
     wire [NCTA_WIDTH-1:0]   rsp_cta_id;
 
     wire icache_req_fire = icache_req_valid && icache_req_ready;
+    wire sched_req_fire;
 
     assign req_tag = schedule_if.data.wid;
 
     assign {rsp_uuid, rsp_tag} = icache_bus_if.rsp_data.tag;
 
-    VX_dp_ram #(
-        .DATAW (PC_BITS + `VX_CFG_NUM_THREADS + NCTA_WIDTH),
-        .SIZE  (`VX_CFG_NUM_WARPS),
-        .RDW_MODE ("R"),
-        .LUTRAM (1)
+    // Flip-flops, read in the cycle of the response. A warp has one request out, so
+    // it does not write the entry its response is reading. The decompressor's
+    // follow-up request keeps its own PC and mask and is not stored: schedule_if.data
+    // can then name a warp whose response arrives in this cycle.
+    VX_ram #(
+        .DATAW   (PC_BITS + `VX_CFG_NUM_THREADS + NCTA_WIDTH),
+        .SIZE    (`VX_CFG_NUM_WARPS),
+        .LATENCY (0),
+        .STORE   ("FLOPS")
     ) tag_store (
         .clk   (clk),
         .reset (reset),
-        .read  (1'b1),
-        .write (icache_req_fire),
-        .wren  (1'b1),
+        .read  (icache_bus_if.rsp_valid),
+        .raddr (rsp_tag),
+        `UNUSED_PIN (rd_ready),
+        .rdata ({rsp_PC, rsp_tmask, rsp_cta_id}),
+        .write (sched_req_fire),
+        .wmask (1'b1),
         .waddr (req_tag),
         .wdata ({schedule_if.data.PC, schedule_if.data.tmask, schedule_if.data.cta_id}),
-        .raddr (rsp_tag),
-        .rdata ({rsp_PC, rsp_tmask, rsp_cta_id})
+        `UNUSED_PIN (wr_ready)
     );
 
     `RUNTIME_ASSERT((!schedule_if.valid || schedule_if.data.PC != 0),
@@ -117,6 +124,10 @@ module VX_fetch import VX_gpu_pkg::*; #(
         end
     end
     `UNUSED_VAR (icache_req_tmask)
+    assign sched_req_fire = icache_req_fire && ~follow_req_valid;
+
+    `RUNTIME_ASSERT((!sched_req_fire || !inflight[req_tag]),
+        ("%t: *** %s tag store written for wid=%0d, whose request is still out", $time, INSTANCE_ID, req_tag))
 
     // ibuffer occupancy is already gated by VX_scheduler (schedule_warps
     // masks out warps with full ibufs), so schedule_if.valid implies space.
@@ -190,6 +201,7 @@ module VX_fetch import VX_gpu_pkg::*; #(
     // ------------------------------------------------------------------------
 
     assign icache_req_valid = schedule_if.valid;
+    assign sched_req_fire   = icache_req_fire;
     assign icache_req_addr  = schedule_if.data.PC[2-(`VX_CFG_XLEN-PC_BITS) +: ICACHE_ADDR_WIDTH];
     assign icache_req_wid   = schedule_if.data.wid;
     assign icache_req_uuid  = schedule_if.data.uuid;
