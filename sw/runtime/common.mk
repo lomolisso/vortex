@@ -13,3 +13,8 @@ RT_COMMON_DIR := $(VORTEX_HOME)/sw/runtime/common
 # #include <VX_config.h>.
 XCONFIGS := $(shell python3 $(ROOT_DIR)/ci/gen_config.py --config=$(VORTEX_HOME)/VX_config.toml --cflags='$(CONFIGS) -DVX_CFG_XLEN=$(XLEN)')
 CXXFLAGS += $(XCONFIGS)
+
+# Prefix of the recipe that builds the driver's model: two builds into one
+# DESTDIR would compile each other's half-written objects. ci/blackbox.sh holds
+# the same lock over its build and run.
+BUILD_LOCK = $(if $(filter $(realpath $(DESTDIR)),$(VX_BUILD_LOCK_HELD)),,flock $(DESTDIR)/.build.lock)

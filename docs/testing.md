@@ -15,9 +15,26 @@ You can execute the same application of a GPU architecture with 2 cores:
 
     $ ./ci/blackbox.sh --core=2 --driver=simx --app=sgemm --args="-n10"
 
-When excuting, Blackbox needs to recompile the driver if the desired architecture changes.
-It tracks the latest configuration in a file under the current directory blackbox.<driver>.cache.
-To avoid having to rebuild the driver all the time, Blackbox checks if the latest cached configuration matches the current.
+Blackbox makes the driver on every run; make rebuilds it when a source or a flag changed.
+
+One build tree runs one configuration at a time: a second blackbox.sh in the same tree waits
+until the first has ended. To run side by side, pass `--nohup` (builds in a temporary folder) or
+configure one build tree per run. For the same reason `pytest ci` refuses pytest-xdist workers (`-n`).
+
+The rule is one build folder per worker; the lock does not cover everything. A direct `make -C tests/... run-simx`
+(or any other driver) is locked while it builds the driver, not while it runs: a build with another configuration
+that starts then replaces the libraries under it.
+
+Time to build and run a first test on the RTL model of one H100-like SM (4 warps of 32 threads, `wgmma_h100`,
+no compiler cache, AMD EPYC 9454 shared with other jobs):
+
+| `THREADS` | seconds | revision |
+|---|---|---|
+| 16 | 157 | 1862c904b |
+| 8 | 214 | 1862c904b |
+| 8 | 204 | 8e5d81866 |
+
+If a build takes several times longer, look for `using -j1` in its log: Verilator's C++ compile then ran one file at a time.
 
 ## Running Benchmarks
 
@@ -26,16 +43,6 @@ You can execute the default regression suite by running the following commands a
 
     $ make -C tests/regression run-simx
     $ make -C tests/regression run-rtlsim
-
-You can also run regression applications in parallel from a configured build tree.
-The script accepts `simx`, `rtlsim`, or `rtl` (alias for `rtlsim`) and writes
-per-test logs plus a summary under `tests/regression/logs/`.
-
-    $ ./tests/regression/run_parallel.sh simx -j 8
-    $ ./tests/regression/run_parallel.sh rtl -j 2
-
-By default it scans every first-level regression directory with a Makefile. Use
-`--suite makefile` to run the same test list selected by `tests/regression/Makefile`.
 
 You can execute the default opncl suite by running the following commands at the root folder.
 

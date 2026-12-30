@@ -35,7 +35,8 @@ all: $(DESTDIR)/$(PROJECT)
 driver: $(DESTDIR)/libsimx.so
 
 $(DESTDIR)/libsimx.so: force
-	DESTDIR=$(DESTDIR) $(MAKE) -C $(ROOT_DIR)/sim/simx $(DESTDIR)/libsimx.so
+	@mkdir -p $(DESTDIR)
+	DESTDIR=$(DESTDIR) $(BUILD_LOCK) $(MAKE) -C $(ROOT_DIR)/sim/simx $(DESTDIR)/libsimx.so
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(DESTDIR)/libsimx.so $(CONFIG_FILE)
 	$(CXX) $(CXXFLAGS) $(SRCS) $(LDFLAGS) -o $@

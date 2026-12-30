@@ -28,12 +28,9 @@ OpcUnit::OpcUnit(const SimContext &ctx, const char* name,
                  uint32_t num_warp_slots, uint32_t num_threads)
   : SimObject<OpcUnit>(ctx, name)
   , Input(this)
-  , Output(this)
-  , num_threads_(num_threads) {
-  regs_.reserve(num_warp_slots);
-  for (uint32_t i = 0; i < num_warp_slots; ++i) {
-    regs_.emplace_back(num_threads);
-  }
+  , Output(this) {
+  __assert(num_threads == VX_CFG_NUM_THREADS, "register file sized for VX_CFG_NUM_THREADS");
+  regs_.resize(num_warp_slots);
   this->on_reset();
 }
 
@@ -111,7 +108,7 @@ void OpcUnit::on_tick() {
   }
 }
 
-void OpcUnit::read_src(std::vector<reg_data_t>& out,
+void OpcUnit::read_src(RegDataVec& out,
                        uint32_t wid,
                        uint32_t src_index,
                        const RegOpd& reg) const {
@@ -120,13 +117,13 @@ void OpcUnit::read_src(std::vector<reg_data_t>& out,
   switch (reg.type) {
   case RegType::Integer: {
     const auto& src = slot.ireg_file[reg.idx];
-    for (uint32_t t = 0; t < num_threads_; ++t) {
+    for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
       out[t].u = src[t];
     }
   } break;
   case RegType::Float: {
     const auto& src = slot.freg_file[reg.idx];
-    for (uint32_t t = 0; t < num_threads_; ++t) {
+    for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
       out[t].u64 = src[t];
     }
   } break;
@@ -152,7 +149,7 @@ void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
     return;
   uint32_t warp_slot = wid_to_opc_slot(wid);
   auto& rdest = trace->dst_reg;
-  auto num_threads = num_threads_;
+  constexpr uint32_t num_threads = VX_CFG_NUM_THREADS;
   // Bytesel: 0xFF (default) collapses to full overwrite. Partial-width writers
   // (packLD uops) supply a sub-mask so we OR-merge into the regfile slot.
   uint64_t mask = expand_bytesel64(trace->dst_bytesel);
@@ -216,12 +213,12 @@ void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
 }
 
 #ifdef VX_CFG_H100_FE_ENABLE
-void OpcUnit::read_ur(std::vector<reg_data_t>& out, uint32_t wid, uint32_t idx, bool quad) const {
+void OpcUnit::read_ur(RegDataVec& out, uint32_t wid, uint32_t idx, bool quad) const {
   const auto& urf = regs_[wid_to_opc_slot(wid)].ureg_file;
   auto ur = [&](uint32_t i) -> uint64_t {
     return (i >= VX_CFG_UREG_COUNT - 1) ? 0 : uint64_t(urf.at(i));
   };
-  for (uint32_t t = 0; t < num_threads_; ++t) {
+  for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
     out[t].u64 = quad ? ((t < 4) ? ur(idx + t) : 0) : ur(idx);
   }
 }

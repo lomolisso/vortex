@@ -39,7 +39,8 @@ all: $(DESTDIR)/$(PROJECT)
 driver: $(DESTDIR)/librtlsim.so
 
 $(DESTDIR)/librtlsim.so: force
-	DESTDIR=$(DESTDIR) $(MAKE) -C $(ROOT_DIR)/sim/rtlsim $(DESTDIR)/librtlsim.so
+	@mkdir -p $(DESTDIR)
+	DESTDIR=$(DESTDIR) $(BUILD_LOCK) $(MAKE) -C $(ROOT_DIR)/sim/rtlsim $(DESTDIR)/librtlsim.so
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(DESTDIR)/librtlsim.so $(CONFIG_FILE)
 	$(CXX) $(CXXFLAGS) $(SRCS) $(LDFLAGS) -o $@

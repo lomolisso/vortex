@@ -8,6 +8,13 @@ tests:
   - id: sw
     via: script
     run: "make -C tests/unittest run"
+  # Two configurations started at once in one build folder: each must give the
+  # cycles it gives alone.
+  - id: ci-build-lock
+    via: script
+    xlen: [64]
+    run: "./ci/build_lock_check.sh"
+    touches: [ci/blackbox.sh, ci/build_lock_check.sh, ci/conftest.py, sw/runtime]
   # The golden DRAM map: the 5000 lines measured on the H100, the golden presets'
   # lines, the interim channel select and the Ramulator field packing.
   - id: sw-dram-map

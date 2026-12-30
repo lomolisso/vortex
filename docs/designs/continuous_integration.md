@@ -186,8 +186,11 @@ pytest ci --collect-only -q -m "simx"          # what would run
 Successive `CONFIGS` build into the same `sim/` output, so two build keys
 built concurrently in one tree clobber each other. **Cases run serially
 within a cell**, and parallelism is taken across GitHub matrix cells, each
-its own runner and build tree. An in-tree `pytest -n auto` was tried and
-raced the Verilator builds.
+its own runner and build tree: one build folder per worker. An in-tree
+`pytest -n auto` was tried and raced the Verilator builds; `ci/conftest.py`
+now refuses xdist workers. `ci/blackbox.sh` locks the folder over its build and
+run. The driver Makefiles lock only the build, so a direct `make run-simx` is
+not protected while it runs.
 
 ### 3.3 Checks and `model_parity`
 

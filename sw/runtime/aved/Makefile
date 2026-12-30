@@ -68,7 +68,8 @@ all: $(DESTDIR)/$(PROJECT)
 driver: $(DESTDIR)/libavedsim.so
 
 $(DESTDIR)/libavedsim.so: force
-	DESTDIR=$(DESTDIR) $(MAKE) -C $(ROOT_DIR)/sim/avedsim $(DESTDIR)/libavedsim.so
+	@mkdir -p $(DESTDIR)
+	DESTDIR=$(DESTDIR) $(BUILD_LOCK) $(MAKE) -C $(ROOT_DIR)/sim/avedsim $(DESTDIR)/libavedsim.so
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(AVEDSIM) $(CONFIG_FILE)
 	$(CXX) $(CXXFLAGS) $(SRCS) $(LDFLAGS) -o $@

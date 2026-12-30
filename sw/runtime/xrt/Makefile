@@ -53,7 +53,8 @@ all: $(DESTDIR)/$(PROJECT)
 driver: $(DESTDIR)/libxrtsim.so
 
 $(DESTDIR)/libxrtsim.so: force
-	DESTDIR=$(DESTDIR) $(MAKE) -C $(ROOT_DIR)/sim/xrtsim $(DESTDIR)/libxrtsim.so
+	@mkdir -p $(DESTDIR)
+	DESTDIR=$(DESTDIR) $(BUILD_LOCK) $(MAKE) -C $(ROOT_DIR)/sim/xrtsim $(DESTDIR)/libxrtsim.so
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(XRTSIM) $(CONFIG_FILE)
 	$(CXX) $(CXXFLAGS) $(SRCS) $(LDFLAGS) -o $@

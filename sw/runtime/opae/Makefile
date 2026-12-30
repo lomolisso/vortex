@@ -56,7 +56,8 @@ $(ROOT_DIR)/hw/syn/altera/opae/vortex_opae.h:
 driver: $(DESTDIR)/libopae-c-sim.so
 
 $(DESTDIR)/libopae-c-sim.so: force
-	DESTDIR=$(DESTDIR) $(MAKE) -C $(ROOT_DIR)/sim/opaesim $(DESTDIR)/libopae-c-sim.so
+	@mkdir -p $(DESTDIR)
+	DESTDIR=$(DESTDIR) $(BUILD_LOCK) $(MAKE) -C $(ROOT_DIR)/sim/opaesim $(DESTDIR)/libopae-c-sim.so
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(BUILD_DEPS) $(CONFIG_FILE)
 	$(CXX) $(CXXFLAGS) $(SRCS) $(LDFLAGS) -o $@

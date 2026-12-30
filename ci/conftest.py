@@ -5,7 +5,10 @@ Registers markers dynamically from the data, turns each test case
 build-key. The test itself is ci/test_runner.py. No pytest config file is
 needed — markers and collection are handled here. Run from a build tree:
 
-  VX_XLEN=32 pytest ci -m "amo and simx" --strict-markers --dist=loadgroup -n auto
+  VX_XLEN=32 pytest ci -m "amo and simx" --strict-markers
+
+Cases run one after another: they share the tree's build folder, so xdist
+workers (-n) are refused. For parallel runs, configure one build tree per run.
 
 See docs/designs/continuous_integration.md.
 """
@@ -117,7 +120,18 @@ def _assert_config_current():
             "configuration that is no longer in the tree.".format(", ".join(stale)))
 
 
+def _refuse_workers(config):
+    """xdist workers would build different CONFIGS into one folder at once."""
+    if hasattr(config, "workerinput") or config.getoption("dist", "no") != "no":
+        raise pytest.UsageError(
+            "pytest-xdist workers (-n, --dist) share this tree's build folder and "
+            "would overwrite each other's driver builds. Run without -n; to run in "
+            "parallel, configure one build tree per run and split the cases with "
+            "-m or -k.")
+
+
 def pytest_configure(config):
+    _refuse_workers(config)
     _assert_config_current()
     # Register every marker the test cases use, derived from the data — so adding
     # a category/driver needs no edit here. With --strict-markers this also makes

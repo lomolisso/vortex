@@ -40,6 +40,7 @@ ProcessorImpl::ProcessorImpl()
 {
   SimPlatform::instance().initialize();
   SimPlatform::instance().set_num_workers(SIMX_NUM_WORKERS);
+  SimPlatform::instance().set_quantum(SIMX_QUANTUM_CYCLES);
 
   static_assert(VX_CFG_NUM_SMS <= MAX_NUM_CORES, "NUM_SMS must be at most MAX_NUM_CORES");
   static_assert((VX_CFG_NUM_CLUSTERS % VX_CFG_NUM_PARTITIONS) == 0, "NUM_PARTITIONS must divide NUM_CLUSTERS");

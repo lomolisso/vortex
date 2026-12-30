@@ -142,6 +142,23 @@ build_driver() {
     fi
 }
 
+# One build folder serves one configuration at a time. The lock covers the run
+# too, since the next configuration replaces the libraries the run loads. It is
+# held on an open file, so it ends with the last process using the folder.
+lock_build_dir() {
+    LOCK_DIR=$(cd "$ROOT_DIR/sw/runtime" && pwd -P) || exit 1
+    [ "$VX_BUILD_LOCK_HELD" = "$LOCK_DIR" ] && return
+    LOCK_FILE=$LOCK_DIR/.build.lock
+    exec 9>>"$LOCK_FILE" || exit 1
+    if ! flock -n 9; then
+        echo "blackbox: waiting for $LOCK_DIR, in use by: $(cat "$LOCK_FILE")" >&2
+        echo "blackbox: for runs side by side use --nohup or a build tree each" >&2
+        flock 9 || exit 1
+    fi
+    echo "pid $$ on $(hostname): $DRIVER $APP $CONFIGS" > "$LOCK_FILE"
+    export VX_BUILD_LOCK_HELD="$LOCK_DIR"
+}
+
 run_app() {
     local cmd_opts=""
     [ $DEBUG -ne 0 ] && cmd_opts=$(add_option "$cmd_opts" "DEBUG=$DEBUG_LEVEL")
@@ -202,6 +219,8 @@ main() {
     export VORTEX_PROFILING=$PERF_CLASS
     export VCD_FILE=$VCD_FILE
     export SAIF_FILE=$SAIF_FILE
+
+    [ $TEMPBUILD -eq 1 ] || lock_build_dir
 
     make -C "$ROOT_DIR/sw/runtime/stub" > /dev/null
 
