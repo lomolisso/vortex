@@ -176,6 +176,8 @@ RTL_SRCS := $(shell find $(RTL_DIRS) -type d -name syn -prune -o -type f \( -nam
 # Enable Verilator multithreaded simulation
 THREADS ?= $(shell python3 -c 'import multiprocessing as mp; print(mp.cpu_count())')
 VL_FLAGS += -j $(THREADS)
+# Verilator starts its own make. Under a parallel make it would find a job server it cannot use and compile one file at a time.
+VL_BUILD_ENV = env -u MAKEFLAGS -u MFLAGS
 # No grouping: grouped by -j, a few huge files serialize the g++ compile.
 VL_FLAGS += --output-groups 0
 #VL_FLAGS += --threads $(THREADS)
@@ -222,10 +224,10 @@ include $(SIM_COMMON_DIR)/dram/ramulator.mk
 LDFLAGS += $(VXDRAM_LDFLAGS)
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(SRC_DIR)/main.cpp $(CONFIG_FILE) $(RTL_SRCS) $(VXDRAM_LIB)
-	$(VERILATOR_PATH)/bin/verilator --build $(VL_FLAGS) $(SRCS) $(SRC_DIR)/main.cpp -CFLAGS '$(CXXFLAGS)' -LDFLAGS '$(LDFLAGS)' --MMD --Mdir $@.obj_dir -o $@
+	$(VL_BUILD_ENV) $(VERILATOR_PATH)/bin/verilator --build $(VL_FLAGS) $(SRCS) $(SRC_DIR)/main.cpp -CFLAGS '$(CXXFLAGS)' -LDFLAGS '$(LDFLAGS)' --MMD --Mdir $@.obj_dir -o $@
 
 $(DESTDIR)/lib$(PROJECT).so: $(SRCS) $(CONFIG_FILE) $(RTL_SRCS) $(VXDRAM_LIB)
-	$(VERILATOR_PATH)/bin/verilator --build $(VL_FLAGS) $(SRCS) -CFLAGS '$(CXXFLAGS)' -LDFLAGS '-shared $(LDFLAGS)' --MMD --Mdir $@.obj_dir -o $@
+	$(VL_BUILD_ENV) $(VERILATOR_PATH)/bin/verilator --build $(VL_FLAGS) $(SRCS) -CFLAGS '$(CXXFLAGS)' -LDFLAGS '-shared $(LDFLAGS)' --MMD --Mdir $@.obj_dir -o $@
 
 # updates the timestamp when flags changed.
 $(CONFIG_FILE): force
