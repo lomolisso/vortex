@@ -116,6 +116,69 @@ int main(int argc, char** argv) {
 
     printf("fdivsqrt: checked=%zu errors=%zu  [div=%zu sqrt=%zu]\n",
            checked, errors, e_div, e_sqrt);
+#if (FLEN == 64) && !defined(LEAN)
+    // F64 operands in an F64-wide unit: every pair of specials, random patterns
+    // (mostly overflow and underflow) and operands of nearby exponents, all
+    // rounding modes, against the softfloat RISC-V golden.
+    size_t checked_d = 0, errors_d = 0;
+    {
+        const uint64_t kSpecialsD[] = {
+            0x0000000000000000ull, 0x8000000000000000ull, 0x3ff0000000000000ull, 0xbff0000000000000ull,
+            0x4000000000000000ull, 0xc000000000000000ull, 0x400921fb54442d18ull, 0x3fb999999999999aull,
+            0x7ff0000000000000ull, 0xfff0000000000000ull, 0x7ff8000000000000ull, 0x7ff4000000000000ull,
+            0x0000000000000001ull, 0x8000000000000001ull, 0x000fffffffffffffull, 0x800fffffffffffffull,
+            0x0010000000000000ull, 0x8010000000000000ull, 0x7fefffffffffffffull, 0xffefffffffffffffull };
+        struct TD { uint64_t a, b; uint32_t frm; bool sqrt; };
+        std::vector<TD> td;
+        for (uint64_t a : kSpecialsD)
+            for (uint32_t f = 0; f < 5; ++f) {
+                for (uint64_t b : kSpecialsD)
+                    td.push_back({a, b, f, false});
+                td.push_back({a, 0, f, true});
+            }
+        std::mt19937_64 rng64(0x5EED64ull);
+        for (size_t i = 0; i < num_random; ++i) {
+            uint64_t a = rng64(), b = rng64();
+            if (i % 4 >= 2) {
+                a = (a & 0x800fffffffffffffull) | ((0x3e0ull + ((a >> 52) & 0x3f)) << 52);
+                b = (b & 0x800fffffffffffffull) | ((0x3e0ull + ((b >> 52) & 0x3f)) << 52);
+            }
+            td.push_back({a, b, static_cast<uint32_t>(i % 5), ((i / 5) & 1) != 0});
+        }
+        struct GD { uint64_t res; uint32_t ff; TD t; };
+        std::deque<GD> fd;
+        const size_t ND = td.size();
+        for (size_t c = 0; c < ND + LATENCY; ++c) {
+            if (c < ND) {
+                const TD& t = td[c];
+                sim->dataa = t.a; sim->datab = t.b; sim->frm = t.frm; sim->fmt = 1; sim->mask = 1;  // INST_FMT_D
+                sim->is_sqrt = t.sqrt ? 1 : 0;
+                uint32_t ff = 0;
+                uint64_t r = t.sqrt ? rv_fsqrt_d(t.a, t.frm, &ff) : rv_fdiv_d(t.a, t.b, t.frm, &ff);
+                fd.push_back({r, ff, t});
+            } else {
+                sim->mask = 0;
+            }
+            sim->enable = 1;
+            ticks = sim.step(ticks, 2);
+            if (c >= (size_t)(LATENCY - 1) && !fd.empty()) {
+                GD g = fd.front(); fd.pop_front();
+                uint64_t got_r = sim->result;
+                uint32_t got_f = sim->fflags;
+                if (got_r != g.res || got_f != g.ff) {
+                    if (errors_d < 20)
+                        printf("MISMATCH %s a=%016llx b=%016llx frm=%u : got res=%016llx ff=%02x  exp res=%016llx ff=%02x\n",
+                               g.t.sqrt ? "fsqrt.d" : "fdiv.d", (unsigned long long)g.t.a, (unsigned long long)g.t.b,
+                               g.t.frm, (unsigned long long)got_r, got_f, (unsigned long long)g.res, g.ff);
+                    ++errors_d;
+                }
+                ++checked_d;
+            }
+        }
+    }
+    printf("fdivsqrt_unit F64: checked=%zu errors=%zu\n", checked_d, errors_d);
+    errors += errors_d;
+#endif
     printf("%s\n", errors ? "FAILED" : "PASSED");
     return errors ? 1 : 0;
 }

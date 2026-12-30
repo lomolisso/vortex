@@ -8,12 +8,12 @@ TESTS := \
     arith printf diverge sort fence cache_order                       \
     vecadd vecadd_v1 sgemm sgemmx sgemm_v1 conv3 relu sgemv           \
     sgemm2 sgemm2_v1 madmax stencil3d raycast bfs jacobi pathfinder   \
-    softmax                                                           \
+    softmax fp_flags fcsr_order                                       \
     sgemm2_dxa sgemm2_dxa_mcast                                       \
     dxa_copy dxa_copy_mcast dxa_kmajor_check lmem_amo_dma lmem_lrsc_dma \
     lmem_fairness                                                     \
-    async_barrier async_gbarrier gbar_phase bar_slot_phase packld wgather wsync quad_lod \
-    occupancy multikernel reopen module_reload single_cta warp_lanes \
+    async_barrier async_gbarrier gbar_phase gbar_retire bar_slot_phase packld wgather wsync quad_lod \
+    occupancy multikernel reopen module_reload single_cta warp_lanes cache_ways \
     vm_test vm_fault vm_stress
 
 # Distributed local memory tests: the feature is RV64 only. cta_gang builds

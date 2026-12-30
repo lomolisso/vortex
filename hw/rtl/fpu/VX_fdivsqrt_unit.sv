@@ -70,8 +70,11 @@ module VX_fdivsqrt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     localparam SCALE_DIV  = 5;
     localparam SCALE_SQRT = (SUPER_SIG % 2 == 1) ? 5 : 4; // even SIG->4 (F32), odd->5 (F64)
 
-    localparam W_BITS   = SUPER_SIG + SCALE_DIV + 1;      // 30 / 59
-    localparam CS_BITS  = W_BITS + 1;                     // 31 / 60: carry-save component width
+    // The square-root residual reaches -(2S + ulp), just past -2^(SQRT_LEAD+1) when
+    // the root is a power of two, so its sign bit sits above SQRT_LEAD + 1.
+    localparam SCALE_W  = (SCALE_SQRT + 1 > SCALE_DIV) ? (SCALE_SQRT + 1) : SCALE_DIV;
+    localparam W_BITS   = SUPER_SIG + SCALE_W + 1;        // 30 / 60
+    localparam CS_BITS  = W_BITS + 1;                     // 31 / 61: carry-save component width
     localparam NR_BITS  = (SUPER_SIG + 2) + ((SUPER_SIG + 2) % 2); // even: 26 / 56
     localparam NR_STAGES = NR_BITS / 2;                  // 13 / 28
     localparam EXP_W    = HAS_D ? 14 : 10;               // signed exponent working width
@@ -301,10 +304,10 @@ module VX_fdivsqrt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     wire                     i_sqrt    = ini_out[INI_SQRT_LO];
     wire                     i_isd     = ini_out[INI_ISD_LO];
 
-    wire [W_BITS-1:0]    i_D0_div     = {1'b0, i_sig_b, {SCALE_DIV{1'b0}}};
+    wire [W_BITS-1:0]    i_D0_div     = W_BITS'({i_sig_b, {SCALE_DIV{1'b0}}});
     wire                 i_q_int0_div = (i_sig_a >= i_sig_b);
     wire [SUPER_SIG-1:0] i_pre_diff   = i_sig_a - (i_q_int0_div ? i_sig_b : {SUPER_SIG{1'b0}});
-    wire [W_BITS-1:0]    i_W0_div     = {1'b0, i_pre_diff, {SCALE_DIV{1'b0}}};
+    wire [W_BITS-1:0]    i_W0_div     = W_BITS'({i_pre_diff, {SCALE_DIV{1'b0}}});
 
     wire [STAGE_W-1:0] srt_stage [0:NR_STAGES];
     wire [STAGE_W-1:0] pre_in;
@@ -567,7 +570,9 @@ module VX_fdivsqrt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         .exact_zero_o           (exact_zero)
     );
 
-    wire sub_carry = abs_rounded[SUPER_MAN];
+    // A subnormal that rounds up into the hidden bit becomes the smallest
+    // normal: the carry leaves the active format's significand (bit 23 for F32).
+    wire sub_carry = act_d ? abs_rounded[SUPER_MAN] : abs_rounded[23];
     wire norm_carry;
     if (HAS_D) begin : g_rcarry_d
         wire rc_d = (abs_rounded == '0) & (sub_man != '0); // 53-bit wrap (F64)

@@ -12,12 +12,15 @@
 // limitations under the License.
 
 #include "scoreboard.h"
+#include "VX_types.h"
+#include <algorithm>
 
 using namespace vortex;
 
 Scoreboard::Scoreboard(const SimContext& ctx, const char* name)
   : SimObject<Scoreboard>(ctx, name)
-  , in_use_regs_(VX_CFG_NUM_WARPS) {
+  , in_use_regs_(VX_CFG_NUM_WARPS)
+  , fcsr_(VX_CFG_NUM_WARPS) {
   for (auto& in_use_reg : in_use_regs_) {
     in_use_reg.resize((int)RegType::Count);
   }
@@ -35,9 +38,68 @@ void Scoreboard::on_reset() {
   }
   owners_.clear();
   commit_counts_.clear();
+  std::fill(fcsr_.begin(), fcsr_.end(), fcsr_state_t{0, 0});
+  fcsr_commits_.clear();
+  issues_ = 0;
+}
+
+Scoreboard::fcsr_use_t Scoreboard::get_fcsr_use(const instr_trace_t* trace) {
+  fcsr_use_t use{0, 0};
+  if (auto fpu_type = std::get_if<FpuType>(&trace->op_type)) {
+    switch (*fpu_type) {
+    case FpuType::FSGNJ:
+    case FpuType::FCLASS:
+    case FpuType::FMVXW:
+    case FpuType::FMVWX:
+      break;
+    default:
+      use.fp = FCSR_FFLAGS;
+      if (std::get<IntrFpuArgs>(trace->instr_ptr->get_args()).frm == 0x7)
+        use.fp |= FCSR_FRM;
+      break;
+    }
+  } else if (auto csr_type = std::get_if<CsrType>(&trace->op_type)) {
+    auto args = std::get<IntrCsrArgs>(trace->instr_ptr->get_args());
+    bool write = (*csr_type == CsrType::CSRRW)
+              || (args.is_imm ? (args.imm != 0) : (trace->src_regs[0].idx != 0));
+    if (args.csr == VX_CSR_FFLAGS || args.csr == VX_CSR_FCSR)
+      use.csr |= FCSR_FFLAGS;
+    if (write && (args.csr == VX_CSR_FRM || args.csr == VX_CSR_FCSR))
+      use.csr |= FCSR_FRM;
+  }
+  return use;
+}
+
+void Scoreboard::reserve_fcsr(instr_trace_t* trace) {
+  auto use = get_fcsr_use(trace);
+  trace->issue_id = ++issues_;
+  auto& state = fcsr_.at(trace->wid);
+  if (use.fp)
+    ++state.fp_ops;
+  state.csr |= use.csr;
+}
+
+void Scoreboard::commit_fcsr(const instr_trace_t* trace) {
+  auto use = get_fcsr_use(trace);
+  if (!use.fp && !use.csr)
+    return;
+  if (++fcsr_commits_[trace->issue_id] < trace->num_pkts)
+    return;
+  fcsr_commits_.erase(trace->issue_id);
+  auto& state = fcsr_.at(trace->wid);
+  if (use.fp) {
+    assert(state.fp_ops != 0);
+    --state.fp_ops;
+  }
+  assert((state.csr & use.csr) == use.csr);
+  state.csr &= ~use.csr;
 }
 
 bool Scoreboard::in_use(instr_trace_t* trace) const {
+  auto fcsr_use = get_fcsr_use(trace);
+  auto& fcsr = fcsr_.at(trace->wid);
+  if ((fcsr_use.csr && fcsr.fp_ops != 0) || ((fcsr_use.csr | fcsr_use.fp) & fcsr.csr))
+    return true;
   if (trace->wb) {
     assert(trace->dst_reg.type != RegType::None);
     if (in_use_regs_.at(trace->wid).at((int)trace->dst_reg.type).test(trace->dst_reg.idx)) {

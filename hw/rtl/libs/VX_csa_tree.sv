@@ -249,6 +249,7 @@ module VX_csa_tree #(
             if (REM == 1) begin : g_r1
                 localparam B = CORE*4; localparam OB = CORE*2;
                 wire [WO-1:0] s, c;
+                `UNUSED_VAR ({s, c})
                 VX_csa_32 #(
                     .N(WI),
                     .WIDTH_O(WO)
@@ -292,6 +293,7 @@ module VX_csa_tree #(
             else if (REM == 3) begin : g_r3
                 localparam B = CORE*4; localparam OB = CORE*2;
                 wire [WO-1:0] s, c;
+                `UNUSED_VAR ({s, c})
                 VX_csa_32 #(
                     .N(WI),
                     .WIDTH_O(WO)
@@ -310,6 +312,7 @@ module VX_csa_tree #(
             localparam integer REM  = NUM_IN % 4;
             for (genvar i = 0; i < N_42; i++) begin : g_csa42
                 wire [WO-1:0] s, c;
+                `UNUSED_VAR ({s, c})
                 VX_csa_42 #(
                     .N(WI),
                     .WIDTH_O(WO)
@@ -326,6 +329,7 @@ module VX_csa_tree #(
             end
             if (REM == 3) begin : g_rem3
                 wire [WO-1:0] s, c;
+                `UNUSED_VAR ({s, c})
                 VX_csa_32 #(
                     .N(WI),
                     .WIDTH_O(WO)

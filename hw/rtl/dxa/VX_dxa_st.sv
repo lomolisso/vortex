@@ -22,9 +22,7 @@
 // fence request on the global port, whose response marks its writes
 // performed; a global reduction with its last atomic's response.
 
-`ifdef VX_CFG_EXT_DXA_ENABLE
 `include "VX_define.vh"
-`endif
 
 module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",

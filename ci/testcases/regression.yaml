@@ -67,6 +67,17 @@ tests:
   - xrt
   app: dogfood
   args: -n1 -tbar
+# A warp that arrives at a global barrier without waiting and exits: the core
+# waits for its remaining warps only, and for all of them.
+- id: gbar-retire
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: gbar_retire
+  shape:
+    cores: 2
+    l2cache: true
 - id: gbar-phase-1
   shape: {cores: 2, l2cache: true}
   via: blackbox

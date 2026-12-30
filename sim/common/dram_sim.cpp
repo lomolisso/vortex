@@ -135,6 +135,7 @@ public:
 
   // The DRAM keeps its state across a reset (a new launch): what Ramulator
   // still holds (a launch's last writes) completes there unreported.
+  // The statistics and the clocks they relate to run on over all launches.
   void reset() {
     for (auto& e : inflight_) {
       e.second.reported = false;
@@ -145,10 +146,7 @@ public:
       ch.rsps.clear();
       ch.unanswered.clear();
       ch.next_order = 0;
-      ch.stats = {};
     }
-    sm_cycles_ = 0;
-    dram_ticks_ = 0;
     clock_acc_ = 0;
   }
 

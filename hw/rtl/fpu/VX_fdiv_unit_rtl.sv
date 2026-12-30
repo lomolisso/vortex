@@ -470,7 +470,8 @@ module VX_fdiv_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
 
     // Carry: normal -> exponent++ on integer-bit carry; subnormal that rounds up
     // sets the hidden bit -> smallest normal (biased exp 1).
-    wire sub_carry = abs_rounded[SUPER_MAN];
+    // The carry leaves the active format's subnormal significand (bit 23 for F32).
+    wire sub_carry = act_d ? abs_rounded[SUPER_MAN] : abs_rounded[23];
     wire norm_carry;
     if (HAS_D) begin : g_rcarry_d
         wire rc_d = (abs_rounded == '0) & (sub_man != '0); // 53-bit wrap (F64)

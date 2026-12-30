@@ -733,6 +733,7 @@ public:
             // update scoreboard
             scoreboard_->reserve(uop_trace);
           }
+          scoreboard_->reserve_fcsr(uop_trace);
           // A release's CFENCE: a barrier waits for its commit.
           if (uop_trace != trace && !trace->instr_ptr->is_macro_op())
             pending_instrs_.push_back(uop_trace);
@@ -896,6 +897,7 @@ public:
           scoreboard_->release(trace);
         }
       }
+      scoreboard_->commit_fcsr(trace);
 
       if (trace->eop) {
         // instruction mix profiling

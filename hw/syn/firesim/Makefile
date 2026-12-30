@@ -114,7 +114,8 @@ PLATFORM_DEFINES := -DVX_CFG_DRAM_CHANNELS=1
 # since UUID_WIDTH puts the upstream tag past any AXI id width, so reads carry
 # CLOG2(TAG_BUFFER_SIZE) = 4 bits and writes never have their id consumed. It
 # also matches the model's maxReads of 16. Raising it needs the utilization
-# checked, not just the overflow avoided.
+# checked, not just the overflow avoided. Vortex_axi refuses 4 when the
+# last-level cache can have more than 16 line fills open: such a device stops.
 PLATFORM_DEFINES += -DPLATFORM_MEMORY_ID_WIDTH=4
 
 # Vortex's performance counters are the only view inside the core that does not

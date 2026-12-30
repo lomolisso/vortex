@@ -73,7 +73,24 @@ module VX_csr_unit import VX_gpu_pkg::*; #(
         assign rs1_data[i] = execute_if.data.rs1_data[i];
     end
 
-    wire [`VX_CFG_XLEN-1:0] csr_req_src = execute_if.data.op_args.csr.use_imm ? `VX_CFG_XLEN'(csr_imm) : rs1_data[0];
+    // A CSR is shared by the warp: the highest active thread's value is written,
+    // as VX_wctl_unit takes its operands (thread 0 may be inactive).
+    wire [`UP(LANE_BITS)-1:0] last_tid;
+    if (LANE_BITS != 0) begin : g_last_tid
+        VX_priority_encoder #(
+            .N (NUM_LANES),
+            .REVERSE (1)
+        ) last_tid_select (
+            .data_in (execute_if.data.header.tmask),
+            .index_out (last_tid),
+            `UNUSED_PIN (onehot_out),
+            `UNUSED_PIN (valid_out)
+        );
+    end else begin : g_no_tid
+        assign last_tid = 0;
+    end
+
+    wire [`VX_CFG_XLEN-1:0] csr_req_src = execute_if.data.op_args.csr.use_imm ? `VX_CFG_XLEN'(csr_imm) : rs1_data[last_tid];
 
     wire [`VX_CFG_XLEN-1:0] csr_scalar_data, dcr_read_data;
 

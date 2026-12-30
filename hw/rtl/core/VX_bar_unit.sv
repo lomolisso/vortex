@@ -89,6 +89,11 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     wire [NW_WIDTH-1:0] next_count  = count_r + NW_WIDTH'(1);
     wire next_phase  = ~phase_r;
 
+    // A warp may exit once it has arrived at a global barrier, so the arrivals
+    // must cover the active warps, not equal them.
+    wire gbar_arrivals_done = & (mask_r | ~active_warps);
+    wire gbar_last_arrival  = & (wait_mask | ~active_warps);
+
     always @(*) begin
         mask_n  = mask_r;
         count_n = count_r;
@@ -164,7 +169,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
                         events_n = events_r - EVENT_WIDTH'(1);
                     end
                     // unlock warps if decrementing event to 0 and all warps have arrived
-                    if ((req_data.phase == 0) && (events_r == EVENT_WIDTH'(1)) && (wait_mask == active_warps)) begin
+                    if ((req_data.phase == 0) && (events_r == EVENT_WIDTH'(1)) && gbar_arrivals_done) begin
                         mask_n = '0;
                         gbar_enqueue = 1; // notify global barrier
                         gbar_enqueue_id = req_data.id;
@@ -176,7 +181,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
                     if (req_data.is_sync) begin
                         gbar_waiters_n[req_data.id][req_wid] = 1;
                     end
-                    if (wait_mask == active_warps && events_r == 0) begin
+                    if (gbar_last_arrival && events_r == 0) begin
                         mask_n = '0;
                         gbar_enqueue = 1; // notify global barrier
                         gbar_enqueue_id = req_data.id;

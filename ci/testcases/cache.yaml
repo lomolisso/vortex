@@ -719,6 +719,15 @@ tests:
   shape: {l2cache: true, l3cache: true}
   touches: *carveout_touches
   args: "-m 5 -c 32,228"
+# A set holds as many lines as it has ways: one thread reads every sector of a
+# set's worth of same-set lines twice, then of one line more. On the sectored
+# L2 a sector refill must not advance the FIFO victim.
+- id: cache_ways-1
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: cache_ways
+  flags: --perf=7
+  shape: {l2cache: true}
 # A v1 image's local memory beyond the smallest carve-out: 4 groups per core x 4 KiB each.
 - id: sgemm2_v1-h100sm-lmem
   via: blackbox

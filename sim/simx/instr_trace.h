@@ -63,6 +63,10 @@ public:
   // out-of-order cache responses from releasing the destination prematurely.
   uint32_t num_pkts;
 
+  // Number of the issue, the same in all packets of an instruction. The uuid
+  // does not tell instructions apart: it is 0 outside debug builds.
+  uint64_t issue_id;
+
   bool fetch_stall;
 
   // Set by a func-unit when a fetch_stall instruction has resolved; the warp
@@ -91,6 +95,7 @@ public:
     , sop(true)
     , eop(true)
     , num_pkts(1)
+    , issue_id(0)
     , fetch_stall(false)
     , resume_warp(false)
     , issue_time(SimPlatform::instance().cycles())
@@ -118,6 +123,7 @@ public:
     , sop(rhs.sop)
     , eop(rhs.eop)
     , num_pkts(rhs.num_pkts)
+    , issue_id(rhs.issue_id)
     , fetch_stall(rhs.fetch_stall)
     , resume_warp(rhs.resume_warp)
     , issue_time(rhs.issue_time)

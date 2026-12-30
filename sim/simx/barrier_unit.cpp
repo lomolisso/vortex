@@ -21,6 +21,12 @@
 
 using namespace vortex;
 
+// A warp may exit once it has arrived at a global barrier, so the arrivals
+// must cover the active warps, not equal them.
+static bool all_arrived(const WarpMask &arrivals, const WarpMask &active_warps) {
+  return (active_warps & ~arrivals).none();
+}
+
 BarrierUnit::BarrierUnit(const SimContext& ctx, const char* name, Core* core, Scheduler* scheduler)
   : SimObject<BarrierUnit>(ctx, name)
 #ifdef VX_CFG_EXT_DXA_ENABLE
@@ -317,7 +323,7 @@ void BarrierUnit::arrive(uint32_t bar_id, uint32_t count, uint32_t wid, bool is_
     if (is_sync_bar) {
       barrier.wait_mask.set(wid);
     }
-    if (barrier.arrival_mask.count() == active_warps.count() && barrier.events == 0) {
+    if (all_arrived(barrier.arrival_mask, active_warps) && barrier.events == 0) {
       // wait_mask is preserved across the async hop (holds warps resumed by
       // global_resume) and cleared there. arrival_mask is local-only and reset here.
       this->gbar_send(bar_id, count);
@@ -403,7 +409,7 @@ void BarrierUnit::event_release(uint32_t bar_id) {
   --barrier.events;
   if (barrier.events == 0) {
     if (is_global) {
-      if (barrier.arrival_mask.count() == active_warps.count()) {
+      if (all_arrived(barrier.arrival_mask, active_warps)) {
         uint32_t num_cores = barrier.count;
         this->gbar_send(bar_id, num_cores);
         barrier.arrival_mask.reset();

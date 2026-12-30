@@ -15,6 +15,9 @@ all:
 	$(MAKE) -C generic_queue
 	$(MAKE) -C mem_scheduler
 	$(MAKE) -C cache
+	$(MAKE) -C cache_mem_bp
+	$(MAKE) -C cache_rand
+	$(MAKE) -C mem_to_axi
 	$(MAKE) -C core
 	$(MAKE) -C issue
 	$(MAKE) -C lmem_switch
@@ -33,6 +36,8 @@ all:
 	$(MAKE) -C afu_reset_seq
 	$(MAKE) -C cp_axi_path
 	$(MAKE) -C cp_dma
+	$(MAKE) -C stream_arb
+	$(MAKE) -C stream_arb_fair
 	$(MAKE) -C cp_core
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) &&) true
 	$(MAKE) -C fma_unit
@@ -42,12 +47,17 @@ all:
 	$(MAKE) -C fdivsqrt_unit
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
+	$(MAKE) -C serial_muldiv
+	$(MAKE) -C serial_div_shapes
+	$(MAKE) -C fpu_rand
 
 run:
 	$(MAKE) -C ram run
 	$(MAKE) -C generic_queue run
 	$(MAKE) -C mem_scheduler run
 	$(MAKE) -C cache run
+	$(MAKE) -C cache_mem_bp run
+	$(MAKE) -C mem_to_axi run
 	$(MAKE) -C core run
 	$(MAKE) -C issue run
 	$(MAKE) -C lmem_switch run
@@ -66,6 +76,8 @@ run:
 	$(MAKE) -C afu_reset_seq run
 	$(MAKE) -C cp_axi_path run
 	$(MAKE) -C cp_dma run
+	$(MAKE) -C stream_arb run
+	$(MAKE) -C stream_arb_fair run
 	$(MAKE) -C cp_core run
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) run &&) true
 	$(MAKE) -C fma_unit run
@@ -75,14 +87,33 @@ run:
 	$(MAKE) -C fdivsqrt_unit run
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) run &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) run CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
+	$(MAKE) -C serial_muldiv run
+	$(MAKE) -C serial_div_shapes run
 
 # FPU arithmetic units only — executed (not just built) so CI gates correctness.
 run-fpu:
 	$(MAKE) -C fma_unit run
+	$(MAKE) -C fma_unit clean
+	$(MAKE) -C fma_unit run FLEN=64 LATENCY=8
+	$(MAKE) -C fma_unit clean
+	$(MAKE) -C fma_unit run FLEN=64 LATENCY=12
+	$(MAKE) -C fma_unit clean
 	$(MAKE) -C fdiv_unit run
+	$(MAKE) -C fdiv_unit clean
+	$(MAKE) -C fdiv_unit run FLEN=64 LATENCY=32
+	$(MAKE) -C fdiv_unit clean
 	$(MAKE) -C fsqrt_unit run
+	$(MAKE) -C fsqrt_unit clean
+	$(MAKE) -C fsqrt_unit run FLEN=64 LATENCY=32
+	$(MAKE) -C fsqrt_unit clean
 	$(MAKE) -C fcvt_unit run
+	$(MAKE) -C fcvt_unit clean
+	$(MAKE) -C fcvt_unit run FLEN=64
+	$(MAKE) -C fcvt_unit clean
 	$(MAKE) -C fdivsqrt_unit run
+	$(MAKE) -C fdivsqrt_unit clean
+	$(MAKE) -C fdivsqrt_unit run FLEN=64 LATENCY=32
+	$(MAKE) -C fdivsqrt_unit clean
 
 MBAR_LMEM := -DVX_CFG_EXT_A_ENABLE
 # The LSU-side global/local switch, at each LSU lane count: mixed-lane
@@ -637,6 +668,39 @@ CACHE_FENCE := --tests=stress --seed=3 --stress-seeds=4 --stress-fence=4
 # is not the shared level: write-through and write-back L1s, with CTA fences
 # also mixed into the randomized traffic.
 CACHE_CTA  := AMO_ENABLE=0 IS_LLC=0 NUM_REQS=2 CTA_FENCE=1
+# The write-back L2 bank against a memory that bounds its reads in flight and
+# takes no request while a response waits, and the AXI adapter against an
+# out-of-order slave.
+run-cache-mem-bp:
+	$(MAKE) -C cache_mem_bp clean
+	set -e; for seed in 1 2 3 4; do $(MAKE) -C cache_mem_bp run OPTS="0 $$seed"; done
+	$(MAKE) -C mem_to_axi clean
+	$(MAKE) -C mem_to_axi run
+
+# Random loads, partial stores, atomics, fences and flushes on a cache against a
+# memory that pushes back in every way; each byte is checked. Write-back shared
+# levels at three latencies, and a write-through level above one that takes no
+# request while its replies wait.
+CACHE_RAND_AMO := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE
+CACHE_RAND_SH  := WORD_SIZE=64 LINE_SIZE=128 MSHR_SIZE=16
+define cache_rand_case
+	$(MAKE) -C cache_rand clean
+	$(MAKE) -C cache_rand run CONFIGS="$(CACHE_RAND_AMO)" CACHE_PARAMS="$(1)" OPTS="$(2)"
+endef
+run-cache-rand:
+	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=8 CACHE_SIZE=32768 LATENCY=4,8 1)
+	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=1 CACHE_SIZE=2048 LATENCY=5 NUM_BANKS=2,8 1)
+	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=2 CACHE_SIZE=4096 LATENCY=2,8 1)
+	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=8 CACHE_SIZE=32768 LATENCY=4 AMO_ENABLE=0 IS_LLC=0 WRITEBACK=0,8 1)
+
+# The whole FPU of a core, every operation, both formats and all rounding modes
+# against softfloat, results and flags.
+run-fpu-rand:
+	$(MAKE) -C fpu_rand clean
+	$(MAKE) -C fpu_rand run FPU=STD LANES=1 OPTS="400000 1"
+	$(MAKE) -C fpu_rand clean
+	$(MAKE) -C fpu_rand run FPU=DSP LANES=1 OPTS="400000 2"
+
 run-cache:
 	$(call cache_case,$(CACHE_BASE),,$(CACHE_FENCE))
 	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,WORD_SIZE=32 NUM_REQS=2 NUM_BANKS=2,$(CACHE_STALL))
@@ -827,6 +891,9 @@ clean:
 	$(MAKE) -C generic_queue clean
 	$(MAKE) -C mem_scheduler clean
 	$(MAKE) -C cache clean
+	$(MAKE) -C cache_mem_bp clean
+	$(MAKE) -C cache_rand clean
+	$(MAKE) -C mem_to_axi clean
 	$(MAKE) -C core clean
 	$(MAKE) -C issue clean
 	$(MAKE) -C lmem_switch clean
@@ -849,6 +916,11 @@ clean:
 	$(MAKE) -C cp_axil_regfile clean
 	$(MAKE) -C cp_axi_path clean
 	$(MAKE) -C cp_dma clean
+	$(MAKE) -C stream_arb clean
+	$(MAKE) -C serial_muldiv clean
+	$(MAKE) -C stream_arb_fair clean
+	$(MAKE) -C serial_div_shapes clean
+	$(MAKE) -C fpu_rand clean
 	$(MAKE) -C cp_core clean
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(MAKE) -C fma_unit clean

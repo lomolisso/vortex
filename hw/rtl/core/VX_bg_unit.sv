@@ -11,11 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Gated on the knob so the file preprocesses to nothing with it off:
-// VX_define.vh itself emits DPI imports.
-`ifdef VX_CFG_EXT_DXA_ENABLE
-
 `include "VX_define.vh"
+
+`ifdef VX_CFG_EXT_DXA_ENABLE
 
 // Bulk async-groups of the DXA stores and reductions, per warp.
 //

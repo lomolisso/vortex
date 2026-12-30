@@ -94,11 +94,17 @@ module Vortex_axi import VX_gpu_pkg::*; #(
     localparam VX_MEM_TAG_A_WIDTH  = VX_MEM_TAG_WIDTH + `MAX(SUB_LDATAW, 0);
     localparam VX_MEM_ADDR_A_WIDTH = VX_MEM_ADDR_WIDTH - SUB_LDATAW;
 
-    // Read IDs per port when the tag does not fit the AXI ID (debug builds). A
-    // platform with fewer ID bits than that gets every ID it has.
+    // Read IDs per port when the tag does not fit the AXI ID (debug builds).
     localparam MAX_FILLS  = VX_MEM_MAX_FILLS * `UP(VX_MEM_DATA_WIDTH / AXI_DATA_WIDTH);
     localparam TID_BITS   = AXI_TID_WIDTH - `CLOG2(VX_MEM_PORTS);
-    localparam NUM_RD_IDS = 1 << `MIN(TID_BITS, `CLOG2(MAX_FILLS));
+    localparam NUM_RD_IDS = 1 << `CLOG2(MAX_FILLS);
+
+    // With fewer IDs than fills a read waits for an ID behind fills that wait for
+    // that read's port, and the device stops. Refused at elaboration: a lint or a
+    // bitstream build never runs the initial block of a STATIC_ASSERT.
+    if ((VX_MEM_TAG_A_WIDTH > TID_BITS) && (`CLOG2(MAX_FILLS) > TID_BITS)) begin : g_refuse_tid_width
+        $error("AXI_TID_WIDTH is too small for the open fills of the last-level cache: %0d ID bits per port, %0d needed", TID_BITS, `CLOG2(MAX_FILLS));
+    end
 
     `STATIC_ASSERT (`IS_POW2(`VX_CFG_DRAM_CHANNELS), ("invalid parameter"))
     `STATIC_ASSERT (`VX_MEM_STACK_BASE_ADDR < `VX_CFG_GLOBAL_MEM_SIZE, ("the stack must lie in global memory"))

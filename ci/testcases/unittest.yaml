@@ -139,6 +139,24 @@ tests:
     via: script
     run: "make -C hw/unittest run-cache"
     touches: [hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/unittest/cache, hw/unittest/Makefile]
+  # A write-back bank whose fills must drain while its memory request queue is
+  # blocked behind a read, and VX_mem_to_axi against an adversarial slave.
+  - id: hw-cache-mem-bp
+    via: script
+    run: "make -C hw/unittest run-cache-mem-bp"
+    touches: [hw/rtl/cache, hw/rtl/libs/VX_mem_to_axi.sv, hw/rtl/VX_gpu_pkg.sv, hw/unittest/cache, hw/unittest/cache_mem_bp,
+              hw/unittest/mem_to_axi, hw/unittest/Makefile]
+  # Random traffic with every byte checked, write-back and write-through, with
+  # the next level pushing back on requests, reads and replies.
+  - id: hw-cache-rand
+    via: script
+    run: "make -C hw/unittest run-cache-rand"
+    touches: [hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/unittest/cache_rand, hw/unittest/Makefile]
+  # The FPU as a core instantiates it against softfloat, results and flags.
+  - id: hw-fpu-rand
+    via: script
+    run: "make -C hw/unittest run-fpu-rand"
+    touches: [hw/rtl/fpu, hw/rtl/libs/VX_csa_tree.sv, hw/unittest/fpu_rand, sw/common/rvfloats.cpp, hw/unittest/Makefile]
   # TCU FEDP datapath: the `hw` lane only builds it; this lane executes tcu_fedp
   # per format (native TFR + DPI). touches gates it on tcu changes.
   - id: hw-tcu
@@ -161,6 +179,36 @@ tests:
     run: "make -C hw/unittest run-tcu-dsp"
     touches: [hw/rtl/tcu, hw/unittest/tcu_fedp, sw/common/tcu_fedp_ref.h, hw/rtl/VX_define.vh,
               hw/rtl/VX_gpu_pkg.sv, VX_config.toml]
+  # Stream arbiters over more than 1.5x MAX_FANOUT requests become trees of
+  # slices; a last slice narrower than the arbiter's other side must keep every
+  # request on its own output and select. The system shapes reach only a few of
+  # these slice shapes.
+  - id: hw-stream-arb
+    via: script
+    run: "make -C hw/unittest/stream_arb run"
+    touches: [hw/rtl/libs/VX_stream_arb.sv, hw/unittest/stream_arb]
+  # The same arbiters: no input waits longer than its round, and a stalled
+  # output holds.
+  - id: hw-stream-arb-fair
+    via: script
+    run: "make -C hw/unittest/stream_arb_fair run"
+    touches: [hw/rtl/libs/VX_stream_arb.sv, hw/rtl/libs/VX_rr_arbiter.sv, hw/unittest/stream_arb_fair]
+  # The MSHR's dequeue pointer out of reset, at a size whose ids do not all exist.
+  - id: hw-cache-mshr
+    via: script
+    run: "make -C hw/unittest/cache_mshr run"
+    touches: [hw/rtl/cache/VX_cache_mshr.sv, hw/unittest/cache_mshr]
+  # The RTL divider and multiplier at XLEN 64 against the RISC-V definitions;
+  # rtlsim uses the DPI ones, so no system test reaches them.
+  - id: hw-serial-muldiv
+    via: script
+    run: "make -C hw/unittest/serial_muldiv run"
+    touches: [hw/rtl/libs/VX_serial_div.sv, hw/rtl/libs/VX_serial_mul.sv, hw/unittest/serial_muldiv]
+  # The divider at 8 bits over all operand pairs, and at 32, 33 and 64 bits.
+  - id: hw-serial-div-shapes
+    via: script
+    run: "make -C hw/unittest/serial_div_shapes run"
+    touches: [hw/rtl/libs/VX_serial_div.sv, hw/unittest/serial_div_shapes]
   # Tile buffers reading operands through H100 wgmma descriptors (RV64): four
   # blocks replay WGMMA micro-op sequences against a random local memory behind
   # a random-latency, back-pressured read port, with random descriptors (every

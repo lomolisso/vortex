@@ -246,7 +246,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     // meet 300MHz. Splitting operand B and REGISTERING each partial product
     // forces a registered DSP output per segment, breaking the cascade into
     // short pipelined hops. Portable: pure RTL + a 'use_dsp' hint (ASIC ignores
-    // it and uses the Wallace/inferred path below).
+    // it and uses a Wallace, carry-save or inferred path below).
     localparam SPLIT_MUL = (USE_DSP != 0) && (SIG_BITS > 24) && (MUL_LATENCY >= 2);
 
     if (SPLIT_MUL) begin : g_mul_dsp_split
@@ -273,6 +273,60 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         ) u_mul (.a(r1_sig_a), .b(r1_sig_b), .p(wal_prod));
         VX_pipe_register #(.DATAW(PROD_BITS), .DEPTH(MUL_LATENCY)) pm (
             .clk(clk), .reset(reset), .enable(enable), .data_in(wal_prod), .data_out(s1_prod));
+    end else if (SIG_BITS > 24) begin : g_mul_csa
+        // The partial-product tree fills the first MUL cycle and is registered in
+        // carry-save form. The carry-propagate add follows: in the first align
+        // stage when MUL has one cycle (two align stages at this width), in
+        // parallel with the exponent compare and ahead of the operand selects and
+        // the coarse shift, else in the second MUL cycle; the remaining MUL
+        // cycles delay the binary product.
+        `STATIC_ASSERT((MUL_LATENCY > 1) || (ALN_LATENCY == 2), ("VX_fma_unit_rtl: the carry-save product needs the split align"))
+        wire [SIG_BITS-1:0][PROD_BITS-1:0] pp;
+        for (genvar g = 0; g < SIG_BITS; ++g) begin : g_pp
+            assign pp[g] = PROD_BITS'(r1_sig_b[g] ? r1_sig_a : '0) << g;
+        end
+        wire [PROD_BITS-1:0] pp_sum, pp_carry;
+        VX_csa_tree #(
+            .N (SIG_BITS),
+            .W (PROD_BITS),
+            .K (1),
+            .S (PROD_BITS)
+        ) pp_tree (
+            .operands (pp),
+            .sum      (pp_sum),
+            .carry    (pp_carry)
+        );
+        wire [PROD_BITS-1:0] m_sum, m_carry, m_prod;
+        VX_pipe_register #(
+            .DATAW (2 * PROD_BITS),
+            .DEPTH (1)
+        ) pm (
+            .clk      (clk),
+            .reset    (reset),
+            .enable   (enable),
+            .data_in  ({pp_sum, pp_carry}),
+            .data_out ({m_sum, m_carry})
+        );
+        VX_ks_adder #(
+            .N      (PROD_BITS),
+            .BYPASS (`FORCE_BUILTIN_ADDER(PROD_BITS))
+        ) prod_cpa (
+            .dataa (m_sum),
+            .datab (m_carry),
+            .cin   (1'b0),
+            .sum   (m_prod),
+            `UNUSED_PIN (cout)
+        );
+        VX_pipe_register #(
+            .DATAW (PROD_BITS),
+            .DEPTH (MUL_LATENCY - 1)
+        ) pm_pad (
+            .clk      (clk),
+            .reset    (reset),
+            .enable   (enable),
+            .data_in  (m_prod),
+            .data_out (s1_prod)
+        );
     end else begin : g_mul_infer
         wire [PROD_BITS-1:0] inf_prod = PROD_BITS'(r1_sig_a) * PROD_BITS'(r1_sig_b);
         VX_pipe_register #(.DATAW(PROD_BITS), .DEPTH(MUL_LATENCY)) pm (
@@ -340,6 +394,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     // ALIGN → ACC register below).
     wire [ALN_BITS-1:0]          aln_prod, aln_c;
     wire                         aln_sticky;
+    wire                         aln_c_shifted;   // C, not the product, was shifted
     wire                         aln_eff_sub, aln_s_prod, aln_s_c;
     wire signed [EXP_IWIDTH-1:0] aln_max_exp;
     wire [INST_FRM_BITS-1:0]     aln_frm;
@@ -383,6 +438,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         wire [ALN_BITS-1:0] shift_out = fine_sh[2*ALN_BITS-1 : ALN_BITS];
 
         assign aln_sticky  = |fine_sh[ALN_BITS-1:0];
+        assign aln_c_shifted = a1_prod_ge_c;
         assign aln_prod    = a1_prod_ge_c ? a1_fixed  : shift_out;
         assign aln_c       = a1_prod_ge_c ? shift_out : a1_fixed;
         assign aln_eff_sub = a1_eff_sub;
@@ -398,6 +454,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         wire [ALN_BITS-1:0] shift_out   = full_sh[2*ALN_BITS-1 : ALN_BITS];
 
         assign aln_sticky  = |full_sh[ALN_BITS-1:0];
+        assign aln_c_shifted = prod_ge_c;
         assign aln_prod    = prod_ge_c ? fixed_op : shift_out;
         assign aln_c       = prod_ge_c ? shift_out : fixed_op;
         assign aln_eff_sub = s1_eff_sub;
@@ -411,7 +468,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     // =========================================================================
     // ALIGN → ACC register
     // =========================================================================
-    localparam ALN_DATAW = ALN_BITS + ALN_BITS + 1 + 1 + 1 + 1 + EXP_IWIDTH + INST_FRM_BITS + 4;
+    localparam ALN_DATAW = ALN_BITS + ALN_BITS + 1 + 1 + 1 + 1 + 1 + EXP_IWIDTH + INST_FRM_BITS + 4;
 
     wire [ALN_DATAW-1:0] s2_data;
     VX_pipe_register #(
@@ -421,20 +478,21 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         .clk     (clk),
         .reset   (reset),
         .enable  (enable && valid_alnf),
-        .data_in ({aln_prod, aln_c, aln_sticky, aln_eff_sub, aln_s_prod, aln_s_c, aln_max_exp, aln_frm, aln_exc}),
+        .data_in ({aln_prod, aln_c, aln_sticky, aln_c_shifted, aln_eff_sub, aln_s_prod, aln_s_c, aln_max_exp, aln_frm, aln_exc}),
         .data_out(s2_data)
     );
 
     wire [ALN_BITS-1:0]           s2_aln_prod;
     wire [ALN_BITS-1:0]           s2_aln_c;
     wire                          s2_sticky;
+    wire                          s2_c_shifted;
     wire                          s2_eff_sub;
     wire                          s2_s_prod;
     wire                          s2_s_c;
     wire signed [EXP_IWIDTH-1:0]  s2_max_exp;
     wire [INST_FRM_BITS-1:0]      s2_frm;
     wire [3:0]                    s2_exc;
-    assign {s2_aln_prod, s2_aln_c, s2_sticky, s2_eff_sub, s2_s_prod, s2_s_c, s2_max_exp, s2_frm, s2_exc} = s2_data;
+    assign {s2_aln_prod, s2_aln_c, s2_sticky, s2_c_shifted, s2_eff_sub, s2_s_prod, s2_s_c, s2_max_exp, s2_frm, s2_exc} = s2_data;
 
     // =========================================================================
     // ACC: accumulate + LZC
@@ -442,26 +500,37 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     //   Exact LZC on acc_sum provides shift count for NORM stage.
     // =========================================================================
 
-    // Magnitude comparison
-    wire prod_gte_c = (s2_aln_prod >= s2_aln_c);
+    // Effective subtraction: bits shifted out of the shifted operand (s2_sticky)
+    // lie below the kept window. When that operand is the subtrahend they must
+    // BORROW from the magnitude; the residual (1 ULP - tail) keeps sticky set.
+    // Without this borrow the rounder sees the windowed magnitude (too large by
+    // up to ~1 ULP), so directed rounding can wrongly round the result up — even
+    // to infinity (e.g. 1.0 + (-3.4e38), RDN).
+    // The shifted operand is not always the smaller one: a product with the
+    // lower exponent can still exceed a subnormal or zero C. When its kept bits
+    // equal or exceed the other operand's, it is the minuend and its tail adds
+    // to the difference instead.
+    wire tail_c = s2_eff_sub & s2_sticky &  s2_c_shifted;
+    wire tail_p = s2_eff_sub & s2_sticky & ~s2_c_shifted;
 
-    // Addition and subtraction paths
+    // Addition, and both subtraction orders with the borrow folded into the
+    // carry-in (x - y - b = x + ~y + ~b), in parallel: |prod - C| - borrow in
+    // one adder delay. Each order borrows only when its subtrahend carries the
+    // tail.
+    wire                sub_cin_pc = ~tail_c;
+    wire                sub_cin_cp = ~tail_p;
     wire [ACC_BITS-1:0] add_result = {1'b0, s2_aln_prod} + {1'b0, s2_aln_c};
-    wire [ACC_BITS-1:0] sub_ab     = {1'b0, s2_aln_prod} - {1'b0, s2_aln_c};
-    wire [ACC_BITS-1:0] sub_mag    = prod_gte_c ? sub_ab : (~sub_ab + ACC_BITS'(1));
+    wire [ACC_BITS-1:0] sub_pc     = {1'b0, s2_aln_prod} + {1'b1, ~s2_aln_c}    + ACC_BITS'(sub_cin_pc);
+    wire [ACC_BITS-1:0] sub_cp     = {1'b0, s2_aln_c}    + {1'b1, ~s2_aln_prod} + ACC_BITS'(sub_cin_cp);
 
-    // Effective subtraction: bits shifted out of the smaller operand (s2_sticky)
-    // lie below the kept window and must BORROW from the magnitude; the residual
-    // (1 ULP - tail) keeps sticky set. Without this borrow the rounder sees the
-    // windowed magnitude (too large by up to ~1 ULP), so directed rounding can
-    // wrongly round the result up — even to infinity (e.g. 1.0 + (-3.4e38), RDN).
-    wire sub_borrow = s2_eff_sub & s2_sticky;
+    // Magnitude comparison: prod - C - tail_c >= 0, the sign of sub_pc. On
+    // equal kept bits the operand with the tail is the larger.
+    wire prod_gte_c = ~sub_pc[ACC_BITS-1];
 
-    // For subtraction with |C| > |prod|: negate (serial, OK — LZA is slower)
     wire [ACC_BITS-1:0] acc_sum;
     wire                acc_sign;
 
-    assign acc_sum  = s2_eff_sub ? (sub_mag - ACC_BITS'(sub_borrow)) : add_result;
+    assign acc_sum  = s2_eff_sub ? (prod_gte_c ? sub_pc : sub_cp) : add_result;
     assign acc_sign = s2_eff_sub ? (prod_gte_c ? s2_s_prod : s2_s_c) : s2_s_prod;
 
     // Leading zero count on accumulated result; provides shift count for normalization.
@@ -510,7 +579,9 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     //   Speculative exponents computed in parallel with the shift.
     // =========================================================================
 
-    wire zero_sum = ~|s3_sum;
+    // A sum that is zero in the window but has sticky bits is a tiny nonzero
+    // result, not an exact zero.
+    wire zero_sum = ~|s3_sum & ~s3_sticky;
 
     // Normalize: shift left by predicted LZC
     wire [ACC_BITS:0] sum_ext     = {1'b0, s3_sum};
@@ -657,7 +728,11 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     wire sub_inexact = sub_g | sub_s;
     wire ftz_flush = result_sub & (SUBNORM_ENABLE == 0);          // FTZ when subnormals disabled
 
-    wire uf_flag = result_sub & sub_inexact & ~is_nan_result & ~is_inf_result;
+    // RISC-V detects tininess after rounding: the result is tiny only if its
+    // exponent, rounded at full precision, is still <= 0. FTZ builds
+    // (SUBNORM_ENABLE == 0) flush before rounding and keep the old rule.
+    wire tiny_after_rnd = (SUBNORM_ENABLE == 0) | (final_exp_s <= $signed(EXP_IWIDTH'(0)));
+    wire uf_flag = result_sub & sub_inexact & tiny_after_rnd & ~is_nan_result & ~is_inf_result;
     wire nx_flag = (gen_sub ? sub_inexact : (guard_bit | round_bit | sticky_sum)) & ~is_nan_result & ~is_inf_result;
 
     // On overflow, IEEE/RISC-V picks the magnitude-largest finite vs infinity per

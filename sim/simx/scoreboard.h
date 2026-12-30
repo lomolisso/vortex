@@ -50,10 +50,32 @@ public:
   // but cache responses may complete out of order, so we count COMMITS.
   bool commit_packet(instr_trace_t* trace);
 
+  // Program order between a warp's FP ops and its accesses to fflags and frm,
+  // which both sides reach at execute: a CSR access to the flags or a write of
+  // frm waits for the older FP ops, and FP ops wait for older such accesses.
+  // FP ops do not wait for each other. Every issued and every committed
+  // packet passes here; other instructions are ignored.
+  void reserve_fcsr(instr_trace_t* trace);
+  void commit_fcsr(const instr_trace_t* trace);
+
 protected:
   void on_reset();
 
 private:
+  enum : uint8_t { FCSR_FFLAGS = 1, FCSR_FRM = 2 };
+
+  struct fcsr_use_t {
+    uint8_t fp;    // FP op: raises flags, reads the dynamic rounding mode
+    uint8_t csr;   // CSR access: touches the flags, writes frm
+  };
+
+  struct fcsr_state_t {
+    uint32_t fp_ops;  // flag-raising FP ops in flight
+    uint8_t  csr;     // fields held by the CSR access in flight
+  };
+
+  static fcsr_use_t get_fcsr_use(const instr_trace_t* trace);
+
   static uint32_t get_reg_id(const RegOpd& reg, uint32_t wid) {
     return (wid << RegOpd::ID_BITS) | reg.id();
   }
@@ -62,6 +84,9 @@ private:
   std::vector<std::vector<std::bitset<VX_CFG_UREG_COUNT>>> in_use_regs_;
   std::unordered_map<uint32_t, instr_trace_t*> owners_;
   std::unordered_map<uint32_t, uint32_t> commit_counts_;
+  std::vector<fcsr_state_t> fcsr_;
+  std::unordered_map<uint64_t, uint32_t> fcsr_commits_;  // by issue_id
+  uint64_t issues_ = 0;
 
   friend class SimObject<Scoreboard>;
 };

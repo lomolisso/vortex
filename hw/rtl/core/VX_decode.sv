@@ -627,9 +627,13 @@ module VX_decode import
                     op_args.csr.addr = u_12;
                     op_args.csr.use_imm = funct3[2];
                     op_args.csr.imm5 = rs1;
-                    rd_xregs[XREG_0] = is_csr_fcsr || is_csr_fflags;
+                    // Every flag-raising FP op of the warp holds XREG_0, and each op with a
+                    // dynamic rounding mode is one of them. A frm write waits for them, as
+                    // they read frm at the FPU's input; a flags access waits for the older
+                    // ones and holds off the younger ones.
+                    rd_xregs[XREG_0] = is_csr_fcsr || is_csr_fflags || (csr_write && is_csr_frm);
                     rd_xregs[XREG_1]    = is_csr_fcsr || is_csr_frm;
-                    wr_xregs[XREG_0] = csr_write && (is_csr_fcsr || is_csr_fflags);
+                    wr_xregs[XREG_0] = is_csr_fcsr || is_csr_fflags;
                     wr_xregs[XREG_1]    = csr_write && (is_csr_fcsr || is_csr_frm);
                     `USED_IREG (rd);
                     `USED_REG (REG_TYPE_I, rs1, ~funct3[2]);

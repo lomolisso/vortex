@@ -22,9 +22,7 @@
 // every response has its room and the bus never waits on one; DEPTH entries
 // cover the read latency, apart from the tags gmem_req keeps.
 
-`ifdef VX_CFG_EXT_DXA_ENABLE
 `include "VX_define.vh"
-`endif
 
 module VX_dxa_lmem_rd import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",

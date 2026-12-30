@@ -847,6 +847,19 @@ void case_clock() {
   check(t == DRAM_MHZ * n, "CLK", fmt("%lu SM ticks -> %lu DRAM ticks, expected %lu", SM_MHZ * n, t, DRAM_MHZ * n));
 }
 
+// A reset separates two launches of one run; the totals cover both.
+void case_launches() {
+  Harness h;
+  for (uint32_t launch = 0; launch < 2; ++launch) {
+    h.wait(h.send(0, 0, 0x3, false));
+    h.wait(h.send(0, 0, 0x1, true));
+    h.dram().reset();
+  }
+  auto& s = h.dram().stats(0);
+  check(s.rd_reqs == 2 && s.wr_reqs == 2 && s.rd_bytes == 4 * ATOM && s.wr_bytes == 2 * ATOM, "SUM",
+        fmt("two launches: %lu reads of %lu B, %lu writes of %lu B", s.rd_reqs, s.rd_bytes, s.wr_reqs, s.wr_bytes));
+}
+
 #ifndef VX_CFG_DRAM_MODEL_H100
 void case_legacy() {
   {
@@ -925,6 +938,7 @@ int main(int argc, char** argv) {
   auto want = [&](const char* name) { return only.empty() || only == name; };
   if (want("SEC")) case_sector();
   if (want("CLK")) case_clock();
+  if (want("SUM")) case_launches();
 #ifdef VX_CFG_DRAM_MODEL_H100
   if (want("GEN")) case_gen();
   case_zero();

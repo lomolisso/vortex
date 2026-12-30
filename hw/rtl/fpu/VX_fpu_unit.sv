@@ -231,15 +231,18 @@ module VX_fpu_unit import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         fflags_t fpu_rsp_fflags_q;
 
         if (PID_BITS != 0) begin : g_fflags_pid
-            fflags_t fpu_rsp_fflags_r;
+            // The packets of several warps interleave, and so do a warp's operations
+            // without flags: each warp gathers its own, from flag-raising packets only.
+            // The scoreboard keeps a warp's flag-raising operations apart.
+            fflags_t [`VX_CFG_NUM_WARPS-1:0] fpu_rsp_fflags_r;
             always @(posedge clk) begin
                 if (reset) begin
                     fpu_rsp_fflags_r <= '0;
-                end else if (fpu_rsp_fire) begin
-                    fpu_rsp_fflags_r <= fpu_hdr.eop ? '0 : (fpu_rsp_fflags_r | fpu_rsp_fflags);
+                end else if (fpu_rsp_fire && fpu_rsp_has_fflags) begin
+                    fpu_rsp_fflags_r[fpu_hdr.wid] <= fpu_hdr.eop ? '0 : fpu_rsp_fflags_q;
                 end
             end
-            assign fpu_rsp_fflags_q = fpu_rsp_fflags_r | fpu_rsp_fflags;
+            assign fpu_rsp_fflags_q = fpu_rsp_fflags_r[fpu_hdr.wid] | fpu_rsp_fflags;
         end else begin : g_fflags_no_pid
             assign fpu_rsp_fflags_q = fpu_rsp_fflags;
         end

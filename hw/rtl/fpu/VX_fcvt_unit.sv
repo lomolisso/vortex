@@ -370,9 +370,31 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
         end
     end
 
+    // Underflow is detected after rounding: a value just below the smallest normal
+    // is not tiny when it rounds up to it at the full F32 precision, that is before
+    // the denormalizing shift. Only an all-ones significand one binade below does.
+    localparam F32_TSH = S_MAN_WIDTH - 1 - F32_MAN;
+    wire [1:0] fine_rounded_s4;
+    VX_fp_rounding #(
+        .DAT_WIDTH (2)
+    ) fine_rounding (
+        .abs_value_i         (2'b01),
+        .sign_i              (input_sign_s4),
+        .round_sticky_bits_i ({norm_mant_s4[F32_TSH-1], |norm_mant_s4[F32_TSH-2:0]}),
+        .rnd_mode_i          (frm_s4),
+        .effective_subtraction_i (1'b0),
+        .abs_rounded_o       (fine_rounded_s4),
+        `UNUSED_PIN          (sign_o),
+        `UNUSED_PIN          (exact_zero_o)
+    );
+    `UNUSED_VAR (fine_rounded_s4[0])
+    wire f2f_tiny_s4 = f2f_uf_s4 & ~((align_shamt_s4 == S_EXP_WIDTH'(1))
+                                  && (&norm_mant_s4[S_MAN_WIDTH-1:F32_TSH])
+                                  && fine_rounded_s4[1]);
+
     // Stage 4 -> Stage 5
     wire is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5;
-    wire f2f_uf_s5, f2f_of_s5;
+    wire f2f_uf_s5, f2f_of_s5, f2f_tiny_s5;
     wire [INST_FRM_BITS-1:0] frm_s5;
     fclass_t fclass_s5;
     wire [1:0]            round_sticky_bits_s5;
@@ -381,14 +403,14 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire signed [S_EXP_WIDTH-1:0] unpacked_exp_s5;
 
     VX_pipe_register #(
-        .DATAW (11 + INST_FRM_BITS + $bits(fclass_t) + 2 + S_MAN_WIDTH + SUPER_EXP + S_EXP_WIDTH),
+        .DATAW (12 + INST_FRM_BITS + $bits(fclass_t) + 2 + S_MAN_WIDTH + SUPER_EXP + S_EXP_WIDTH),
         .DEPTH (LATENCY > 1)
     ) pipe_reg5 (
         .clk      (clk),
         .reset    (reset),
         .enable   (enable && mask_pipe[LATENCY-3]),
-        .data_in  ({is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, f2f_uf_s4, f2f_of_s4, frm_s4, fclass_s4, round_sticky_bits_s4, pre_round_abs_s4, final_exp_s4, unpacked_exp_s4}),
-        .data_out ({is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5, f2f_uf_s5, f2f_of_s5, frm_s5, fclass_s5, round_sticky_bits_s5, pre_round_abs_s5, final_exp_s5, unpacked_exp_s5})
+        .data_in  ({is_itof_s4, is_ftoi_s4, is_f2f_s4, is_signed_s4, is_int64_s4, input_sign_s4, mant_is_zero_s4, src_d_s4, dst_d_s4, f2f_uf_s4, f2f_of_s4, f2f_tiny_s4, frm_s4, fclass_s4, round_sticky_bits_s4, pre_round_abs_s4, final_exp_s4, unpacked_exp_s4}),
+        .data_out ({is_itof_s5, is_ftoi_s5, is_f2f_s5, is_signed_s5, is_int64_s5, input_sign_s5, mant_is_zero_s5, src_d_s5, dst_d_s5, f2f_uf_s5, f2f_of_s5, f2f_tiny_s5, frm_s5, fclass_s5, round_sticky_bits_s5, pre_round_abs_s5, final_exp_s5, unpacked_exp_s5})
     );
 
     // ======================================================================
@@ -425,7 +447,8 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
 
     // ---- Float pack (I2F / F2F), per destination format ----
     // F32 result, NaN-boxed when XLEN>32. F64 result fills the full width.
-    wire f32_man_ovf = rounded_abs_s5[F32_MAN + 1];
+    // A denormalized significand carries into the hidden bit, a normal one above it.
+    wire f32_man_ovf = f2f_uf_s5 ? rounded_abs_s5[F32_MAN] : rounded_abs_s5[F32_MAN + 1];
     wire [F32_EXP-1:0] fp32_exp = safe_dst_exp[F32_EXP-1:0] + F32_EXP'(f32_man_ovf);
     wire [F32_MAN-1:0] fp32_man = f32_man_ovf ? '0 : safe_rounded_abs[F32_MAN-1:0];
     wire [31:0] fp_32_res = {rounded_sign_s5, fp32_exp, fp32_man};
@@ -434,7 +457,7 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
                                                             : `VX_CFG_XLEN'(fp_32_res);
 
     wire [`VX_CFG_XLEN-1:0] fp_dst_res;
-    wire f2f_nv_s5, f2f_nx_s5;
+    wire f2f_nv_s5, f2f_nx_s5, f2f_of_out_s5;
     if (HAS_D) begin : g_fp_pack_d
         wire f64_man_ovf = rounded_abs_s5[F64_MAN + 1];
         wire [F64_EXP-1:0] fp64_exp = safe_dst_exp[F64_EXP-1:0] + F64_EXP'(f64_man_ovf);
@@ -456,6 +479,15 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
         wire is_nan_src  = is_f2f_s5 & fclass_s5.is_nan;
         wire is_inf_src  = is_f2f_s5 & fclass_s5.is_inf;
         wire is_zero_src = is_f2f_s5 & fclass_s5.is_zero;
+        wire is_fin_src  = is_f2f_s5 & ~fclass_s5.is_nan & ~fclass_s5.is_inf & ~fclass_s5.is_zero;
+
+        // An overflow gives infinity only when the mode rounds away from zero there.
+        wire of_to_inf = (frm_s5 == INST_FRM_RNE) || (frm_s5 == INST_FRM_RMM)
+                      || ((frm_s5 == INST_FRM_RUP) && ~input_sign_s5)
+                      || ((frm_s5 == INST_FRM_RDN) &&  input_sign_s5);
+        wire [31:0] f2f_ovf_32 = of_to_inf ? f2f_inf_32 : {input_sign_s5, 8'hFE, {23{1'b1}}};
+        // The largest exponent can also overflow by the rounding carry.
+        wire of_post = is_fin_src & ~dst_d_s5 & ~f2f_of_s5 & (fp32_exp == 8'hFF);
 
         reg [`VX_CFG_XLEN-1:0] dst_r;
         always_comb begin
@@ -468,18 +500,21 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
             else if (is_zero_src)
                 dst_r = dst_d_s5 ? `VX_CFG_XLEN'(f2f_zero_64)
                                  : ((`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, input_sign_s5, 31'd0} : `VX_CFG_XLEN'({input_sign_s5, 31'd0}));
-            else if (f2f_of_s5) // FCVT.S.D overflow -> F32 inf
-                dst_r = (`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, f2f_inf_32} : `VX_CFG_XLEN'(f2f_inf_32);
+            else if (f2f_of_s5) // FCVT.S.D overflow
+                dst_r = (`VX_CFG_XLEN > 32) ? {{(`VX_CFG_XLEN-32){1'b1}}, f2f_ovf_32} : `VX_CFG_XLEN'(f2f_ovf_32);
             else
                 dst_r = normal_dst;
         end
         assign fp_dst_res = dst_r;
         assign f2f_nv_s5  = is_f2f_s5 & fclass_s5.is_signaling;
-        assign f2f_nx_s5  = is_f2f_s5 & ~fclass_s5.is_nan & ~fclass_s5.is_inf & ~fclass_s5.is_zero & (|round_sticky_bits_s5);
+        assign f2f_of_out_s5 = f2f_of_s5 | of_post;
+        assign f2f_nx_s5  = is_fin_src & ((|round_sticky_bits_s5) | f2f_of_out_s5);
     end else begin : g_fp_pack_s
         assign fp_dst_res = f32_boxed;
         assign f2f_nv_s5  = 1'b0;
         assign f2f_nx_s5  = 1'b0;
+        assign f2f_of_out_s5 = 1'b0;
+        `UNUSED_VAR (f2f_of_s5)
     end
 
     // F2I saturation values for NaN/Inf inputs
@@ -491,7 +526,10 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
 
     // F2I overflow detection (I32 target)
     wire f2i_s32_pos_ovf = is_signed_s5 && !is_int64_s5 && !input_sign_s5 && (|rounded_abs_s5[S_MAN_WIDTH-1:31]);
-    wire f2i_s32_neg_ovf = is_signed_s5 && !is_int64_s5 &&  input_sign_s5 && (rounded_abs_s5 > S_MAN_WIDTH'(32'h80000000));
+    // A magnitude of 2^S_MAN_WIDTH or more aligns unshifted (-2^64 would read
+    // as -2^63), so the signed negative checks also take the true exponent.
+    wire f2i_s32_neg_ovf = is_signed_s5 && !is_int64_s5 &&  input_sign_s5
+                         && ((unpacked_exp_s5 >= S_EXP_WIDTH'(32)) || (rounded_abs_s5 > S_MAN_WIDTH'(32'h80000000)));
     wire f2i_u32_neg_ovf = !is_signed_s5 && !is_int64_s5 && rounded_sign_s5 && (|rounded_abs_s5);
 
     // Unsigned positive overflow: magnitude >= 2^TW (TW=32/64). When S_MAN_WIDTH
@@ -500,7 +538,7 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     // all-ones magnitude (e.g. 2^32-1 rounding up to 2^32).
     wire round_carry_out_s5 = (rounded_abs_s5 == '0) && (|pre_round_abs_s5);
     wire f2i_u32_pos_ovf = !is_signed_s5 && !is_int64_s5 && !input_sign_s5
-                         && ((unpacked_exp_s5 >= S_EXP_WIDTH'(32)) || round_carry_out_s5);
+                         && ((unpacked_exp_s5 >= S_EXP_WIDTH'(32)) || round_carry_out_s5 || (|(rounded_abs_s5 >> 32)));
     wire f2i_u64_pos_ovf;
     if (`VX_CFG_XLEN == 64) begin : g_f2i_u64pos
         assign f2i_u64_pos_ovf = !is_signed_s5 && is_int64_s5 && !input_sign_s5
@@ -513,7 +551,8 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
     wire f2i_s64_pos_ovf, f2i_s64_neg_ovf, f2i_u64_neg_ovf;
     if (`VX_CFG_XLEN == 64) begin : g_f2i_64ovf
         assign f2i_s64_pos_ovf = is_signed_s5 && is_int64_s5 && !input_sign_s5 && (|rounded_abs_s5[S_MAN_WIDTH-1:63]);
-        assign f2i_s64_neg_ovf = is_signed_s5 && is_int64_s5 &&  input_sign_s5 && (rounded_abs_s5 > S_MAN_WIDTH'(64'h8000000000000000));
+        assign f2i_s64_neg_ovf = is_signed_s5 && is_int64_s5 &&  input_sign_s5
+                               && ((unpacked_exp_s5 >= S_EXP_WIDTH'(64)) || (rounded_abs_s5 > S_MAN_WIDTH'(64'h8000000000000000)));
         assign f2i_u64_neg_ovf = !is_signed_s5 && is_int64_s5 && rounded_sign_s5 && (|rounded_abs_s5);
     end else begin : g_f2i_no64ovf
         assign f2i_s64_pos_ovf = 1'b0;
@@ -550,7 +589,8 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
                 res_val_32 = '0;
             end else if (f2i_u32_pos_ovf) begin
                 final_fflags_s5.NV = 1'b1;
-                res_val_64 = {32'h00000000, 32'hFFFFFFFF};
+                // A W result is sign-extended to XLEN, the unsigned one too.
+                res_val_64 = {{32{1'b1}}, 32'hFFFFFFFF};
                 res_val_32 = 32'hFFFFFFFF;
             end else if (f2i_u64_pos_ovf) begin
                 final_fflags_s5.NV = 1'b1;
@@ -578,10 +618,9 @@ module VX_fcvt_unit import VX_gpu_pkg::*, VX_fpu_pkg::*;
             res_val_64 = 64'(fp_dst_res);
             res_val_32 = fp_dst_res[31:0];
             final_fflags_s5.NV = f2f_nv_s5;
-            final_fflags_s5.OF = f2f_of_s5;
-            final_fflags_s5.UF = f2f_uf_s5 & (|round_sticky_bits_s5);
-            final_fflags_s5.NX = is_f2f_s5 ? (f2f_nx_s5 | f2f_of_s5 | (f2f_uf_s5 & (|round_sticky_bits_s5)))
-                                           : (|round_sticky_bits_s5);
+            final_fflags_s5.OF = f2f_of_out_s5;
+            final_fflags_s5.UF = f2f_tiny_s5 & (|round_sticky_bits_s5);
+            final_fflags_s5.NX = is_f2f_s5 ? f2f_nx_s5 : (|round_sticky_bits_s5);
         end
     end
 
