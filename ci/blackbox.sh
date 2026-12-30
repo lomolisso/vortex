@@ -132,7 +132,7 @@ build_driver() {
     [ -n "$TARGET" ] && cmd_opts=$(add_option "$cmd_opts" "TARGET=$TARGET")
     [ $TEMPBUILD -eq 1 ] && cmd_opts=$(add_option "$cmd_opts" "DESTDIR=\"$TEMPDIR\"")
     [ -n "$CONFIGS" ] && cmd_opts=$(add_option "$cmd_opts" "CONFIGS=\"$CONFIGS\"")
-    cmd_opts=$(add_option "$cmd_opts" "make -C $DRIVER_PATH > /dev/null")
+    cmd_opts=$(add_option "$cmd_opts" "make -j${THREADS:-$(nproc)} -C $DRIVER_PATH > /dev/null")
     echo "Running: $cmd_opts"
     eval "$cmd_opts"
     status=$?
