@@ -89,8 +89,9 @@ public:
     Home     evict_home;
   };
 
-  L2Decide(uint32_t sets, uint32_t ways, uint32_t entries)
-    : ways_(ways), sets_(sets, Set(ways)), ents_(entries), free_(entries) {}
+  L2Decide(uint32_t sets, uint32_t ways, uint32_t entries, uint32_t fetch_bytes)
+    : ways_(ways), per_block_(fetch_bytes / packet_ref::SECTOR_SIZE)
+    , sets_(sets, Set(ways)), ents_(entries), free_(entries) {}
 
   // ways of this set that a miss holds
   uint32_t busy(uint32_t set) const {
@@ -100,7 +101,9 @@ public:
     return n;
   }
 
-  uint32_t coming(uint32_t ent) const { return ents_[ent].coming; }
+  // Whether some of these sectors, or of the blocks fetched for them, are on
+  // the way. A request waits for whole blocks: with the last one the entry ends.
+  bool     coming(uint32_t ent, uint32_t smask) const { return ents_[ent].coming & this->blocks(smask); }
   uint32_t used() const { return used_; }
   void     tick() { free_.tick(); }
 
@@ -137,8 +140,10 @@ public:
     r.wait  = look && ((held & op.smask) || (op.need & ~there));
     r.go    = (look && !r.wait) || again;
     // A held sector is on its way, or a waiting store fills all of it: a fetch
-    // of its own would come after that store and undo it.
-    r.fetch = look ? (op.need & ~there & ~held) : 0;
+    // of its own would come after that store and undo it. What is fetched beside
+    // the needed sectors is held as well.
+    uint32_t lacks = look ? ~(there | held) : 0;
+    r.fetch = this->blocks(op.need & lacks) & lacks;
 
     if (r.miss) {
       way = this->victim(set);
@@ -163,7 +168,7 @@ public:
 
     if (e) {
       e->coming = (e->coming | r.fetch) & ~(fill ? op.smask : 0);
-      e->held |= r.wait ? op.smask : 0;
+      e->held |= r.wait ? (op.smask | r.fetch) : 0;
       e->waiting += r.wait;
       if (again && --e->waiting == 0) {
         assert(e->coming == 0);
@@ -205,6 +210,14 @@ private:
     uint32_t waiting = 0;               // requests, until they pass again
   };
 
+  // all sectors of the blocks that hold one of these
+  uint32_t blocks(uint32_t smask) const {
+    uint32_t all = 0, block = (1u << per_block_) - 1;
+    for (uint32_t s = 0; s < packet_ref::SECTORS; s += per_block_)
+      all |= ((smask >> s) & block) ? (block << s) : 0;
+    return all;
+  }
+
   void evict(const Way& w, Result& r) {
     r.evict      = (w.dirty != 0);
     r.dirty      = w.dirty;
@@ -241,7 +254,7 @@ private:
     }
   }
 
-  uint32_t ways_;
+  uint32_t ways_, per_block_;           // sectors of a block
   std::vector<Set>   sets_;
   std::vector<Entry> ents_;
   L2Free   free_;

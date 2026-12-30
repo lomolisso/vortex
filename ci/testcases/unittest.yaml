@@ -486,7 +486,7 @@ tests:
     run: "make -C hw/unittest run-l2-slice"
     touches: &l2_slice_touches [hw/rtl/l2, hw/rtl/noc, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_add.sv, hw/rtl/libs,
               hw/unittest/l2_slice, hw/unittest/Makefile, sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp,
-              sim/simx/mem/l2_decide.h, sw/common/l2_ports.h, sw/common/l2_ref.h, sw/common/l2_set.h,
+              sim/simx/mem/l2_decide.h, sim/simx/mem/l2_reserve.h, sw/common/l2_ports.h, sw/common/l2_ref.h, sw/common/l2_set.h,
               sw/common/packet_ref.h, tests/unittest/l2_slice, VX_config.toml]
   - id: sw-l2-slice
     via: script
@@ -502,7 +502,7 @@ tests:
     run: "make -C hw/unittest run-part-link"
     touches: &part_link_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_add.sv,
               hw/rtl/libs, hw/unittest/part_link, hw/unittest/l2_slice, hw/unittest/Makefile, sim/simx/mem/part_link.h,
-              sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp, sim/simx/mem/l2_decide.h, sw/common/l2_ports.h, sw/common/l2_ref.h,
+              sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp, sim/simx/mem/l2_decide.h, sim/simx/mem/l2_reserve.h, sw/common/l2_ports.h, sw/common/l2_ref.h,
               sw/common/l2_set.h, sw/common/link_ref.h, sw/common/packet_ref.h, tests/unittest/part_link, VX_config.toml]
   - id: sw-part-link
     via: script

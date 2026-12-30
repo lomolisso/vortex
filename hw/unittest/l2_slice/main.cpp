@@ -58,6 +58,7 @@ public:
   Shape    shape() const override { return shape_; }
   Node     self() const override { return self_; }
   uint32_t mem_bytes() const override { return config_.mem_bytes; }
+  uint32_t fetch_bytes() const override { return config_.fetch_bytes; }
   uint32_t sets() const override { return config_.lanes * config_.sets; }
   uint32_t ways() const override { return config_.ways; }
   uint32_t set_of(uint64_t line) const override {
@@ -242,13 +243,15 @@ int main(int argc, char** argv) {
     {"latency", [&] { run_latency(s, rep); }},
     {"locks",   [&] { run_locks(s, rep, seed); }},
     {"link",    [&] { run_blocked_link(s, rep, seed); }},
-    {"waiting", [&] { run_behind_waiting(s, rep, seed); run_behind_store(s, rep, seed); }},
+    {"waiting", [&] { run_behind_waiting(s, rep, seed); run_behind_store(s, rep, seed); run_blocks(s, rep, seed); }},
     {"victim",  [&] { run_victim_again(s, rep, seed); }},
     {"reads",   [&] { run_few_reads(s, rep, seed); }},
     {"io",      [&] { run_many_io(s, rep, seed); }},
     {"random",  [&] { run_random(s, rep, seed, scale); }},
     {"outside", [&] { l2_blackbox::run(s, rep, seed, scale, only == ALL ? -1 : int(only)); }},
     {"lone",    [&] { l2_blackbox::run_lone(s, rep, seed, VX_CFG_L2_SLICE_RECORDS, VX_CFG_L2_SLICE_ENTRIES); l2_blackbox::run_link_stopped(s, rep, seed); l2_blackbox::run_flush_cost(s, rep, seed); }},
+    {"halves",  [&] { l2_blackbox::run_halves(s, rep, seed); }},
+    {"harts",   [&] { l2_blackbox::run_harts(s, rep, seed); }},
     {"loads",   [&] { l2_blackbox::run_loads(s, rep, seed, window); }},
     {"reads_beside_stores", [&] { l2_blackbox::run_loads(s, rep, seed, window, true); }},
     {"rates",   [&] { run_rates(s, rep, seed, window); }},

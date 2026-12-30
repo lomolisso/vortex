@@ -10,7 +10,7 @@ SIMX_SRC  := $(VORTEX_HOME)/sim/simx
 SOFTFLOAT := $(THIRD_PARTY_DIR)/softfloat
 
 SRCS := $(SRC_DIR)/main.cpp $(SIMX_SRC)/mem/l2_slice.cpp
-DEPS := $(SRCS) $(SIMX_SRC)/mem/l2_slice.h $(SIMX_SRC)/mem/l2_decide.h $(SIMX_SRC)/mem/part_link.h
+DEPS := $(SRCS) $(addprefix $(SIMX_SRC)/mem/,l2_slice.h l2_decide.h l2_reserve.h part_link.h)
 DEPS += $(BENCH_DIR)/part_bench.h $(BENCH_DIR)/part_cases.h $(BENCH_DIR)/part_blackbox.h $(SLICE_DIR)/l2_bench.h $(SLICE_DIR)/l2_cases.h
 DEPS += $(addprefix $(SW_COMMON_DIR)/,l2_ports.h l2_ref.h l2_set.h link_ref.h packet_ref.h)
 

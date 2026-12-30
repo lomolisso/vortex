@@ -142,6 +142,7 @@ public:
   Shape    shape() const override { return shape_; }
   Node     self() const override { return self_; }
   uint32_t mem_bytes() const override { return config_.mem_bytes; }
+  uint32_t fetch_bytes() const override { return config_.fetch_bytes; }
   uint32_t sets() const override { return config_.lanes * config_.sets; }
   uint32_t ways() const override { return config_.ways; }
   uint32_t set_of(uint64_t line) const override {

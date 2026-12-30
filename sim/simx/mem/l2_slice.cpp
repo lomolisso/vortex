@@ -14,16 +14,13 @@
 #include "l2_slice.h"
 
 #include <algorithm>
+#include <util.h>
 
 using namespace vortex;
 using namespace l2_ports;
 
-// Times one hart keeps its reservation against the load-reserved of another,
-// as in VX_amo_unit.sv: otherwise nobody's store-conditional may ever succeed.
-constexpr uint32_t HOLD_CREDIT = 63;
-
 L2Slice::Lane::Lane(const L2Config& c)
-  : decide(c.sets, c.ways, c.entries)
+  : decide(c.sets, c.ways, c.entries, c.fetch_bytes)
   , records(c.records)
   , waiting(c.entries)
   , free_records{L2Free(c.records / 2), L2Free(c.records / 2)}
@@ -31,7 +28,7 @@ L2Slice::Lane::Lane(const L2Config& c)
   , free_operands{L2Free(c.operands / 2), L2Free(c.operands / 2)}
   , beats(c.beats)
   , lines(c.lines)
-  , stations(c.stations)
+  , reserve(c.stations)
 {}
 
 L2Slice::L2Slice(const L2Config& config, const Shape& shape, const Node& self)
@@ -46,9 +43,9 @@ L2Slice::L2Slice(const L2Config& config, const Shape& shape, const Node& self)
   , wheel_(32)
   , ios_(config.ios)
   , fences_(config.fences) {
-  assert(config.lanes % config.groups == 0 && config.lanes <= MAX_LANES);
-  assert(config.records >= config.entries && "a miss needs a record");
-  assert(config.oper_latency + config.data_latency + 1 < wheel_.size());
+  __assert(config.lanes % config.groups == 0 && config.lanes <= MAX_LANES, "L2 slice: " << config.lanes << " lanes in " << config.groups << " groups");
+  __assert(config.records >= config.entries, "L2 slice: a miss needs a record");
+  __assert(config.oper_latency + config.data_latency + 1 < wheel_.size(), "L2 slice: the memories are slower than the wheel is long");
   for (auto& b : banks_)
     b.data.resize(config.lanes / config.groups * config.sets * config.ways);
   for (auto& s : slots_)
@@ -308,7 +305,8 @@ bool L2Slice::to_io(uint32_t i) {
   auto& p = inputs_[i];
   const auto& f = p.flits.front();
   const auto& h = f.hdr;
-  assert(h.op == packet_ref::RD || h.op == packet_ref::WR);
+  __assert(h.op == packet_ref::RD || h.op == packet_ref::WR,
+           "L2 slice: only loads and stores go to I/O, not operation " << uint32_t(h.op) << " to line 0x" << std::hex << h.addr << std::dec);
   if (p.io < 0) {
     if (!io_open_)
       return false;
@@ -595,7 +593,7 @@ void L2Slice::admit(uint32_t l) {
       uint32_t e = (k + lane.again_turn) % config_.entries;
       if (lane.waiting[e].empty() || (sent && int(e) == again))
         continue;
-      if ((lane.records[lane.waiting[e].front()].look.smask & lane.decide.coming(e)) == 0)
+      if (!lane.decide.coming(e, lane.records[lane.waiting[e].front()].look.smask))
         lane.again = e;
     }
     if (lane.again >= 0)
@@ -610,24 +608,16 @@ void L2Slice::admit(uint32_t l) {
 // has to wait: its store is acknowledged and its reservation settled now.
 void L2Slice::order(Lane& lane, Op& op) {
   const auto& h = op.hdr;
-  auto& st = lane.stations[op.look.set % lane.stations.size()];
-  if (op.look.store || h.op == packet_ref::AT || h.op == packet_ref::AT_RET) {
-    uint64_t hart = l2_ref::Access{h, {}, {}}.hart();
-    bool same = st.valid && st.addr == h.addr;
-    bool mine = same && st.hart == hart;
-    bool atomic = (h.op != packet_ref::WR);
-    if (atomic && h.aux.aop == l2_ref::OP_LR) {
-      if (!st.valid || mine || st.credit == 0)
-        st = {true, h.addr, hart, HOLD_CREDIT};
-      else
-        --st.credit;
-    } else if (atomic && h.aux.aop == l2_ref::OP_SC) {
-      op.sc_fail = !mine;
-      if (mine)
-        st.valid = false;
-    } else if (same) {
-      st.valid = false;
-    }
+  bool atomic = (h.op == packet_ref::AT || h.op == packet_ref::AT_RET);
+  // The number the RTL gives a hart, with no room between its fields.
+  uint64_t sm   = (uint64_t(h.rqst.part) << shape_.index_width()) | h.rqst.index;
+  uint64_t hart = (sm << 11) | (h.aux.warp << 5) | h.aux.thread;
+  if (atomic && h.aux.aop == l2_ref::OP_LR) {
+    lane.reserve.load_reserved(op.look.set, h.addr, hart);
+  } else if (atomic && h.aux.aop == l2_ref::OP_SC) {
+    op.sc_fail = lane.reserve.store_conditional(op.look.set, h.addr, hart);
+  } else if (atomic || op.look.store) {
+    lane.reserve.store(op.look.set, h.addr);
   }
   if (op.reply == ACK_ONLY)
     this->arm(op, 0);

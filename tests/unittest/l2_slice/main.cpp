@@ -44,6 +44,7 @@ public:
   Shape    shape() const override { return shape_; }
   Node     self() const override { return self_; }
   uint32_t mem_bytes() const override { return config_.mem_bytes; }
+  uint32_t fetch_bytes() const override { return config_.fetch_bytes; }
   uint32_t sets() const override { return config_.lanes * config_.sets; }
   uint32_t ways() const override { return config_.ways; }
   uint32_t set_of(uint64_t line) const override {
@@ -75,8 +76,9 @@ SimxSlice make(const L2Config& c, const Place& p) {
 uint32_t others(Report& rep, uint64_t seed, double scale) {
   struct { const char* name; Place place; std::function<void(L2Config&)> set; } runs[] = {
     {"one partition, port of 32 B",  {1, 0, 3},  [](L2Config& c) { c.mem_bytes = 32; }},
-    {"four partitions, 128 B",       {4, 2, 5},  [](L2Config& c) { c.mem_bytes = 128; }},
-    {"tags in one cycle",            {2, 1, 0},  [](L2Config& c) { c.tag_latency = 1; }},
+    {"four partitions, 128 B",       {4, 2, 5},  [](L2Config& c) { c.mem_bytes = c.fetch_bytes = 128; }},
+    {"port of 32 B, whole lines",    {2, 0, 3},  [](L2Config& c) { c.mem_bytes = 32; c.fetch_bytes = 128; }},
+    {"tags in one cycle, one sector", {2, 1, 0}, [](L2Config& c) { c.tag_latency = 1; c.fetch_bytes = 32; }},
     {"data in one cycle",            {2, 1, 0},  [](L2Config& c) { c.data_latency = 1; c.oper_latency = 1; }},
     {"tags in three",                {2, 0, 15}, [](L2Config& c) { c.tag_latency = 3; }},
     {"interval 2",                   {2, 0, 1},  [](L2Config& c) { c.tag_interval = c.data_interval = 2; }},
@@ -93,12 +95,65 @@ uint32_t others(Report& rep, uint64_t seed, double scale) {
     run_blocked_link(s, rep, seed);
     run_behind_waiting(s, rep, seed);
     run_behind_store(s, rep, seed);
+    run_blocks(s, rep, seed);
     run_few_reads(s, rep, seed);
     run_random(s, rep, seed, scale);
+    l2_blackbox::run_halves(s, rep, seed);
     l2_blackbox::run(s, rep, seed, scale);
     std::printf("%s: %u errors\n", r.name, rep.errors - before);
   }
   return rep.errors;
+}
+
+// Lane and set against a division by hand. The polynomials come from the usual
+// tables of primitive ones, here with their exponents, and are tested for it.
+void hash(Report& rep, uint64_t seed) {
+  static const std::vector<uint32_t> terms[] = {{}, {1, 0}, {2, 1, 0}, {3, 1, 0}, {4, 1, 0}, {5, 2, 0}, {6, 1, 0}, {7, 1, 0}, {8, 4, 3, 2, 0},
+                                                {9, 4, 0}, {10, 3, 0}, {11, 2, 0}, {12, 6, 4, 1, 0}};
+  std::mt19937_64 rng(seed);
+  const uint64_t all = (uint64_t(1) << ADDR_WIDTH) - 1;
+  rep.where = "hash";
+  for (uint32_t bits = 1; bits <= 12; ++bits) {
+    uint64_t poly = 0, x = 1;
+    for (uint32_t t : terms[bits])
+      poly |= uint64_t(1) << t;
+    auto divide = [&](uint64_t v) {
+      for (uint32_t b = 64; b-- > bits;)
+        v ^= ((v >> b) & 1) ? poly << (b - bits) : 0;
+      return v;
+    };
+    uint32_t order = 0;
+    do {
+      x = divide(x << 1);
+      ++order;
+    } while (x != 1 && order < 5000);
+    rep.check(order == (1u << bits) - 1, "not a primitive polynomial of degree " + std::to_string(bits));
+    for (uint32_t lanes = 1; lanes <= 16 && lanes < (1u << bits); lanes *= 2) {
+      const uint32_t sets = (1u << bits) / lanes;
+      for (uint32_t slices : {1u, 16u, 32u, 64u}) {
+        l2_ref::SetHash low(lanes, sets, slices, 0), rest(lanes, sets, slices, 1);
+        bool ok = true;
+        for (uint32_t i = 0; i < 2000; ++i) {
+          uint64_t line = rng() & all, n = line / slices % (lanes * sets), m = divide(line);
+          auto a = low(line), b = rest(line);
+          ok &= a.lane == n % lanes && a.set == n / lanes && b.lane == m % lanes && b.set == m / lanes;
+        }
+        rep.check(ok, "a wrong lane or set with " + std::to_string(lanes) + " lanes of " + std::to_string(sets) + " sets");
+      }
+      // Any stride of a power of two takes every set of every lane in turn.
+      l2_ref::SetHash rest(lanes, sets, 32, 1);
+      for (uint32_t s = 0; s + bits <= ADDR_WIDTH; ++s) {
+        uint64_t base = rng() & all & ~(((uint64_t(1) << bits) - 1) << s);
+        std::vector<uint32_t> seen(lanes * sets);
+        for (uint64_t i = 0; i < seen.size(); ++i) {
+          auto p = rest(base | (i << s));
+          ++seen.at(p.lane * sets + p.set);
+        }
+        rep.check(std::count(seen.begin(), seen.end(), 1u) == long(seen.size()), "a stride leaves sets empty");
+      }
+    }
+  }
+  std::printf("hash: %u errors\n", rep.errors);
 }
 
 } // namespace
@@ -112,7 +167,7 @@ int main(int argc, char** argv) {
     {"lanes", &c.lanes}, {"groups", &c.groups}, {"sets", &c.sets}, {"ways", &c.ways}, {"entries", &c.entries},
     {"records", &c.records}, {"operands", &c.operands}, {"lane_queue", &c.lane_queue}, {"bank_queue", &c.bank_queue},
     {"fetches", &c.fetches}, {"lines", &c.lines}, {"beats", &c.beats}, {"slots", &c.slots}, {"forwards", &c.forwards},
-    {"ios", &c.ios}, {"fences", &c.fences}, {"mem_bytes", &c.mem_bytes}, {"tag_latency", &c.tag_latency},
+    {"ios", &c.ios}, {"fences", &c.fences}, {"mem_bytes", &c.mem_bytes}, {"fetch_bytes", &c.fetch_bytes}, {"tag_latency", &c.tag_latency},
     {"tag_interval", &c.tag_interval}, {"data_latency", &c.data_latency}, {"data_interval", &c.data_interval},
     {"oper_latency", &c.oper_latency}, {"float_latency", &c.float_latency}, {"set_hash", &c.set_hash},
     {"parts", &place.parts}, {"part", &place.part}, {"index", &place.index},
@@ -142,13 +197,17 @@ int main(int argc, char** argv) {
     {"latency", [&] { run_latency(s, rep); }},
     {"locks",   [&] { run_locks(s, rep, seed); }},
     {"link",    [&] { run_blocked_link(s, rep, seed); }},
-    {"waiting", [&] { run_behind_waiting(s, rep, seed); run_behind_store(s, rep, seed); }},
+    {"waiting", [&] { run_behind_waiting(s, rep, seed); run_behind_store(s, rep, seed); run_blocks(s, rep, seed); }},
     {"victim",  [&] { run_victim_again(s, rep, seed); }},
     {"reads",   [&] { run_few_reads(s, rep, seed); }},
     {"io",      [&] { run_many_io(s, rep, seed); }},
     {"random",  [&] { run_random(s, rep, seed, scale); }},
     {"outside", [&] { l2_blackbox::run(s, rep, seed, scale, only == ALL ? -1 : int(only)); }},
     {"lone",    [&] { l2_blackbox::run_lone(s, rep, seed, c.records, c.entries); l2_blackbox::run_link_stopped(s, rep, seed); l2_blackbox::run_flush_cost(s, rep, seed); }},
+    {"movement", [&] { l2_blackbox::run_movement(s, rep, seed); }},
+    {"hash",    [&] { hash(rep, seed); }},
+    {"halves",  [&] { l2_blackbox::run_halves(s, rep, seed); }},
+    {"harts",   [&] { l2_blackbox::run_harts(s, rep, seed); }},
     {"loads",   [&] { l2_blackbox::run_loads(s, rep, seed, window); }},
     {"reads_beside_stores", [&] { l2_blackbox::run_loads(s, rep, seed, window, true); }},
     {"rates",   [&] { run_rates(s, rep, seed, window); }},
@@ -157,6 +216,10 @@ int main(int argc, char** argv) {
   };
   if (cases.empty()) {
     run_all(s, rep, seed);
+    hash(rep, seed);
+    l2_blackbox::run_movement(s, rep, seed);
+    l2_blackbox::run_halves(s, rep, seed);
+    l2_blackbox::run_harts(s, rep, seed);
     l2_blackbox::run(s, rep, seed, scale);
     l2_blackbox::run_loads(s, rep, seed, window, true);
     others(rep, seed, 0.3);

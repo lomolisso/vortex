@@ -260,7 +260,12 @@ struct Setup {
 
 struct Outcome {
   uint64_t cycles = 0, longest[2] = {0, 0};
+  uint64_t gap = 0;                  // longest time without a move
 };
+
+// So many cycles without a move, and nothing will move any more. A flush looks
+// at every way of every set without one, here with up to 4 cycles for each.
+inline uint64_t jam(const Slice& s) { return 40000 + 4 * uint64_t(s.sets()) * s.ways(); }
 
 class Run {
 public:
@@ -273,27 +278,29 @@ public:
 
   Outcome go() {
     uint32_t before = v_.errors;
-    uint64_t last = 0, moves = 0;
+    const uint64_t limit = jam(s_);
+    uint64_t last = 0, moves = 0, gap = 0;
     while (!this->done()) {
       this->cycle();
       if (moves_ != moves) {
         moves = moves_;
+        gap = std::max(gap, now_ - last);
         last = now_;
       }
-      if (now_ - last > 40000) {
+      if (now_ - last > limit) {
         v_.check(false, "nothing moves any more: " + std::to_string(live_.size()) + " replies missing, cycle " + std::to_string(now_));
         for (auto& l : live_)
           std::printf("  %s\n", this->text(*l.second).c_str());
-        return {now_, {longest_[0], longest_[1]}};
+        return {now_, {longest_[0], longest_[1]}, gap};
       }
       if (v_.errors > before + 5)
-        return {now_, {longest_[0], longest_[1]}};
+        return {now_, {longest_[0], longest_[1]}, gap};
     }
     v_.check(live_.empty() && lrsp_.empty() && fwd_.empty(), "requests without an answer at the end");
     this->check_device();
     this->check_order();
     this->check_counters();
-    return {now_, {longest_[0], longest_[1]}};
+    return {now_, {longest_[0], longest_[1]}, gap};
   }
 
 private:
@@ -1411,6 +1418,59 @@ private:
   std::deque<std::pair<uint64_t, MemRsp>> back_;
 };
 
+// What a miss reads from memory, counted by hand for blocks of 32, 64 and 128
+// bytes, one request after the other on a line that nobody else uses. A load or
+// an atomic that lacks a sector reads its block without the sectors that are
+// complete already. A store of whole sectors reads nothing. A store of a part
+// of a sector reads like a load: this slice keeps no byte masks (the H100 does,
+// and reads only for the load that follows).
+template <typename Rep>
+void run_halves(Slice& s, Rep& rep, uint64_t seed) {
+  struct Step { uint32_t op, smask; bool partial; uint32_t reads[3]; };
+  struct Program { const char* name; std::vector<Step> steps; };
+  const uint32_t A = AT_RET;
+  const Program programs[] = {
+    {"loads",                          {{RD, 1, 0, {32, 64, 128}}, {RD, 2, 0, {32, 0, 0}}, {RD, 4, 0, {32, 64, 0}}, {RD, 8, 0, {32, 0, 0}}}},
+    {"the upper sector first",         {{RD, 8, 0, {32, 64, 128}}, {RD, 4, 0, {32, 0, 0}}, {RD, 3, 0, {64, 64, 0}}}},
+    {"a load of both halves",          {{RD, 6, 0, {64, 128, 128}}, {RD, 15, 0, {64, 0, 0}}}},
+    {"a whole sector stored",          {{WR, 1, 0, {0, 0, 0}}, {RD, 1, 0, {0, 0, 0}}, {RD, 2, 0, {32, 32, 96}}, {RD, 15, 0, {64, 64, 0}}}},
+    {"a sector stored in part",        {{WR, 1, 1, {32, 64, 128}}, {RD, 1, 0, {0, 0, 0}}, {RD, 2, 0, {32, 0, 0}}}},
+    {"stored in part beside a load",   {{RD, 8, 0, {32, 64, 128}}, {WR, 4, 1, {32, 0, 0}}, {RD, 4, 0, {0, 0, 0}}}},
+    {"two sectors stored in part",     {{WR, 3, 1, {64, 64, 128}}, {RD, 1, 0, {0, 0, 0}}, {RD, 2, 0, {0, 0, 0}}}},
+    {"stored whole, then in part",     {{WR, 2, 0, {0, 0, 0}}, {WR, 2, 1, {0, 0, 0}}, {WR, 1, 1, {32, 32, 96}}, {RD, 2, 0, {0, 0, 0}}}},
+    {"an atomic",                      {{A, 4, 0, {32, 64, 128}}, {A, 4, 0, {0, 0, 0}}, {RD, 8, 0, {32, 0, 0}}, {RD, 1, 0, {32, 64, 0}}}},
+    {"an atomic on a stored sector",   {{WR, 2, 0, {0, 0, 0}}, {A, 2, 0, {0, 0, 0}}, {A, 1, 0, {32, 32, 96}}}},
+    {"an atomic on one stored partly", {{WR, 8, 1, {32, 64, 128}}, {A, 8, 0, {0, 0, 0}}, {RD, 4, 0, {32, 0, 0}}}},
+    {"a whole line stored",            {{WR, 15, 0, {0, 0, 0}}, {RD, 15, 0, {0, 0, 0}}, {A, 15, 0, {0, 0, 0}}}},
+  };
+  const uint32_t which = s.fetch_bytes() == 32 ? 0 : s.fetch_bytes() == 64 ? 1 : 2;
+  std::mt19937_64 rng(seed);
+  Flow f(s);
+  f.run(s.sets() + 10);
+  uint32_t steps = 0;
+  for (uint32_t side = 0; side < (s.shape().parts > 1 ? 2u : 1u); ++side) {
+    for (auto& p : programs) {
+      const uint64_t line = IO_LINES + rng() % ((uint64_t(1) << 32) - IO_LINES);
+      for (uint32_t k = 0; k < p.steps.size(); ++k, ++steps) {
+        const auto& t = p.steps[k];
+        Want w;
+        w.op = t.op;
+        w.smask = t.smask;
+        w.partial = t.partial;
+        w.ackw = (t.op == WR);
+        w.line = line;
+        const uint64_t before = f.fill_bytes;
+        f.lone(side, w);
+        f.run(2 * f.latency + 200);
+        rep.where = std::string("memory reads, ") + p.name + ", request " + std::to_string(k);
+        rep.check(f.answered, "no answer");
+        rep.check(f.fill_bytes - before == t.reads[which], std::to_string(f.fill_bytes - before) + " bytes, not " + std::to_string(t.reads[which]));
+      }
+    }
+  }
+  std::printf("memory reads of %u requests with blocks of %u bytes counted\n", steps, s.fetch_bytes());
+}
+
 // Lines of one set of one lane.
 inline std::vector<uint64_t> lines_of_set(const Slice& s, uint32_t set, uint32_t n, std::mt19937_64& rng) {
   std::vector<uint64_t> v;
@@ -1420,6 +1480,364 @@ inline std::vector<uint64_t> lines_of_set(const Slice& s, uint32_t set, uint32_t
       v.push_back(line);
   }
   return v;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Locks as programs use them, by many harts of several SMs at both inputs.
+
+class Harts {
+public:
+  enum Program {
+    COUNT,                           // load-reserved, store-conditional of the value + 1
+    LOCK,                            // spins with load-reserved while the lock is taken
+    NESTED                           // takes a second lock inside the first
+  };
+  // With a crowd, all harts but the last never stop on the first line, and the
+  // last one alone is counted on the second.
+  enum Crowd { NONE, COUNTERS, SPINNERS };
+  struct Case {
+    const char* name;
+    Program  program;
+    uint32_t harts, rounds;
+    bool     two, same_slot, warps;
+    uint32_t lines = 0;              // of one slot, spread over sets, instead of one or two
+    Crowd    crowd = NONE;
+    uint32_t slow = 1;               // times the way of the last hart
+    uint32_t away = 0;               // cycles of other work after a store-conditional that failed
+  };
+
+  Harts(Slice& s, const Case& c, uint64_t seed) : s_(s), c_(c), w_(s.shape()), self_(s.self()), rng_(seed) {
+    uint32_t place = rng_() % s.sets();
+    auto near = lines_of_set(s, place, 2, rng_);
+    lock_ = {near[0], c.same_slot ? near[1] : lines_of_set(s, place ^ 1, 1, rng_)[0]};
+    if (c.lines) {
+      // Sets of one lane that share a reservation slot; half of the ways of each.
+      const uint32_t sets = VX_CFG_L2_SLICE_SETS, step = VX_CFG_L2_SLICE_STATIONS, lane = place - place % sets;
+      const uint32_t per = std::max(1u, s.ways() / 2), of = std::max(1u, sets / step);
+      lock_.clear();
+      for (uint32_t k = 0; k < std::min(c.lines, per * of); ++k) {
+        if (k < of)
+          pools_.push_back(lines_of_set(s, lane + (place + k * step) % sets, per, rng_));
+        lock_.push_back(pools_[k % of][k / of]);
+      }
+    }
+    values_.resize(lock_.size());
+    through_.resize(lock_.size());
+    last_.resize(lock_.size());
+    count_[0] = lines_of_set(s, place ^ 2, 1, rng_)[0];
+    count_[1] = lines_of_set(s, place ^ 3, 1, rng_)[0];
+    const uint32_t sms = std::min(w_.part_sms, 8u);
+    for (uint32_t i = 0; i < c.harts; ++i) {
+      Hart h;
+      h.warp = i / 32;
+      h.side = (w_.parts > 1) ? (c.warps ? h.warp : i) % 2 : 0;
+      h.sm = (c.warps ? h.warp : i / 2) % sms;
+      h.which = c.two && c.program != NESTED ? (c.warps ? h.warp / 2 : i / 2) % 2 : 0;
+      if (c.lines)
+        h.which = i % lock_.size();
+      if (c.crowd != NONE)
+        h.which = (i + 1 == c.harts);
+      h.left = (c.crowd != NONE && h.which == 0) ? ~0u : c.rounds;
+      total += (h.left == ~0u) ? 0 : h.left;
+      harts_.push_back(h);
+    }
+    // Some are always nearer than others.
+    far_[0] = 40 + rng_() % 100;
+    far_[1] = far_[0] + 40;
+    jitter_ = rng_() % 3 ? 1 + rng_() % 40 : 1;
+    // A crowd fills the input and then goes round in one order whatever its way:
+    // without a start of its own for each hart all seeds would be one run.
+    for (auto& h : harts_)
+      h.from = rng_() % START;
+    s_.reset();
+  }
+
+  uint64_t now = 0, done = 0, total = 0, tries = 0, longest = 0;
+  bool     stuck = false, wrote = false;
+
+  // The rule of the RISC-V manual for a load-reserved and store-conditional
+  // loop: some hart gets through. A turn of every hart is a round trip and the
+  // two atomics of each, at most 5 cycles at the bank; nobody through in 400
+  // such turns, six times what a reservation withstands, means nobody ever.
+  // The rule holds for the reservation set of every hart that tries, so each
+  // line has to go on, whatever is done to the others. Beside a crowd a hart may
+  // have to be drawn first: in 20 turns per hart a fair draw misses it once in
+  // e^20 times.
+  void run() {
+    const uint64_t most = std::max<uint64_t>(400, c_.crowd != NONE ? 20 * c_.harts : 0) * (uint64_t(far_[1] * c_.slow + jitter_ + 100 + c_.away) + 10 * c_.harts) + START;
+    while (done < total) {
+      this->cycle();
+      for (uint32_t k = 0; k < last_.size(); ++k) {
+        if (now - last_[k] > most && this->wanted(k)) {
+          stuck = true;
+          longest = now - last_[k];
+          return;
+        }
+      }
+    }
+    // Answers of a crowd that are still on their way belong to its count.
+    closing_ = true;
+    auto open = [&] {
+      return offer_[0] >= 0 || offer_[1] >= 0 || std::any_of(harts_.begin(), harts_.end(), [](const Hart& h) { return h.waits; });
+    };
+    for (uint64_t end = now + most; open() && now < end;)
+      this->cycle();
+    stuck = open();
+  }
+
+  bool counted() const {
+    for (uint32_t k = 0; k < values_.size(); ++k) {
+      if (values_[k] != through_[k])
+        return false;
+    }
+    return true;
+  }
+
+private:
+  enum Step { GET, TAKE, READ, ADD, FREE };
+  static constexpr uint32_t START = 5000;
+  struct Hart {
+    uint32_t side = 0, sm = 0, warp = 0, which = 0, left = 0, value = 0, depth = 0;
+    Step     step = GET;
+    bool     waits = false;
+    uint64_t from = 0;
+  };
+
+  // A lock inside a lock counts as one line.
+  bool wanted(uint32_t k) const {
+    if (c_.crowd == SPINNERS && k == 0)
+      return false;
+    for (auto& h : harts_) {
+      if (h.which == k && h.left)
+        return true;
+    }
+    return false;
+  }
+
+  bool spins(const Hart& h) const { return c_.crowd == SPINNERS && h.which == 0; }
+
+  uint64_t line(const Hart& h) const {
+    if (c_.program == COUNT)
+      return lock_[h.which];
+    return (h.step == READ || h.step == ADD) ? count_[h.which] : lock_[c_.program == NESTED ? h.depth : h.which];
+  }
+
+  ReqFlit request(uint32_t id) const {
+    const auto& h = harts_[id];
+    ReqFlit f;
+    auto& r = f.hdr;
+    r.op = AT_RET;
+    r.rqst = r.ret = {h.side == XBAR ? self_.part : (self_.part + 1) % w_.parts, SM, h.sm};
+    r.home = {self_.part, self_.index};
+    r.dst = self_;
+    r.tag = id;
+    r.addr = this->line(h);
+    r.smask = 1;
+    r.bytes = BYTES_RUN;
+    r.aux.first = 0;
+    r.aux.last = 3;
+    r.aux.esize = 1;
+    r.aux.ekind = ELEM_UNSIGNED;
+    r.aux.warp = h.warp;
+    r.aux.thread = id % 32;
+    uint32_t v = 0;
+    switch (h.step) {
+    case GET:  r.aux.aop = A_LR; break;
+    case TAKE: r.aux.aop = A_SC; v = (c_.program == COUNT) ? h.value + 1 : 1; break;
+    case READ: r.aux.aop = A_OR; break;
+    case ADD:  r.aux.aop = A_SWAP; v = h.value + 1; break;
+    case FREE: r.aux.aop = A_SWAP; break;
+    }
+    std::memcpy(f.data.data(), &v, 4);
+    f.head = f.tail = true;
+    f.trace = id + 1;
+    return f;
+  }
+
+  void answer(uint32_t id, uint32_t v) {
+    auto& h = harts_[id];
+    const bool failed = h.step == TAKE && v != 0;
+    const bool nested = c_.program == NESTED;
+    switch (h.step) {
+    case GET:
+      h.value = v;
+      if (!this->spins(h) && (c_.program == COUNT || v == 0))
+        h.step = TAKE;
+      break;
+    case TAKE:
+      ++tries;
+      h.step = GET;
+      if (v != 0)
+        break;
+      if (c_.program == COUNT) {
+        values_[h.which] = std::max(values_[h.which], h.value + 1);
+        this->next(h);
+      } else if (nested && h.depth == 0) {
+        h.depth = 1;
+      } else {
+        h.step = READ;
+      }
+      break;
+    case READ:
+      h.value = v;
+      h.step = ADD;
+      break;
+    case ADD:                        // a second hart in here would lose an addition
+      values_[h.which] = h.value + 1;
+      h.step = FREE;
+      break;
+    case FREE:
+      if (h.depth == 1) {
+        h.depth = 0;
+      } else {
+        h.step = GET;
+        this->next(h);
+      }
+      break;
+    }
+    h.waits = false;
+    h.from = now + far_[h.side] * (id + 1 == c_.harts ? c_.slow : 1) + rng_() % jitter_ + (failed ? c_.away / 2 + rng_() % (c_.away / 2 + 1) : 0);
+  }
+
+  void next(Hart& h) {
+    ++through_[h.which];
+    if (h.left != ~0u) {
+      --h.left;
+      ++done;
+      longest = std::max(longest, now - last_[h.which]);
+    }
+    last_[h.which] = now;
+  }
+
+  // A warp in lockstep: nobody goes on before all have their answer.
+  bool ready(uint32_t id) const {
+    const auto& h = harts_[id];
+    if (closing_ || h.waits || h.left == 0 || h.from > now)
+      return false;
+    for (uint32_t k = id / 32 * 32; c_.warps && k < std::min<uint32_t>(harts_.size(), id / 32 * 32 + 32); ++k) {
+      const auto& o = harts_[k];
+      if (o.left && sent_[k] != sent_[id] + 1 && (sent_[k] != sent_[id] || o.waits))
+        return false;
+    }
+    return true;
+  }
+
+  void cycle() {
+    In in;
+    const uint32_t sides = w_.parts > 1 ? 2 : 1;
+    sent_.resize(harts_.size());
+    for (uint32_t i = 0; i < sides; ++i) {
+      for (uint32_t k = 0; k < harts_.size() && offer_[i] < 0; ++k) {
+        uint32_t id = (turn_[i] + k) % harts_.size();
+        if (harts_[id].side == i && this->ready(id)) {
+          offer_[i] = id;
+          turn_[i] = id + 1;
+        }
+      }
+      if (offer_[i] >= 0) {
+        in.req_valid[i] = true;
+        in.req[i] = this->request(offer_[i]);
+      }
+      in.rsp_ready[i] = true;
+    }
+    in.fwd_ready = in.mem_req_ready = true;
+    in.mem_rsp_valid = !back_.empty() && back_.front().first <= now;
+    if (in.mem_rsp_valid)
+      in.mem_rsp = back_.front().second;
+    Out out = s_.eval(in);
+    for (uint32_t i = 0; i < sides; ++i) {
+      if (in.req_valid[i] && out.req_ready[i]) {
+        harts_[offer_[i]].waits = true;
+        ++sent_[offer_[i]];
+        offer_[i] = -1;
+      }
+    }
+    for (uint32_t i = 0; i < sides; ++i) {
+      if (out.rsp_valid[i]) {
+        uint32_t v;
+        std::memcpy(&v, out.rsp[i].data.data(), 4);
+        this->answer(out.rsp[i].hdr.tag, v);
+      }
+    }
+    if (in.mem_rsp_valid && out.mem_rsp_ready)
+      back_.pop_front();
+    if (out.mem_req_valid) {         // memory is zero, and no line leaves
+      const auto& h = out.mem_req.hdr;
+      const uint32_t per = s_.mem_bytes() / SECTOR_SIZE;
+      wrote |= h.op != RD;
+      MemRsp r;
+      r.hdr.op = DATA;
+      r.hdr.dst = h.ret;
+      r.hdr.tag = h.tag;
+      for (uint32_t b = 0; b < SECTORS / per; ++b) {
+        r.hdr.smask = h.smask & (((1u << per) - 1) << (b * per));
+        if (r.hdr.smask)
+          back_.emplace_back(now + 100, r);
+      }
+    }
+    s_.tick();
+    ++now;
+  }
+
+  Slice&   s_;
+  Case     c_;
+  Shape    w_;
+  Node     self_;
+  std::mt19937_64 rng_;
+  std::vector<uint64_t> lock_, last_;
+  std::vector<std::vector<uint64_t>> pools_;
+  std::vector<uint32_t> values_, through_;
+  uint64_t count_[2];
+  uint32_t far_[2], jitter_ = 1, turn_[2] = {};
+  int      offer_[2] = {-1, -1};
+  bool     closing_ = false;
+  std::vector<Hart> harts_;
+  std::vector<uint32_t> sent_;
+  std::deque<std::pair<uint64_t, MemRsp>> back_;
+};
+
+template <typename Rep>
+void run_harts(Slice& s, Rep& rep, uint64_t seed) {
+  const Harts::Case cases[] = {
+    {"counter, one line",                       Harts::COUNT,  512, 2,  false, true,  false},
+    {"counter, one line, warps",                Harts::COUNT,  512, 2,  false, true,  true},
+    {"counters, two lines of one slot",         Harts::COUNT,  512, 2,  true,  true,  false},
+    {"counters, two lines of one slot, warps",  Harts::COUNT,  512, 2,  true,  true,  true},
+    {"lock, one line",                          Harts::LOCK,   512, 1,  false, true,  false},
+    {"locks, two lines of one slot",            Harts::LOCK,   512, 1,  true,  true,  false},
+    {"lock in a lock, two slots, 2 harts",      Harts::NESTED, 2,   20, true,  false, false},
+    {"lock in a lock, two slots, 64 harts",     Harts::NESTED, 64,  2,  true,  false, false},
+    {"lock in a lock, one slot, 2 harts",       Harts::NESTED, 2,   20, true,  true,  false},
+    {"lock in a lock, one slot, 64 harts",      Harts::NESTED, 64,  2,  true,  true,  false},
+    {"one hart beside 1 that never stops",      Harts::COUNT,  2,   10, true,  true,  false, 2,   Harts::COUNTERS},
+    {"one slow hart beside 1 that never stops", Harts::COUNT,  2,   10, true,  true,  false, 2,   Harts::COUNTERS, 4},
+    {"one hart beside 63 that never stop",      Harts::COUNT,  64,  10, true,  true,  false, 2,   Harts::COUNTERS},
+    {"one slow hart beside 63",                 Harts::COUNT,  64,  10, true,  true,  false, 2,   Harts::COUNTERS, 4},
+    {"one hart beside 63 that only look",       Harts::COUNT,  64,  10, true,  true,  false, 2,   Harts::SPINNERS},
+    {"one slow hart beside 63 that only look",  Harts::COUNT,  64,  10, true,  true,  false, 2,   Harts::SPINNERS, 4},
+    {"every hart its own line, 128 harts",      Harts::COUNT,  128, 4,  true,  true,  false, 128},
+    {"128 lines, 512 harts",                    Harts::COUNT,  512, 2,  true,  true,  false, 128},
+    {"2 harts that do other work in between",   Harts::COUNT,  2,   10, false, true,  false, 0,   Harts::NONE, 1, 2000},
+    {"64 harts that do other work in between",  Harts::COUNT,  64,  2,  false, true,  false, 0,   Harts::NONE, 1, 2000},
+    {"64 on two lines of one slot, other work", Harts::COUNT,  64,  2,  true,  true,  false, 0,   Harts::NONE, 1, 2000},
+  };
+  for (auto& c : cases) {
+    Harts h(s, c, seed);
+    h.run();
+    rep.where = std::string("harts, ") + c.name;
+    std::printf("%-42s %8llu cycles, %5llu of %5u through, %8llu tries, longest without one %llu\n", c.name, (unsigned long long)h.now,
+                (unsigned long long)h.done, uint32_t(h.total), (unsigned long long)h.tries, (unsigned long long)h.longest);
+    rep.check(!h.stuck, "nobody gets through on one of the lines any more after " + std::to_string(h.done));
+    rep.check(h.stuck || h.counted(), "a line has another number than went through on it");
+    rep.check(!h.wrote, "a line left the slice, the test means nothing");
+  }
+}
+
+// The n-th line of this slice when the slice number is the low bits. Lines in a
+// row would fill few sets with a function that leaves these bits out.
+inline uint64_t own_line(const Slice& s, uint64_t n) {
+  Shape w = s.shape();
+  return (n * w.parts + s.self().part) * w.part_slices + s.self().index;
 }
 
 // One packet beside an endless stream at the other input that wants the same
@@ -1529,14 +1947,14 @@ void run_link_stopped(Slice& s, Rep& rep, uint64_t seed) {
   if (s.shape().parts < 2)
     return;
   using Set = std::function<void(Want&, std::mt19937_64&)>;
-  Set hit = [](Want& w, auto& r) { w.line = 1000 + r() % 500; };
-  Set miss = [](Want& w, auto& r) { w.line = 1000 + r() % 100000000; };
-  Set some = [](Want& w, auto& r) { w.line = 1000 + (r() % 10 ? r() % 500 : r() % 100000000); };
-  Set fences = [](Want& w, auto& r) {
-    w.line = 1000 + r() % 500;
+  Set hit = [&](Want& w, auto& r) { w.line = own_line(s, 1000 + r() % 500); };
+  Set miss = [&](Want& w, auto& r) { w.line = own_line(s, 1000 + r() % 100000000); };
+  Set some = [&](Want& w, auto& r) { w.line = own_line(s, 1000 + (r() % 10 ? r() % 500 : r() % 100000000)); };
+  Set fences = [&](Want& w, auto& r) {
+    w.line = own_line(s, 1000 + r() % 500);
     if (r() % 8 == 0) { w.op = FENCE; w.smask = 0; }
   };
-  Set devices = [](Want& w, auto& r) { w.line = r() % 8 ? 1000 + r() % 500 : 8 + r() % 100; };
+  Set devices = [&](Want& w, auto& r) { w.line = r() % 8 ? own_line(s, 1000 + r() % 500) : 8 + r() % 100; };
   struct { const char* name; Set link, local; bool must; } runs[] = {
     {"hits, here hits",             hit, hit, true},
     {"misses, here hits",           miss, hit, false},
@@ -1590,7 +2008,7 @@ void run_flush_cost(Slice& s, Rep& rep, uint64_t seed) {
     if (i != XBAR || at == 541 || (at == 540 && f.now < 20000))
       return false;
     uint32_t n = at++;
-    w.line = 5000 + (n < 500 ? n : (n - 500) * 11) + (seed << 20);
+    w.line = own_line(s, 5000 + (n < 500 ? n : (n - 500) * 11) + (seed << 20));
     if (n >= 500) {
       w.op = n < 540 ? WR : FLUSH;
       w.smask = n < 540 ? 1u << (n % 4) : 0;
@@ -1623,9 +2041,9 @@ template <typename Rep>
 // load that needs the most reply places.
 void run_loads(Slice& s, Rep& rep, uint64_t seed, uint64_t window, bool beside = false) {
   struct Load { const char* name; double rate; std::function<void(uint32_t, Want&, std::mt19937_64&)> set; double reads, stores, atomics, fill; uint32_t inputs; };
-  uint64_t fresh = seed << 24;
-  // Not a counter: random 41-bit lines.
-  auto anew = [&](std::mt19937_64&) { fresh += 1; return IO_LINES + (fresh * 0x9e3779b97f4a7c15ull >> (64 - ADDR_WIDTH + 1)); };
+  // Independent random lines: the multiples of a constant leave a quarter of the
+  // sets empty when these are plain address bits.
+  auto anew = [&](std::mt19937_64& r) { return IO_LINES + (r() >> (64 - ADDR_WIDTH + 1)); };
   std::vector<uint64_t> pool(1500), big(16384);
   std::mt19937_64 rng(seed);
   for (auto& l : pool) l = anew(rng);
@@ -1732,16 +2150,113 @@ inline std::vector<Setup> setups(uint32_t ways) {
 template <typename Rep>
 void run(Slice& s, Rep& rep, uint64_t seed, double scale, int only = -1) {
   Verdict v;
+  uint64_t gap = 0;
   auto all = setups(s.ways());
   for (uint32_t i = 0; i < all.size(); ++i) {
     if (only >= 0 && uint32_t(only) != i)
       continue;
     all[i].packets = std::max(300.0, all[i].packets * scale);
-    Run(s, v, all[i], seed * 1000 + i).go();
+    gap = std::max(gap, Run(s, v, all[i], seed * 1000 + i).go().gap);
   }
   rep.where = "seen from outside";
   rep.check(v.errors == 0, std::to_string(v.errors) + " errors");
-  std::printf("seen from outside: %llu checks, %u errors\n", (unsigned long long)v.checks, v.errors);
+  std::printf("seen from outside: %llu checks, %u errors, at most %llu cycles without a move\n", (unsigned long long)v.checks, v.errors,
+              (unsigned long long)gap);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Does Run tell a slice that has stopped from one that is slow?
+
+// The slice in front of it stops in a cycle: whole, or by losing one reply.
+// Replies of other partitions still pass.
+class Broken : public Slice {
+public:
+  enum How { STOPS, LOSES_A_REPLY };
+  struct Endless {};
+
+  Broken(Slice& s, How how, uint64_t from) : s_(s), how_(how), from_(from) {}
+
+  Shape    shape() const override { return s_.shape(); }
+  Node     self() const override { return s_.self(); }
+  uint32_t mem_bytes() const override { return s_.mem_bytes(); }
+  uint32_t fetch_bytes() const override { return s_.fetch_bytes(); }
+  uint32_t set_of(uint64_t line) const override { return s_.set_of(line); }
+  uint32_t sets() const override { return s_.sets(); }
+  uint32_t ways() const override { return s_.ways(); }
+  Perf     perf() const override { return s_.perf(); }
+  void     reset() override { s_.reset(); now_ = 0; lost_ = false; }
+
+  Out eval(const In& in) override {
+    if (how_ == STOPS && now_ >= from_) {
+      Out out;
+      out.lrsp_ready = in.rsp_ready[XBAR];
+      out.rsp_valid[XBAR] = in.lrsp_valid;
+      out.rsp[XBAR] = in.lrsp;
+      return out;
+    }
+    Out out = s_.eval(in);
+    if (how_ == LOSES_A_REPLY && now_ >= from_ && !lost_ && out.rsp_valid[XBAR] && in.rsp_ready[XBAR] && out.rsp[XBAR].trace != uint64_t(1) << 40) {
+      out.rsp_valid[XBAR] = false;
+      lost_ = true;
+    }
+    return out;
+  }
+
+  void tick() override {
+    if (how_ != STOPS || now_ < from_)
+      s_.tick();
+    if (++now_ > from_ + 5 * jam(s_))
+      throw Endless();
+  }
+
+private:
+  Slice&   s_;
+  How      how_;
+  uint64_t from_, now_ = 0;
+  bool     lost_ = false;
+};
+
+template <typename Rep>
+void run_movement(Slice& s, Rep& rep, uint64_t seed) {
+  Setup c;
+  c.packets = 600;
+  c.lrsp = 0.3;
+  for (auto how : {Broken::STOPS, Broken::LOSES_A_REPLY}) {
+    std::string name = how == Broken::STOPS ? "a slice that stops" : "a slice that loses a reply";
+    c.name = name + " (errors wanted)";
+    Broken b(s, how, 500);
+    Verdict v;
+    bool ended = true;
+    uint64_t cycles = 0;
+    try {
+      cycles = Run(b, v, c, seed).go().cycles;
+    } catch (const Broken::Endless&) {
+      ended = false;
+    }
+    rep.where = name;
+    rep.check(ended && v.errors != 0, ended ? "not seen" : "the run does not end");
+    std::printf("%s: %u errors after %llu cycles\n", name.c_str(), v.errors, (unsigned long long)cycles);
+  }
+  // Slow and healthy: a memory whose answers take up to 36000 cycles (both ways
+  // half the latency and the jitter), less than jam(), and one that takes a
+  // request now and then.
+  Setup slow[2];
+  slow[0].name = "a very slow memory";
+  slow[0].mem_latency = 24000;
+  slow[0].mem_jitter = 6000;
+  slow[1].name = "a memory that rarely takes a request";
+  slow[1].mem_every = 9000;
+  for (auto& w : slow) {
+    w.packets = 60;
+    w.lrsp = 0.3;
+    Verdict v;
+    auto o = Run(s, v, w, seed).go();
+    rep.where = w.name;
+    rep.check(v.errors == 0, std::to_string(v.errors) + " errors in a healthy run");
+    rep.check(o.gap > 5000, "not slow");
+    std::printf("%s: %u errors, %llu cycles, at most %llu without a move\n", w.name.c_str(), v.errors, (unsigned long long)o.cycles,
+                (unsigned long long)o.gap);
+  }
 }
 
 } // namespace l2_blackbox

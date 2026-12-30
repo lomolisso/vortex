@@ -1066,9 +1066,9 @@ endef
 run-l2-slice:
 ifeq ($(XLEN),64)
 	$(call l2_slice_case,$(call L2_SHAPE,2),,)
-	$(call l2_slice_case,$(call L2_SHAPE,1),MEM_BYTES=32,part=0 index=3 link waiting victim io random outside)
-	$(call l2_slice_case,$(call L2_SHAPE,4),MEM_BYTES=128,part=3 index=5 link waiting victim io random outside)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1,link waiting random outside rates reads_beside_stores)
+	$(call l2_slice_case,$(call L2_SHAPE,1),MEM_BYTES=32,part=0 index=3 link waiting halves victim io random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,4),MEM_BYTES=128 FETCH_BYTES=128,part=3 index=5 link waiting halves victim io random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1 FETCH_BYTES=32,link waiting halves random outside rates reads_beside_stores)
 	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting random outside rates reads_beside_stores)
 	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting random outside rates reads_beside_stores)
 	$(call l2_slice_case,$(call L2_SHAPE,4),ENTRIES=2 RECORDS=4 LINES=2 FETCHES=1 LANE_QUEUE=1 BANK_QUEUE=2 SLOTS=8 RATED=0 IOS=1 BEATS=1 WRITES=1,part=2 index=7 link waiting random outside)

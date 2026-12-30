@@ -52,6 +52,7 @@ package VX_l2_pkg;
     localparam L2_BANKS         = L2_GROUPS * NOC_SECTORS;
     localparam L2_ROWS          = L2_PER_GROUP * L2_SETS * L2_WAYS;
     localparam L2_MEM_SECTORS   = L2_MEM_BYTES / NOC_SECTOR_SIZE;
+    localparam L2_FETCH_SECTORS = `VX_CFG_L2_SLICE_FETCH_BYTES / NOC_SECTOR_SIZE;
 
     localparam L2_LANEW         = `LOG2UP(L2_LANES);
     localparam L2_LANE_BITS     = `CLOG2(L2_LANES);
@@ -275,5 +276,17 @@ package VX_l2_pkg;
         l2_ctr_t                          mem_writes;
         l2_ctr_t                          mem_write_bytes;
     } l2_perf_t;
+
+    // All sectors of the blocks fetched for these.
+    function automatic logic [NOC_SECTORS-1:0] l2_fetch_blocks(input logic [NOC_SECTORS-1:0] smask);
+        l2_fetch_blocks = '0;
+        for (integer s = 0; s < NOC_SECTORS; ++s) begin
+            for (integer t = 0; t < NOC_SECTORS; ++t) begin
+                if (s / L2_FETCH_SECTORS == t / L2_FETCH_SECTORS) begin
+                    l2_fetch_blocks[s] |= smask[t];
+                end
+            end
+        end
+    endfunction
 
 endpackage

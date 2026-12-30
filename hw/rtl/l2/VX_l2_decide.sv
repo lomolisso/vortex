@@ -476,8 +476,11 @@ module VX_l2_decide import VX_noc_pkg::*, VX_l2_pkg::*; #(
     wire            stay   = look && ((| (held & d2.smask)) || (| (d2.need & ~there)));
     wire            go     = (look && ~stay) || again;
     // A held sector is on its way, or a waiting store fills all of it: a fetch of
-    // its own would come after that store and undo it.
-    wire [S-1:0]    fetch  = d2.need & ~there & ~held & {S{look}};
+    // its own would come after that store and undo it. What is fetched beside the
+    // needed sectors is held as well.
+    wire [S-1:0]    lacks  = ~there & ~held & {S{look}};
+    wire [S-1:0]    fetch  = l2_fetch_blocks(d2.need & lacks) & lacks;
+    wire [S-1:0]    holds  = (d2.smask | fetch) & {S{stay}};
     wire            enters = (| fetch) && ~busy;
     wire            stores = go && d2.store;
     wire [WAYS-1:0] way    = miss ? victim : match_d2;
@@ -505,7 +508,7 @@ module VX_l2_decide import VX_noc_pkg::*, VX_l2_pkg::*; #(
             end
             if (way[w]) begin
                 view_wr.busy[w]   = (view_d2.busy[w] || enters) && ~last;
-                view_wr.held[w]   = (view_d2.held[w] | (d2.smask & {S{stay}})) & {S{~last}};
+                view_wr.held[w]   = (view_d2.held[w] | holds) & {S{~last}};
                 if (enters) begin
                     view_wr.ent[w] = free_index;
                 end
@@ -534,11 +537,11 @@ module VX_l2_decide import VX_noc_pkg::*, VX_l2_pkg::*; #(
                 ent_set[e]      <= d2.set;
                 ent_way[e]      <= way;
                 ent_coming_r[e] <= fetch;
-                ent_held[e]     <= d2.smask & {S{stay}};
+                ent_held[e]     <= holds;
                 ent_waiting[e]  <= CNTW'(stay);
             end else if (ent_valid[e] && d2.valid && (ent == ENTW'(e)) && (busy || again || fill)) begin
                 ent_coming_r[e] <= (ent_coming_r[e] | fetch) & ~(d2.smask & {S{fill}});
-                ent_held[e]     <= (ent_held[e] | (d2.smask & {S{stay}})) & {S{~last}};
+                ent_held[e]     <= (ent_held[e] | holds) & {S{~last}};
                 ent_waiting[e]  <= ent_waiting[e] + CNTW'(stay) - CNTW'(again);
                 ent_valid[e]    <= ~last;
             end

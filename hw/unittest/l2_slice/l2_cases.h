@@ -337,16 +337,45 @@ private:
 // store-conditional, each trying until it has done its share.
 class LockGen : public Gen {
 public:
-  LockGen(const Slice& s, std::vector<uint64_t> lines, uint32_t threads, uint32_t rounds, uint64_t seed)
-    : lines_(std::move(lines)) {
+  // `together` threads in a row are one warp: its store-conditionals leave when
+  // all its load-reserveds are answered, and the other way round. Beside them
+  // the others go for the first line and nobody waits for them: `leave` threads
+  // load-reserve once and go, `spin` threads do it for ever and never store, as
+  // those that find a lock taken; both begin first. `busy` threads add for ever,
+  // `quit` threads go after one try. A thread that is `slow` pauses after each
+  // reply so many times as long as it waited for it.
+  struct Others { uint32_t leave = 0, spin = 0, busy = 0, quit = 0, slow = 0; };
+
+  LockGen(const Slice& s, std::vector<uint64_t> lines, uint32_t threads, uint32_t rounds, uint64_t seed, uint32_t together, Others o)
+    : lines_(std::move(lines)), first_(o.leave + o.spin) {
     Rng rng(seed);
-    for (uint32_t i = 0; i < threads; ++i) {
+    uint32_t others = first_ + o.busy + o.quit;
+    uint64_t adders = o.busy + o.quit + threads;
+    most_tries_ = 8 * adders * adders * rounds * (1 + o.slow);
+    for (uint32_t i = 0; i < others + threads; ++i) {
       Thread t;
-      t.side = (threads > 1) ? i % SIDES : XBAR;
-      t.sm = some_sm(s, t.side, rng);
+      uint32_t k = i - others;
+      if (i < others) {
+        t.warp = i;
+        t.needed = false;
+        t.adds = (i >= first_);
+        t.quits = (i >= first_ + o.busy);
+        t.left = (i < o.leave) ? 1 : ~0u;
+      } else {
+        t.warp = i - k % together;
+        t.size = together;
+        t.left = rounds;
+        t.slow = o.slow;
+      }
+      if (i > t.warp) {
+        t.side = threads_[t.warp].side;
+        t.sm = threads_[t.warp].sm;
+      } else {
+        t.side = (threads > 1) ? i / together % SIDES : XBAR;
+        t.sm = some_sm(s, t.side, rng);
+      }
       t.id = i;
-      t.left = rounds;
-      t.line = lines_[i % lines_.size()];
+      t.line = lines_[(i < others) ? 0 : (k + (others != 0)) % lines_.size()];
       threads_.push_back(t);
     }
     home_ = {s.self().part, s.self().index};
@@ -354,14 +383,34 @@ public:
 
   uint64_t tries = 0, added = 0;
 
+  // An addition costs everybody a few tries at most, a certain one's has to wait
+  // for as many of the others as there are.
+  bool gave_up() const { return tries > most_tries_; }
+
+  // Threads that did not get their share.
+  std::string starved() const {
+    uint64_t n = 0, least = ~uint64_t(0);
+    for (auto& t : threads_) {
+      if (t.needed && t.left != 0)
+        ++n, least = std::min(least, t.tries);
+    }
+    return std::to_string(n) + " threads do not get through, one tried " + std::to_string(least) + " times; "
+         + std::to_string(added) + " of " + std::to_string(tries) + " tries succeeded";
+  }
+
   bool finished() const override {
-    return std::all_of(threads_.begin(), threads_.end(), [](const Thread& t) { return t.left == 0; });
+    return this->gave_up() || std::all_of(threads_.begin(), threads_.end(), [](const Thread& t) { return !t.needed || t.left == 0; });
   }
 
   bool next(uint32_t side, Packet& p) override {
+    if (this->finished())
+      return false;
+    ++now_[side];
     for (uint32_t k = 0; k < threads_.size(); ++k) {
-      auto& t = threads_[(k + turn_) % threads_.size()];
-      if (t.side != side || t.waits || t.left == 0)
+      if (seen_ < first_ && (k + turn_[side]) % threads_.size() >= first_)
+        continue;
+      auto& t = threads_[(k + turn_[side]) % threads_.size()];
+      if (t.side != side || t.waits || t.asked || t.left == 0 || now_[side] < t.next)
         continue;
       auto& h = p.a.hdr;
       h.op = AT_RET;
@@ -376,8 +425,9 @@ public:
         p.a.mask.set(i);
       uint32_t v = t.value + 1;
       std::memcpy(p.a.data.data(), &v, 4);
-      t.waits = true;
-      turn_ = (turn_ + k + 1) % threads_.size();
+      t.waits = t.asked = true;
+      t.next = now_[side];
+      turn_[side] = (turn_[side] + k + 1) % threads_.size();
       return true;
     }
     return false;
@@ -388,26 +438,52 @@ public:
     uint32_t v;
     std::memcpy(&v, data.data(), 4);
     t.waits = false;
+    t.next = now_[t.side] + t.slow * (now_[t.side] - t.next);
+    if (!t.adds) {
+      seen_ += (seen_ < first_);
+      t.asked = false;
+      t.left -= (t.left == 1);
+      return;
+    }
     if (t.held) {
       ++tries;
+      ++t.tries;
       added += (v == 0);
-      t.left -= (v == 0);
+      t.left = t.quits ? 0 : t.left - (v == 0);
     }
     t.held = !t.held;
     t.value = v;
+    this->step(p.a.hdr.aux.warp * 32 + p.a.hdr.aux.thread);
   }
 
 private:
   struct Thread {
     uint32_t side = 0, id = 0, left = 0, value = 0;
-    uint64_t line = 0;
+    uint32_t warp = 0, size = 1;   // its first thread, and how many
+    uint64_t line = 0, tries = 0;
+    uint64_t next = 0;             // when it asked, then when it may again
+    uint32_t slow = 0;
     Node     sm;
-    bool     waits = false, held = false;
+    bool     needed = true, adds = true, quits = false;
+    bool     waits = false, asked = false, held = false;
   };
+
+  void step(uint32_t id) {
+    uint32_t from = threads_[id].warp, to = from + threads_[id].size;
+    for (uint32_t i = from; i < to; ++i) {
+      if (threads_[i].waits || (threads_[i].left != 0 && !threads_[i].asked))
+        return;
+    }
+    for (uint32_t i = from; i < to; ++i)
+      threads_[i].asked = false;
+  }
   std::vector<uint64_t> lines_;
   std::vector<Thread> threads_;
+  uint64_t most_tries_ = 0;
+  uint32_t first_, seen_ = 0;
   Home     home_;
-  uint32_t turn_ = 0;
+  uint32_t turn_[SIDES] = {};
+  uint64_t now_[SIDES] = {};
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -493,24 +569,50 @@ inline void run_random(Slice& s, Report& rep, uint64_t seed, double scale = 1) {
 
 // Every thread gets its counter up in the end; alone, at the first try.
 inline void run_locks(Slice& s, Report& rep, uint64_t seed) {
-  struct { uint32_t threads, lines, rounds; bool all; } runs[] = {{1, 1, 50, true}, {8, 8, 50, false}, {2, 1, 200, false}, {64, 4, 20, false}};
+  // Lines `near` each other share the place of a reservation.
+  struct Run { uint32_t threads, lines, rounds; bool all, near; uint32_t together; LockGen::Others o; };
+  std::vector<Run> runs = {
+    {1, 1, 50, true, false, 1, {}},     {8, 8, 50, false, false, 1, {}},     {2, 1, 200, false, false, 1, {}},
+    {64, 4, 20, false, false, 1, {}},   {256, 1, 1, false, false, 1, {}},    {32, 1, 4, false, false, 32, {}},
+    {512, 1, 1, false, false, 32, {}},  {1024, 1, 1, false, false, 32, {}},  {512, 2, 1, false, true, 32, {}},
+    {1, 1, 4, false, false, 1, {1, 0}}, {3, 1, 20, false, false, 1, {8, 0}}, {4, 1, 20, false, false, 1, {1, 0, 0, 16}},
+    {1, 1, 20, false, false, 1, {0, 1}}, {8, 1, 20, false, false, 1, {0, 8}}, {1, 2, 20, false, true, 1, {0, 1}},
+    {8, 2, 20, false, true, 1, {0, 8}}, {1, 2, 20, false, true, 1, {0, 0, 31}},
+    {2, 2, 20, false, true, 1, {1, 1, 8, 32}},
+    {4, 2, 20, false, true, 1, {0, 64, 16}},
+    // Everybody wants another line, and all of them have one place.
+    {64, 64, 4, false, true, 1, {}}, {256, 256, 1, false, true, 1, {}}, {512, 512, 1, false, true, 32, {}},
+    {200, 200, 2, false, true, 1, {4, 4, 4, 40}},
+  };
+  // A few that take turns in a fixed rhythm may always miss the same one.
+  for (uint32_t busy = 1; busy <= 9; ++busy)
+    runs.push_back({1, 2, 20, false, true, 1, {0, 0, busy}});
+  for (uint32_t busy : {1, 2, 3, 8, 32}) {
+    for (uint32_t slow : {1, 4, 16})
+      runs.push_back({1, 2, 10, false, true, 1, {0, 0, busy, 0, slow}});
+  }
   for (auto& r : runs) {
-    rep.where = "locks, " + std::to_string(r.threads) + " threads on " + std::to_string(r.lines) + " lines";
+    auto some = [](uint32_t n, const char* what) { return n ? ", " + std::to_string(n) + what : std::string(); };
+    rep.where = "locks, " + std::to_string(r.threads) + " threads on " + std::to_string(r.lines) + (r.near ? " lines of one set" : " lines")
+              + (r.together > 1 ? ", in warps" : "") + some(r.o.leave, " have left") + some(r.o.spin, " only reserve")
+              + some(r.o.busy, " never stop") + some(r.o.quit, " try once") + some(r.o.slow, " times slower");
     Bench b(s, rep, seed);
     b.env.mem_latency = 20;
-    auto lines = Lines(s, seed).some(r.lines);
+    auto lines = r.near ? Lines(s, seed).in_sets(1, r.lines) : Lines(s, seed).some(r.lines);
     uint64_t before = 0, after = 0;
     auto word = [&](uint64_t l) { uint32_t v; std::memcpy(&v, b.golden.mem.at(l).data(), 4); return v; };
     for (uint64_t l : lines)
       before += word(l);
-    LockGen g(s, lines, r.threads, r.rounds, seed);
+    LockGen g(s, lines, r.threads, r.rounds, seed, r.together, r.o);
     if (!b.run(g))
+      continue;
+    if (!rep.check(!g.gave_up(), g.starved()))
       continue;
     for (uint64_t l : lines)
       after += word(l);
-    rep.check(uint32_t(after - before) == r.threads * r.rounds, "the counters are wrong");
+    rep.check(uint32_t(after - before) == uint32_t(g.added), "the counters are wrong");
     rep.check(!r.all || g.tries == g.added, "a store-conditional failed though nobody else was there");
-    std::printf("%-40s %llu tries for %llu additions\n", rep.where.c_str(), (unsigned long long)g.tries, (unsigned long long)g.added);
+    std::printf("%-62s %llu tries for %llu additions\n", rep.where.c_str(), (unsigned long long)g.tries, (unsigned long long)g.added);
   }
 }
 
@@ -609,6 +711,58 @@ inline void run_behind_store(Slice& s, Report& rep, uint64_t seed) {
     }
     b.run(g);
     flush_and_compare(s, b, pool);
+  }
+}
+
+// A miss reads the rest of its block too: what comes next to the block sends
+// nothing to memory, also while the block is on its way. A sector that was
+// written before is not read, and one that is written meanwhile keeps its value.
+inline void run_blocks(Slice& s, Report& rep, uint64_t seed) {
+  rep.where = "blocks";
+  const uint32_t bytes = s.fetch_bytes(), per = bytes / SECTOR_SIZE;
+  enum Rest { LATER, AT_ONCE, SOON, STORED_AT_ONCE, WRITTEN };
+  const uint32_t soon = 70;           // packets later, when one of two sectors may have come
+  for (uint32_t latency : {0, 3, 20, 100}) {
+    for (uint32_t rest : {LATER, AT_ONCE, SOON, STORED_AT_ONCE, WRITTEN}) {
+      Bench b(s, rep, seed);
+      b.env.mem_latency = latency;
+      b.env.mem_jitter = (rest == SOON) ? latency : 0;
+      ListGen g(s);
+      Lines lines(s, seed);
+      std::vector<uint64_t> pool;
+      std::vector<uint32_t> block;
+      uint64_t want = 0;
+      const uint32_t n = 240;
+      auto other = [&](uint32_t i) { return block[i] & ~(1u << (i % SECTORS)); };
+      for (uint32_t i = 0; i < n; ++i) {
+        pool.push_back(lines.fresh());
+        block.push_back(((1u << per) - 1) << (i % SECTORS / per * per));
+        if (rest == WRITTEN && other(i))
+          g.add(XBAR, WR, pool[i], other(i));
+      }
+      b.run(g);
+      for (uint32_t i = 0; i < n; ++i) {
+        uint32_t one = 1u << (i % SECTORS);
+        if (i % 3 == 2) {
+          g.add(XBAR, WR, pool[i], one).a.mask = byte_mask(one, BYTES_RUN, 4, 11);
+        } else {
+          g.add(XBAR, i % 3 ? AT_RET : RD, pool[i], one);
+        }
+        if (rest == AT_ONCE && other(i))
+          g.add(i % 2 ? LINK : XBAR, RD, pool[i], other(i));
+        if (rest == SOON && i >= soon && other(i - soon))
+          g.add(XBAR, RD, pool[i - soon], other(i - soon));
+        if (rest == STORED_AT_ONCE && other(i))
+          g.add(XBAR, WR, pool[i], other(i));
+        want += (rest == WRITTEN) ? SECTOR_SIZE : bytes;
+      }
+      b.run(g);
+      for (uint32_t i = 0; i < n; ++i)
+        g.add(XBAR, RD, pool[i], block[i]);
+      b.run(g);
+      rep.check(b.count.mem_rd == want, "memory sent " + std::to_string(b.count.mem_rd) + " bytes, not " + std::to_string(want));
+      flush_and_compare(s, b, pool);
+    }
   }
 }
 
@@ -1110,6 +1264,7 @@ inline void run_all(Slice& s, Report& rep, uint64_t seed) {
   run_blocked_link(s, rep, seed);
   run_behind_waiting(s, rep, seed);
   run_behind_store(s, rep, seed);
+  run_blocks(s, rep, seed);
   run_victim_again(s, rep, seed);
   run_few_reads(s, rep, seed);
   run_many_io(s, rep, seed);

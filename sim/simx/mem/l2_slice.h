@@ -18,6 +18,7 @@
 // same requests in the same cycles. It holds the data.
 
 #include "l2_decide.h"
+#include "l2_reserve.h"
 
 #include <VX_config.h>
 #include <l2_ports.h>
@@ -48,6 +49,7 @@ struct L2Config {
   uint32_t fences       = VX_CFG_L2_SLICE_FENCES;
   uint32_t stations     = VX_CFG_L2_SLICE_STATIONS;     // reservations per lane
   uint32_t mem_bytes    = VX_CFG_L2_SLICE_MEM_BYTES;    // memory port
+  uint32_t fetch_bytes  = VX_CFG_L2_SLICE_FETCH_BYTES;  // block that a miss reads
   uint32_t set_hash     = VX_CFG_HASH_L2_SET;           // l2_ref::SetHash::Func
   // latency of a memory and cycles between its accesses, apart
   uint32_t tag_latency  = VX_CFG_L2_SLICE_TAG_LATENCY,  tag_interval  = VX_CFG_L2_SLICE_TAG_INTERVAL;
@@ -113,7 +115,6 @@ private:
   struct Beat    { bool valid = false, waits = false; uint32_t ent = 0, smask = 0, left = 0; l2_ports::Line data{}; };
   struct Line    { uint64_t addr = 0; uint32_t smask = 0, left = 0; l2_ports::Line data{}; };
   struct Fetch   { uint64_t addr; uint32_t smask, ent; };
-  struct Station { bool valid = false; uint64_t addr = 0, hart = 0; uint32_t credit = 0; };
 
   // Places taken or booked, as a register shows them to those who book.
   struct Books {
@@ -147,7 +148,7 @@ private:
     uint32_t line_in = 0, line_out = 0; // counts
     bool     line_new = false;          // the last one came a cycle ago, its address comes now
     std::deque<Fetch> fetches;
-    std::vector<Station> stations;
+    vortex::L2Reserve reserve;
     std::deque<Access> bank[SECTORS];
     uint32_t bank_turn = 0;
     int      held[SIDES] = {-1, -1};    // reply slots

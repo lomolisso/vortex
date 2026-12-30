@@ -171,7 +171,7 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     ///////////////////////////////////////////////////////////////////////////
     // Admission
 
-    wire look_ready;
+    wire look_ready, look_go;
 
     wire fill_go = fill_valid && ~(| (fill_smask & bank_full));
 
@@ -235,7 +235,7 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     wire request_go = request_ok && (| may_look);
     l2_req_t request;
     assign request  = heads[side][0];
-    wire look_go    = request_go && ~request.mark;
+    assign look_go  = request_go && ~request.mark;
 
     assign queue_pop = 2'(request_go) << side;
     assign fill_take = fill_go;
@@ -388,55 +388,24 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     // that has to wait: its store is acknowledged and its reservation settled
     // now.
 
-    localparam STATW  = `LOG2UP(L2_STATIONS);
-    localparam CREDIT = 6'd63;  // times a hart keeps its reservation against others
+    localparam STATW = `LOG2UP(L2_STATIONS);
+    wire sc_fail;
 
-    typedef struct packed {
-        logic                      valid;
-        logic [NOC_ADDR_WIDTH-1:0] addr;
-        logic [L2_HARTW-1:0]       hart;
-        logic [5:0]                credit;
-    } station_t;
-
-    station_t [L2_STATIONS-1:0] stations;
-    station_t station, station_n;
-    logic sc_fail;
-
-    wire [STATW-1:0] station_at = (L2_STATIONS == 1) ? '0 : STATW'(out_set);
-    assign station = stations[station_at];
-
-    wire is_lr = op.rest.atomic && (op.rest.aop == 5'(AMO_OP_LR));
-    wire is_sc = op.rest.atomic && (op.rest.aop == 5'(AMO_OP_SC));
-    wire same_line = station.valid && (station.addr == out_addr);
-    wire same_hart = same_line && (station.hart == op.hart);
-
-    always @(*) begin
-        station_n = station;
-        sc_fail   = 1'b0;
-        if (is_lr) begin
-            if (~station.valid || same_hart || (station.credit == '0)) begin
-                station_n = {1'b1, out_addr, op.hart, CREDIT};
-            end else begin
-                station_n.credit = station.credit - 6'd1;
-            end
-        end else if (is_sc) begin
-            sc_fail = ~same_hart;
-            station_n.valid = station.valid && ~same_hart;
-        end else begin
-            station_n.valid = station.valid && ~same_line;
-        end
-    end
-
-    always @(posedge clk) begin
-        if (look && (op.store || op.rest.atomic)) begin
-            stations[station_at] <= station_n;
-        end
-        if (reset) begin
-            for (integer i = 0; i < L2_STATIONS; ++i) begin
-                stations[i].valid <= 1'b0;
-            end
-        end
-    end
+    VX_l2_reserve #(
+        .HARTW    (L2_HARTW),
+        .ADDRW    (NOC_ADDR_WIDTH),
+        .STATIONS (L2_STATIONS)
+    ) reserve (
+        .clk     (clk),
+        .reset   (reset),
+        .valid   (look && (op.store || op.rest.atomic)),
+        .is_lr   (op.rest.atomic && (op.rest.aop == 5'(AMO_OP_LR))),
+        .is_sc   (op.rest.atomic && (op.rest.aop == 5'(AMO_OP_SC))),
+        .at      ((L2_STATIONS == 1) ? '0 : STATW'(out_set)),
+        .addr    (out_addr),
+        .hart    (op.hart),
+        .sc_fail (sc_fail)
+    );
 
     l2_rest_t rest;
     always @(*) begin
@@ -667,7 +636,8 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
             end
         end
         // One that has just sent a request shows its next one a cycle later.
-        assign list_ready[e] = list_some[e] && ~(| (list_head[e].info.smask & ent_coming[e])) && ~leaves;
+        // A request waits for whole blocks: with the last one the entry ends.
+        assign list_ready[e] = list_some[e] && ~(| (l2_fetch_blocks(list_head[e].info.smask) & ent_coming[e])) && ~leaves;
     end
 
     always @(posedge clk) begin

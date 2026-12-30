@@ -126,6 +126,7 @@ public:
   virtual Shape    shape() const = 0;
   virtual Node     self() const = 0;
   virtual uint32_t mem_bytes() const = 0;             // width of the memory port
+  virtual uint32_t fetch_bytes() const = 0;           // block that a miss reads
   virtual uint32_t set_of(uint64_t line) const = 0;
   virtual uint32_t sets() const = 0;
   virtual uint32_t ways() const = 0;

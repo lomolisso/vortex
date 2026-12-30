@@ -81,6 +81,12 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     if (L2_RECORDS < L2_ENTRIES) begin : g_bad_records
         VX_l2_slice_needs_a_record_per_miss_entry refused ();
     end
+    if (N > 16 || L2_GROUPS > 8) begin : g_bad_size
+        VX_l2_slice_has_at_most_16_lanes_and_8_groups refused ();
+    end
+    if (L2_RECORDS < 4) begin : g_bad_record_banks
+        VX_l2_slice_needs_two_records_per_bank refused ();
+    end
     `STATIC_ASSERT(!`VX_CFG_L2_SLICE_RATED || (L2_SLOTS >= `VX_CFG_L2_SLICE_HOLD), ("too few reply places for a reply per cycle"))
 
     // every reply here is one flit
