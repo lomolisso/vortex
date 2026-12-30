@@ -78,6 +78,17 @@ tests:
   shape:
     cores: 2
     l2cache: true
+# A global barrier of a cluster with one core still goes through the cluster's barrier unit.
+- id: gbar-retire-1c
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: gbar_retire
+  shape: {cores: 1, l2cache: true}
+- id: gbar-phase-1c
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: gbar_phase
+  shape: {cores: 1, l2cache: true}
 - id: gbar-phase-1
   shape: {cores: 2, l2cache: true}
   via: blackbox
@@ -90,9 +101,7 @@ tests:
   drivers:
   - xrt
   app: gbar_phase
-# SimX<->rtlsim cycle parity on the multi-core global barrier. Until this case
-# existed the gate could not observe the gbar path at all: every other parity
-# case is single-core, so USE_GBAR is 0 and the request queue is not built.
+# SimX<->rtlsim cycle parity on the multi-core global barrier.
 #
 # async_gbarrier, not gbar_phase: the parity vehicle has to be long enough that
 # a fixed modelling offset does not dominate it. gbar_phase is a 248-instruction

@@ -217,7 +217,7 @@ public:
     this->clear();
     tick_ = sim_.reset(tick_);
     st = Stats();
-    bool global = (NCC > 1) && (o.rounds > 0);
+    bool global = (o.rounds > 0);
 
     while (true) {
       // new events
@@ -1506,11 +1506,9 @@ static bool c_mix(Sim& sim, uint64_t& tick, uint32_t seed) {
         pg.push_back(cop(C_LBAR, s));
       }
     }
-    if (NCC > 1) {
-      for (uint32_t r = 0; r < 12; ++r) {
-        sc.prog[c][0].push_back(cop(C_DELAY, 0, rng() % 20));
-        sc.prog[c][0].push_back(cop(C_GLOBAL));
-      }
+    for (uint32_t r = 0; r < 12; ++r) {
+      sc.prog[c][0].push_back(cop(C_DELAY, 0, rng() % 20));
+      sc.prog[c][0].push_back(cop(C_GLOBAL));
     }
   }
   sc.done_events = 60;
@@ -1520,7 +1518,7 @@ static bool c_mix(Sim& sim, uint64_t& tick, uint32_t seed) {
   CBench b(sim, tick, seed);
   CStats st;
   bool ok = b.run(sc, st);
-  if (ok && (st.collisions == 0 || (NCC > 1 && st.rsp_stalls == 0) || st.rel_under_req == 0)) {
+  if (ok && (st.collisions == 0 || st.rsp_stalls == 0 || st.rel_under_req == 0)) {
     std::printf("FAIL mix: %u collisions, %lu response stalls, %u releases taken under a request; the schedule must"
                 " produce each\n", st.collisions, (unsigned long)st.rsp_stalls, st.rel_under_req);
     ok = false;
@@ -1835,7 +1833,7 @@ int main(int argc, char** argv) {
   ok = r && ok;
 
   // Done events colliding with global barrier rounds, under response stalls.
-  if (NCC > 1) {
+  {
     Opts mix;
     mix.events_per_core = 300;
     mix.rounds = 60;
@@ -1852,8 +1850,6 @@ int main(int argc, char** argv) {
                 " %lu cycles: %s\n", st.delivered, st.releases, mix.rounds, st.collisions,
                 (unsigned long)st.rsp_stalls, (unsigned long)st.cycles, r ? "ok" : "FAILED");
     ok = r && ok;
-  } else {
-    std::printf("barriers and done events: one core has no global barriers, skipped\n");
   }
 
   // Cluster barriers.

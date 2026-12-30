@@ -61,7 +61,6 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     localparam EVENT_WIDTH = `CLOG2(`VX_CFG_MAX_BAR_EVENTS + 1);
     localparam BAR_STATEW = `VX_CFG_NUM_WARPS + NW_WIDTH + EVENT_WIDTH;
     localparam GBAR_REQW = NB_WIDTH + NC_WIDTH;
-    localparam USE_GBAR = (`VX_CFG_NUM_CORES > 1);
 
     logic [`VX_CFG_NUM_WARPS-1:0] mask_r, mask_n;
     logic [NW_WIDTH-1:0]   count_r, count_n;
@@ -83,7 +82,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     // A cluster-barrier release touches no store port, so it is taken in any cycle.
     wire gbar_rsp_ready = ~req_valid | gbar_bus_if.rsp_data.kind;
     wire gbar_rsp_fire = gbar_bus_if.rsp_valid && gbar_rsp_ready;
-    wire gbar_rsp_apply = USE_GBAR && gbar_rsp_fire && ~gbar_bus_if.rsp_data.kind && gbar_pending_r[gbar_bus_if.rsp_data.id];
+    wire gbar_rsp_apply = gbar_rsp_fire && ~gbar_bus_if.rsp_data.kind && gbar_pending_r[gbar_bus_if.rsp_data.id];
 
     wire [`VX_CFG_NUM_WARPS-1:0] wait_mask = ((`VX_CFG_NUM_WARPS)'(1) << req_wid) | mask_r;
     wire [NW_WIDTH-1:0] next_count  = count_r + NW_WIDTH'(1);
@@ -157,63 +156,61 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
                 end
             end
         end
-        if (USE_GBAR) begin
-            // global barrier scheduling
-            if (req_valid && req_data.is_global) begin
-                if (req_data.is_event) begin
-                    // event tracking
-                    if (req_data.phase) begin
-                        // expect_tx(N): add (size_m1 + 1)
-                        events_n = events_r + EVENT_WIDTH'(req_data.size_m1) + EVENT_WIDTH'(1);
-                    end else begin
-                        events_n = events_r - EVENT_WIDTH'(1);
-                    end
-                    // unlock warps if decrementing event to 0 and all warps have arrived
-                    if ((req_data.phase == 0) && (events_r == EVENT_WIDTH'(1)) && gbar_arrivals_done) begin
-                        mask_n = '0;
-                        gbar_enqueue = 1; // notify global barrier
-                        gbar_enqueue_id = req_data.id;
-                        gbar_enqueue_size_m1 = NC_WIDTH'(count_r); // was saved in barrier_arrive
-                    end
-                end else if (req_data.is_arrive) begin
-                    // barrier arrival
-                    count_n = NW_WIDTH'(req_data.size_m1); // store participating number of cores
-                    if (req_data.is_sync) begin
-                        gbar_waiters_n[req_data.id][req_wid] = 1;
-                    end
-                    if (gbar_last_arrival && events_r == 0) begin
-                        mask_n = '0;
-                        gbar_enqueue = 1; // notify global barrier
-                        gbar_enqueue_id = req_data.id;
-                        gbar_enqueue_size_m1 = NC_WIDTH'(req_data.size_m1);
-                    end else begin
-                        // Add arriving warp to arrival mask
-                        mask_n = wait_mask;
-                    end
+        // global barrier scheduling
+        if (req_valid && req_data.is_global) begin
+            if (req_data.is_event) begin
+                // event tracking
+                if (req_data.phase) begin
+                    // expect_tx(N): add (size_m1 + 1)
+                    events_n = events_r + EVENT_WIDTH'(req_data.size_m1) + EVENT_WIDTH'(1);
                 end else begin
-                    // barrier waiting
-                    if (req_data.phase != phase_r) begin
-                        unlock_valid_n = 1; // release warp
-                        unlock_mask_n = (`VX_CFG_NUM_WARPS)'(1) << req_wid;
-                    end else begin
-                        // add warp to wait list
-                        gbar_waiters_n[req_data.id][req_wid] = 1;
-                    end
+                    events_n = events_r - EVENT_WIDTH'(1);
+                end
+                // unlock warps if decrementing event to 0 and all warps have arrived
+                if ((req_data.phase == 0) && (events_r == EVENT_WIDTH'(1)) && gbar_arrivals_done) begin
+                    mask_n = '0;
+                    gbar_enqueue = 1; // notify global barrier
+                    gbar_enqueue_id = req_data.id;
+                    gbar_enqueue_size_m1 = NC_WIDTH'(count_r); // was saved in barrier_arrive
+                end
+            end else if (req_data.is_arrive) begin
+                // barrier arrival
+                count_n = NW_WIDTH'(req_data.size_m1); // store participating number of cores
+                if (req_data.is_sync) begin
+                    gbar_waiters_n[req_data.id][req_wid] = 1;
+                end
+                if (gbar_last_arrival && events_r == 0) begin
+                    mask_n = '0;
+                    gbar_enqueue = 1; // notify global barrier
+                    gbar_enqueue_id = req_data.id;
+                    gbar_enqueue_size_m1 = NC_WIDTH'(req_data.size_m1);
+                end else begin
+                    // Add arriving warp to arrival mask
+                    mask_n = wait_mask;
+                end
+            end else begin
+                // barrier waiting
+                if (req_data.phase != phase_r) begin
+                    unlock_valid_n = 1; // release warp
+                    unlock_mask_n = (`VX_CFG_NUM_WARPS)'(1) << req_wid;
+                end else begin
+                    // add warp to wait list
+                    gbar_waiters_n[req_data.id][req_wid] = 1;
                 end
             end
+        end
 
-            // global barrier response handling
-            if (gbar_rsp_apply) begin
-                unlock_valid_n = (gbar_waiters_r[gbar_bus_if.rsp_data.id] != '0);
-                unlock_mask_n = gbar_waiters_r[gbar_bus_if.rsp_data.id];
-                gbar_waiters_n[gbar_bus_if.rsp_data.id] = '0;
-                gbar_pending_n[gbar_bus_if.rsp_data.id] = 0;
-            end
+        // global barrier response handling
+        if (gbar_rsp_apply) begin
+            unlock_valid_n = (gbar_waiters_r[gbar_bus_if.rsp_data.id] != '0);
+            unlock_mask_n = gbar_waiters_r[gbar_bus_if.rsp_data.id];
+            gbar_waiters_n[gbar_bus_if.rsp_data.id] = '0;
+            gbar_pending_n[gbar_bus_if.rsp_data.id] = 0;
+        end
 
-            if (gbar_enqueue) begin
-                gbar_pending_n[gbar_enqueue_id] = 1;
-                gbar_pending_phase_n[gbar_enqueue_id] = phase_r;
-            end
+        if (gbar_enqueue) begin
+            gbar_pending_n[gbar_enqueue_id] = 1;
+            gbar_pending_phase_n[gbar_enqueue_id] = phase_r;
         end
     end
 
@@ -487,10 +484,10 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     end
 
     // CTA_DONE events and cluster-barrier arrivals share the global-barrier
-    // request queue, so it exists even at one core and each core's events leave
-    // in order. A barrier holds at most one entry per id, a slot at most one
-    // cluster-barrier arrival, and a done event enters only below NUM_WARPS
-    // entries, so the queue never overflows.
+    // request queue, so each core's events leave in order. A barrier holds at
+    // most one entry per id, a slot at most one cluster-barrier arrival, and a
+    // done event enters only below NUM_WARPS entries, so the queue never
+    // overflows.
     if (1) begin : g_gbar
 
         localparam GQ_DATAW = 2 + GANG_ID_W + 1 + NW_WIDTH + GBAR_REQW;
@@ -547,8 +544,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
         assign {gbar_bus_if.req_data.kind, gbar_bus_if.req_data.gang_id, gbar_bus_if.req_data.epoch,
                 gbar_bus_if.req_data.slot, gbar_bus_if.req_data.id, gbar_bus_if.req_data.size_m1} = req_queue_data;
         assign gbar_bus_if.req_data.core_id = NC_WIDTH'(CORE_ID % `VX_CFG_NUM_CORES);
-        // at one core no global barrier ever answers
-        assign gbar_bus_if.rsp_ready        = USE_GBAR ? gbar_rsp_ready : 1'b1;
+        assign gbar_bus_if.rsp_ready        = gbar_rsp_ready;
         // the event's core is this one, sent as core_id; its arrival bit travels as size_m1
         `UNUSED_VAR (cta_done_data.core)
         `UNUSED_VAR (cta_done_data.arrived)
@@ -564,11 +560,11 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
             `TRACE(2, ("%t: %s req: wid=%0d, bar_id=%0d, is_global=%b, is_event=%b, is_arrive=%b, is_sync=%b, phase=%b, size_m1=%0d\n",
                 $time, INSTANCE_ID, req_wid, req_data.id, req_data.is_global, req_data.is_event, req_data.is_arrive, req_data.is_sync, req_data.phase, req_data.size_m1))
         end
-        if (USE_GBAR && gbar_bus_if.req_valid && gbar_bus_if.req_ready) begin
+        if (gbar_bus_if.req_valid && gbar_bus_if.req_ready) begin
             `TRACE(2, ("%t: %s global-req: bar_id=%0d, size_m1=%0d\n",
                 $time, INSTANCE_ID, gbar_bus_if.req_data.id, gbar_bus_if.req_data.size_m1))
         end
-        if (USE_GBAR && gbar_bus_if.rsp_valid && gbar_rsp_ready) begin
+        if (gbar_bus_if.rsp_valid && gbar_rsp_ready) begin
             `TRACE(2, ("%t: %s global-rsp: bar_id=%0d\n",
                 $time, INSTANCE_ID, gbar_bus_if.rsp_data.id))
         end
