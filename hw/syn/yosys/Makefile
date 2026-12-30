@@ -76,6 +76,11 @@ PREFIX ?= build
 SDC_FILE ?= $(SRC_DIR)/project.sdc
 DUT_FILELIST ?=
 
+# VX_clockgate_asic with the PDK's integrated clock-gating cell, so STA checks the gates.
+# Empty: a design with a clock gate stops.
+ICG_MAP ?= $(LIB_DIR)/icg/$(PDK).v
+MAPPED_NETLIST = $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY)_mapped.v
+
 TB_TOP ?= tb
 TB_FILELIST ?=
 SIM_ARGS ?=
@@ -234,6 +239,7 @@ synthesis: $(SYN_SRC_DEPS) $(SYN_LIB_DEPS) | $(BUILD_DIR)
 	SRC_FILE=$(SYN_SRC_FILE) \
 	SDC_FILE=$(SDC_FILE) \
 	BB_MODULES="$(BB_MODULES)" \
+	ICG_MAP="$(ICG_MAP)" \
 	PDK=$(PDK) \
 	$(SYN_LIB_ENV) \
 	TOOL_DIR=$(SCRIPT_DIR) \
@@ -245,6 +251,7 @@ techmap: $(SYN_SRC_DEPS) $(SYN_LIB_DEPS) | $(BUILD_DIR)
 	SRC_FILE=$(SYN_SRC_FILE) \
 	SDC_FILE=$(SDC_FILE) \
 	BB_MODULES="$(BB_MODULES)" \
+	ICG_MAP="$(ICG_MAP)" \
 	CLOCK_FREQ=$(CLOCK_FREQ) \
 	DFF_DONT_USE="$(DFF_DONT_USE)" \
 	ABC_DRIVER_CELL=$(ABC_DRIVER_CELL) \
@@ -262,6 +269,7 @@ timing: $(SYN_SRC_DEPS) $(SYN_LIB_DEPS) | $(BUILD_DIR)
 	SRC_FILE=$(SYN_SRC_FILE) \
 	SDC_FILE=$(SDC_FILE) \
 	BB_MODULES="$(BB_MODULES)" \
+	ICG_MAP="$(ICG_MAP)" \
 	CLOCK_FREQ=$(CLOCK_FREQ) \
 	DELAY_UNC=$(DELAY_UNC) \
 	DELAY_IO=$(DELAY_IO) \
@@ -289,22 +297,24 @@ gate-sim: techmap asap7-models
 		-Wno-fatal -Wno-SPECIFYIGN \
 		--top-module $(TB_TOP) --Mdir $(abspath $(BUILD_DIR)/gate_obj) \
 		$(GATE_SIM_FLAGS) $(ASAP7_CELL_MODELS) \
-		$(abspath $(BUILD_DIR)/out/$(TOP_LEVEL_ENTITY)_mapped.v) -f $(abspath $(TB_FILELIST))
+		$(abspath $(MAPPED_NETLIST)) -f $(abspath $(TB_FILELIST))
 	cd $(BUILD_DIR); ./gate_obj/V$(TB_TOP) $(SIM_ARGS)
 	@test -s $(BUILD_DIR)/$(GATE_SAIF_RAW) || { \
 		echo "ERROR: $(BUILD_DIR)/$(GATE_SAIF_RAW) was not produced; the testbench must call \$$dumpfile(\"$(GATE_SAIF_RAW)\") and \$$dumpvars" >&2; exit 1; }
 
 gate-saif: gate-sim
 	$(SCRIPT_DIR)/saif_filter.py --instance $(GATE_DUT_INSTANCE) \
-		--top $(TOP_LEVEL_ENTITY) --rename-root \
+		--top $(TOP_LEVEL_ENTITY) --rename-root --ranges $(MAPPED_NETLIST) \
 		-o $(GATE_SAIF) $(BUILD_DIR)/$(GATE_SAIF_RAW)
 	@echo "Gate-level SAIF: $(GATE_SAIF)"
 
-normalize-saif:
+# The SAIF is written for this build's mapped netlist: its top ports get their
+# declared bit indices back (Verilator writes every vector from bit 0).
+normalize-saif: techmap
 	@if [ -z "$(SAIF_RAW)" ] || [ -z "$(SAIF_INSTANCE)" ] || [ -z "$(SAIF_FILE)" ]; then \
 		echo "ERROR: SAIF_RAW, SAIF_INSTANCE, and SAIF_FILE are required" >&2; exit 1; fi
 	$(SCRIPT_DIR)/saif_filter.py --instance $(SAIF_INSTANCE) \
-		--top $(TOP_LEVEL_ENTITY) --rename-root -o $(SAIF_FILE) $(SAIF_RAW)
+		--top $(TOP_LEVEL_ENTITY) --rename-root --ranges $(MAPPED_NETLIST) -o $(SAIF_FILE) $(SAIF_RAW)
 
 clean:
 	$(RMDIR) $(BUILD_DIR)

@@ -108,7 +108,7 @@ def read(tables, backend):
 
 
 def no_macros(backend, out):
-    for path in glob.glob(os.path.join(NO_MEM, '*.v')):
+    for path in glob.glob(os.path.join(NO_MEM, '*ram*.v')):
         with open(path) as f:
             text = f.read()
         if backend == 'estimate':

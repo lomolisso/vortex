@@ -67,6 +67,12 @@ $(info [Make] Using library $(LIB_NAME))
 DEFAULT_LIB := $(LIB_DIR)/NanGate_15nm_OCL.db
 SYN_LIB_ENV := $(if $(LIB_TGT),LIB_TGT=$(LIB_TGT),$(if $(LIB_ROOT),LIB_ROOT=$(LIB_ROOT),LIB_TGT=$(DEFAULT_LIB)))
 
+# Library cell behind VX_clockgate. A library without one, or another one in LIB_TGT, stops a design with a clock gate:
+# the reference stays unresolved (LINK-5).
+ASAP7_ICG   := asap7
+DEFAULT_ICG := nangate15
+ICG_MAP ?= $(if $($(LIB_TYPE)_ICG),$(LIB_DIR)/icg/$($(LIB_TYPE)_ICG).v)
+
 TOP_LEVEL_ENTITY ?= Vortex
 PREFIX ?= build
 
@@ -178,7 +184,7 @@ RAM_STAMP := $(BUILD_DIR)/ram_backend.txt
 $(RAM_STAMP): FORCE
 	$(if $(filter $(RAM_BACKENDS),$(RAM_BACKEND)),,$(error RAM_BACKEND="$(RAM_BACKEND)": say what the memories become, one of: $(RAM_BACKENDS)))
 	@mkdir -p $(@D)
-	@{ echo $(RAM_BACKEND); cat $(RAM_TABLES) $(RAM_TABLE_PY) $(LIB_DIR)/no_mem/*.v; } > $@.new
+	@{ echo $(RAM_BACKEND); cat $(RAM_TABLES) $(RAM_TABLE_PY) $(LIB_DIR)/no_mem/*.v $(ICG_MAP); } > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
 gen-sources: $(BUILD_DIR)/sources.txt
@@ -186,6 +192,7 @@ $(BUILD_DIR)/sources.txt: $(RAM_STAMP)
 	$(RMDIR) $@ $(BUILD_DIR)/src $(BUILD_DIR)/WORK
 	$(SCRIPT_DIR)/gen_sources.sh -P -K $(CFLAGS) -C$(BUILD_DIR)/src -O$@.new
 	$(RAM_TABLE) gen --backend $(RAM_BACKEND) --out $(BUILD_DIR)/src $(RAM_TABLES)
+	$(if $(ICG_MAP),cp $(ICG_MAP) $(BUILD_DIR)/src/VX_clockgate_asic.v)
 	mv $@.new $@
 
 # Compares the mapped netlist's macros with the table.

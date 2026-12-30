@@ -79,6 +79,8 @@ last "RAM_BACKEND=flops: 2 memory arrays with 33280 bits became flip-flops"
 expect 0    "the same folder, now an estimate"            synthesis-estsram
 called "backend=estimate libs= bb=VX_dp_ram_asic,VX_sp_ram_asic,VX_ram_array made=estimate"
 last "RAM_BACKEND=estimate: 1 memory arrays with 16896 bits became flip-flops"
+expect 0    "an estimate, no clock-gate cell"             synthesis-estsram ICG_MAP=
+grep -q "VX_clockgate_has_no_library_cell" "$out/dc_chk/src/VX_clockgate_asic.v"; say $? "  only memories lose their contents: a clock gate still stops DC"
 expect 0    "the same folder, flip-flops by target"       synthesis-nosram
 called "backend=flops libs= bb= made=flops"
 last "2 memory arrays with 33280 bits became flip-flops"

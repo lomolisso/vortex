@@ -16,10 +16,10 @@
 // VX_clockgate — Inference-based integrated clock gating (ICG)
 //
 // Portable across ASIC and FPGA tool flows:
-//   • Synopsys DC  : infers a library ICG cell (e.g. CKLNQD1)
+//   • ASIC         : instantiates the library's cell (hw/syn/libs/icg); a build without one stops
 //   • Vivado       : pushes enable into downstream flop CE pins
 //   • Quartus      : same CE-push-down optimisation
-//   • Yosys        : keeps behavioural model for simulation
+//   • Simulation   : behavioural latch and AND
 //
 // The latch is transparent while clk_in is low, so en_latched can
 // only transition during the low phase. This guarantees clk_out is
@@ -33,6 +33,14 @@ module VX_clockgate (
     output wire clk_out    // gated clock output
 );
 
+`ifdef ASIC
+    // The PDK's own cell (hw/syn/libs/icg): a gate built of a latch and an AND is not checked for glitches.
+    VX_clockgate_asic icg (
+        .clk_in  (clk_in),
+        .en      (en),
+        .clk_out (clk_out)
+    );
+`else
     // Negative-level latch: capture enable while clock is low
     // to prevent glitches on the gated clock.
 
@@ -46,6 +54,7 @@ module VX_clockgate (
 
     // Gated clock: rises only when the latched enable is asserted.
     assign clk_out = clk_in & en_latched;
+`endif
 
 endmodule
 

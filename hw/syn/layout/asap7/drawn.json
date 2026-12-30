@@ -1,0 +1,8 @@
+{
+ "source": "2026-12-29: simulated from the layout of the macros with extracted wires, partial; slowest wires + 5 %; ff only for hold: 0.77 V 0 C, 512x32, nominal wires and no margin, because early data is what fails; the macros are not qualified there. tt = 0.7 V 25 C, ss = 0.63 V 100 C. ps. tt and the 512x256: first and last bits only. Setup, hold, pin loads and energy are assumed (hw/syn/sram/asap7/sram.json).",
+ "corners": {"tt": [0.7, 25], "ss": [0.63, 100], "ff": [0.77, 0]},
+ "macros": {
+  "sram_512x32_1rw_w4": {"cell": "asram_512x32_m8", "lef": "asram_512x32_m8.lef", "words": 512, "bits": 32, "mask_bits": 8, "tt": {"access": 404, "cycle": 553}, "ss": {"access": 589, "cycle": 810}, "ff": {"access": 252, "cycle": 340}},
+  "sram_512x256_1rw_w32": {"cell": "asram_512x256_m8", "lef": "asram_512x256_m8.lef", "words": 512, "bits": 256, "mask_bits": 8, "tt": {"access": 440, "cycle": 555}, "ss": {"access": 624, "cycle": 810}}
+ }
+}

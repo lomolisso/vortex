@@ -141,8 +141,23 @@
 
 `else // SYNTHESIS
 
+// A synthesis tool may reject or ignore $error, so the checks are empty here. A front end that runs
+// before synthesis defines STATIC_ASSERT_ELAB: a refused shape then fails its elaboration.
+`ifdef STATIC_ASSERT_ELAB
+`define STATIC_ASSERT(cond, msg) \
+    if (!(cond)) begin \
+        $error msg; \
+    end
+// A package has no elaboration-time $error; two enum members of equal value are illegal.
+`define PACKAGE_ASSERT(cond) \
+    typedef enum logic { \
+        package_assert_no_`__LINE__ = 1'b0, \
+        package_assert_yes_`__LINE__ = ((cond) ? 1'b1 : 1'b0) \
+    } package_assert_at_line_`__LINE__;
+`else
 `define STATIC_ASSERT(cond, msg)
 `define PACKAGE_ASSERT(cond)
+`endif
 `define ERROR(msg)                  //
 `define ASSERT(cond, msg)           //
 `define RUNTIME_ASSERT(cond, msg)
