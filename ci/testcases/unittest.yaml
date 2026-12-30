@@ -464,6 +464,22 @@ tests:
     via: script
     run: "make -C tests/unittest/sm_port run CONFIGS='-DVX_CFG_NUM_THREADS=32'"
     touches: *e12_port_touches
+  # One slice of the shared L2, RTL and SimX equal in every cycle and counter and
+  # both against a plain memory: hits, misses, masked stores, atomics, LR/SC,
+  # fences, flushes, I/O, forwarding, and the rates of each mix (limits checked).
+  - id: hw-l2-slice
+    via: script
+    xlen: [64]
+    run: "make -C hw/unittest run-l2-slice"
+    touches: &l2_slice_touches [hw/rtl/l2, hw/rtl/noc, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_add.sv, hw/rtl/libs,
+              hw/unittest/l2_slice, hw/unittest/Makefile, sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp,
+              sim/simx/mem/l2_decide.h, sw/common/l2_ports.h, sw/common/l2_ref.h, sw/common/l2_set.h,
+              sw/common/packet_ref.h, tests/unittest/l2_slice, VX_config.toml]
+  - id: sw-l2-slice
+    via: script
+    xlen: [64]
+    run: "make -C tests/unittest/l2_slice run"
+    touches: *l2_slice_touches
   # The on-chip network's link, packet format and the adapters to today's memory
   # bus: the link cycle for cycle against link_ref.h in RTL and SimX, the format
   # and the four policy modules against packet_ref.h at 1, 2 and 4 partitions,

@@ -12,7 +12,7 @@ defaults:
   tier: smoke
   touches: [sw/common/amo_ref.h, sw/kernel/include/vx_atomic.h, tests/regression/atomic_fp,
             tests/unittest/amo_ref/h100_atomics.csv.gz,
-            hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_rec.sv,
+            hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_add.sv, hw/rtl/cache/VX_amo_fpu_rec.sv,
             hw/rtl/cache/VX_amo_unit.sv, hw/rtl/cache/VX_cache_amo.sv, hw/rtl/cache,
             hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/core/VX_decode.sv,
             hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv, hw/rtl/core/VX_mem_unit.sv,

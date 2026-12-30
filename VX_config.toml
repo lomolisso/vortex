@@ -64,6 +64,7 @@ SM_MASK_FLIT = ["expr: $VX_CFG_DCACHE_LINE_SIZE <= 8 * $VX_CFG_SM_EGRESS_BEAT", 
 SM2SM_EJECT_OK = ["expr: $VX_CFG_SM2SM_EJECT_BYTES <= $VX_CFG_SM_INGRESS_BYTES and $VX_CFG_SM2SM_EJECT_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "VX_CFG_SM2SM_EJECT_BYTES must be whole slots within the ingress"]
 N5_SLOT_DIVIDES_LINE = ["expr: $VX_CFG_N5_LINE_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "the SM-to-SM slot must divide the line"]
 DLMEM_INGRESS_SLOTS_POW2 = ["expr: is_pow2($VX_CFG_DLMEM_INGRESS_SLOTS)", "VX_CFG_DLMEM_INGRESS_SLOTS must be a power of two"]
+L2_SLICE_PLACES = ["expr: not $VX_CFG_L2_SLICE_RATED or $VX_CFG_L2_SLICE_SLOTS >= $VX_CFG_L2_SLICE_HOLD", "an L2 slice needs a reply place for every cycle that a hit holds one, or it cannot answer once per cycle"]
 DLMEM_STORE_WINDOW_LINE = ["expr: $VX_CFG_DLMEM_STORE_WINDOW_BYTES >= $VX_CFG_DCACHE_LINE_SIZE", "the remote-store window must hold a line"]
 DXA_ONE_PER_SM = ["expr: not $VX_CFG_EXT_DXA_ENABLE or $VX_CFG_NUM_DXA_CORES == $VX_CFG_SOCKET_SIZE", "there is one DXA engine per SM"]
 
@@ -528,6 +529,45 @@ VX_CFG_L2_CRSQ_SIZE = 0
 
 VX_CFG_L2_NUM_BANKS = "expr: pow(2, clog2(min($VX_CFG_L2_NUM_REQS, 16)))"
 VX_CFG_L2_MEM_PORTS = "expr: min($VX_CFG_L2_NUM_BANKS, $VX_CFG_DRAM_CHANNELS) if $VX_CFG_L2_ENABLE else min($VX_CFG_L2_NUM_REQS, $VX_CFG_DRAM_CHANNELS)"
+
+[l2slice]
+# One slice of the L2 behind the packet format: hw/rtl/l2, sim/simx/mem/l2_slice.h.
+VX_CFG_L2_SLICE_LANES = 4            # tag banks, each with its own queues and miss entries
+VX_CFG_L2_SLICE_GROUPS = 2           # of lanes that share four data banks
+VX_CFG_L2_SLICE_FORWARDS = 32        # flits that wait for the link to other partitions
+# Cycles that a hit holds its reply place: fixed stages, both memories, and the wait of its sectors for busy banks,
+# which grows with the time a bank needs per access. A reply per cycle needs as many places.
+VX_CFG_L2_SLICE_HOLD = "expr: 8 + $VX_CFG_L2_SLICE_TAG_LATENCY + $VX_CFG_L2_SLICE_DATA_LATENCY + 4 * $VX_CFG_L2_SLICE_DATA_INTERVAL"
+VX_CFG_L2_SLICE_SLOTS = "expr: $VX_CFG_L2_SLICE_HOLD"    # replies per output
+VX_CFG_L2_SLICE_RATED = 1            # 0 allows fewer places, for tests of full queues only
+VX_CFG_L2_SLICE_IOS = 4              # accesses to device registers
+VX_CFG_L2_SLICE_FENCES = 4
+VX_CFG_L2_SLICE_MEM_BYTES = 64       # memory port
+# per lane
+VX_CFG_L2_SLICE_SETS = 128
+VX_CFG_L2_SLICE_WAYS = 8
+VX_CFG_L2_SLICE_ENTRIES = 64         # lines with a miss
+VX_CFG_L2_SLICE_RECORDS = 128        # requests that wait for them
+VX_CFG_L2_SLICE_OPERANDS = 128       # sectors of stores and atomics
+VX_CFG_L2_SLICE_LANE_QUEUE = 8       # requests from each input
+VX_CFG_L2_SLICE_BANK_QUEUE = 8       # accesses to each data bank
+VX_CFG_L2_SLICE_FETCHES = 8
+VX_CFG_L2_SLICE_LINES = 6            # victims on their way to memory
+VX_CFG_L2_SLICE_BEATS = 4            # of fills
+VX_CFG_L2_SLICE_WRITES = 512         # not yet acknowledged by memory: a victim per cycle for its latency
+VX_CFG_L2_SLICE_STATIONS = 4         # load-reserved lines
+# latency of a memory, and cycles between its accesses
+VX_CFG_L2_SLICE_TAG_LATENCY = 2
+VX_CFG_L2_SLICE_TAG_INTERVAL = 1
+VX_CFG_L2_SLICE_DATA_LATENCY = 2
+VX_CFG_L2_SLICE_DATA_INTERVAL = 1
+VX_CFG_L2_SLICE_OPER_LATENCY = 2
+VX_CFG_L2_SLICE_FLOAT_LATENCY = 4    # atomic on floats, the next one on its sector starts a cycle later; the adder alone needs two at 1 GHz
+
+[[check]]
+L2_SLICE_POW2 = ["expr: is_pow2($VX_CFG_L2_SLICE_LANES) and is_pow2($VX_CFG_L2_SLICE_GROUPS) and is_pow2($VX_CFG_L2_SLICE_SETS) and is_pow2($VX_CFG_L2_SLICE_WAYS) and is_pow2($VX_CFG_L2_SLICE_ENTRIES) and is_pow2($VX_CFG_L2_SLICE_RECORDS) and is_pow2($VX_CFG_L2_SLICE_OPERANDS) and is_pow2($VX_CFG_L2_SLICE_LANE_QUEUE) and is_pow2($VX_CFG_L2_SLICE_BANK_QUEUE) and is_pow2($VX_CFG_L2_SLICE_FETCHES) and is_pow2($VX_CFG_L2_SLICE_BEATS) and is_pow2($VX_CFG_L2_SLICE_STATIONS) and is_pow2($VX_CFG_L2_SLICE_FORWARDS)", "VX_CFG_L2_SLICE_*: lanes, groups, sets, ways, entries, records, operands, queues, fetches, beats, stations and forwards must be powers of two"]
+L2_SLICE_LANES_GROUPS = ["expr: $VX_CFG_L2_SLICE_GROUPS <= $VX_CFG_L2_SLICE_LANES and $VX_CFG_L2_SLICE_LANES < $VX_CFG_L2_SLICE_SETS", "an L2 slice needs at least one lane per data group and more sets than lanes"]
+L2_SLICE_MEM_PORT = ["expr: $VX_CFG_L2_SLICE_MEM_BYTES == 32 or $VX_CFG_L2_SLICE_MEM_BYTES == 64 or $VX_CFG_L2_SLICE_MEM_BYTES == 128", "VX_CFG_L2_SLICE_MEM_BYTES must be 32, 64 or 128"]
 
 [l3cache]
 VX_CFG_L3_SIZE = 2097152

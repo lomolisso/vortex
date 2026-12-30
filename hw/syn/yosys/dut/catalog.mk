@@ -9,7 +9,7 @@
 # synthesizes, so both gates measure the same modules and a divergence between
 # them is meaningful rather than an artefact of two DUT lists.
 
-DUTS := cache core tcu gfx tex raster om rtu dxa vm tensor dlmem cta_gang dlmem_xlate dlmem_ep sm_sram vortex
+DUTS := cache core tcu gfx tex raster om rtu dxa vm tensor dlmem cta_gang dlmem_xlate dlmem_ep sm_sram l2_slice vortex
 
 UNITTEST_DIR ?= $(VORTEX_HOME)/hw/unittest
 
@@ -107,6 +107,15 @@ dlmem_ep_CFG := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=
 sm_sram_TOP := VX_sm_sram_top
 sm_sram_INC := -I$(UNITTEST_DIR)/sm_sram
 sm_sram_CFG := -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_A_ENABLE
+
+# One slice of the L2, of a GPU with two partitions of 16 SMs and 16 slices.
+l2_slice_TOP := VX_l2_slice
+l2_slice_INC := -I$(VORTEX_HOME)/hw/rtl/noc -I$(VORTEX_HOME)/hw/rtl/l2
+l2_slice_CFG := -DVX_CFG_NUM_THREADS=32 \
+                -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_CPCS_PER_GPC=2 \
+                -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=2 \
+                -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4 \
+                -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE
 
 # The whole GPU. Hours-long; nightly only, never a PR gate.
 vortex_TOP := Vortex

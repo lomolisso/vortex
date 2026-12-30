@@ -8,6 +8,8 @@ DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(ad
 # The H100 SM path's units: RV64 only, listed once their directory exists.
 H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
+# The shared L2's slice: its bench builds the machine shape of the H100 path.
+L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice)
 NOC_UNITS := noc_link noc_packet noc_adapter
 
 all:
@@ -45,6 +47,7 @@ all:
 	$(MAKE) -C fsqrt_unit
 	$(MAKE) -C fcvt_unit
 	$(MAKE) -C fdivsqrt_unit
+	$(foreach u,$(L2_UNITS),$(MAKE) -C $(u) &&) true
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
 	$(MAKE) -C serial_muldiv
@@ -85,6 +88,7 @@ run:
 	$(MAKE) -C fsqrt_unit run
 	$(MAKE) -C fcvt_unit run
 	$(MAKE) -C fdivsqrt_unit run
+	$(foreach u,$(L2_UNITS),$(MAKE) -C $(u) run &&) true
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) run &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) run CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
 	$(MAKE) -C serial_muldiv run
@@ -737,7 +741,9 @@ run-amo-fpu:
 ifeq ($(XLEN),64)
 	$(call amo_fpu_case,,--seed=1)
 	$(call amo_fpu_case,-DVX_CFG_FPAMO_LATENCY=1,--seed=2 --rounds=50000)
+	$(call amo_fpu_case,-DVX_CFG_FPAMO_LATENCY=4,--seed=4)
 	$(call amo_fpu_case,-DVX_CFG_FPAMO_LATENCY=5,--seed=3 --rounds=50000)
+	$(call amo_fpu_case,-DVX_CFG_FPAMO_LATENCY=6,--seed=5 --rounds=50000)
 	$(MAKE) -C amo_fpu clean
 else
 	@echo "run-amo-fpu: float atomics are RV64 only; nothing to run at XLEN $(XLEN)"
@@ -928,6 +934,7 @@ clean:
 	$(MAKE) -C fsqrt_unit clean
 	$(MAKE) -C fcvt_unit clean
 	$(MAKE) -C fdivsqrt_unit clean
+	$(foreach u,$(L2_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) clean &&) true
 
@@ -1026,6 +1033,32 @@ ifeq ($(XLEN),64)
 	$(MAKE) -C sm_port clean
 else
 	@echo "run-sm-port: the SM path is RV64 only (skipped at XLEN $(XLEN))"
+endif
+
+# One slice of the shared L2 (VX_l2_slice) and its SimX class on the same inputs:
+# every output of every cycle and every counter must be equal, and both must
+# agree with a memory that knows nothing of caches. All cases on the default
+# shape, then 1 and 4 partitions with the narrow and the wide memory port, the
+# shortest and the longest memories, memories that rest a cycle after an access
+# (which take 8 lanes for the full rate), and every queue at its smallest.
+# $(1)=machine shape $(2)=settings of the slice $(3)=arguments of the bench
+L2_SHAPE = -DVX_CFG_NUM_PARTITIONS=$(1) -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_MPS_PER_PARTITION=2
+define l2_slice_case
+	$(MAKE) -C l2_slice clean
+	$(MAKE) -C l2_slice run SHAPE="$(1)" CONFIGS="$(patsubst %,-DVX_CFG_L2_SLICE_%,$(2))" OPTS="percent=20 window=5000 $(3)"
+endef
+run-l2-slice:
+ifeq ($(XLEN),64)
+	$(call l2_slice_case,$(call L2_SHAPE,2),,)
+	$(call l2_slice_case,$(call L2_SHAPE,1),MEM_BYTES=32,part=0 index=3 link waiting victim io random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,4),MEM_BYTES=128,part=3 index=5 link waiting victim io random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1,link waiting random outside rates)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting random outside rates)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting random outside rates)
+	$(call l2_slice_case,$(call L2_SHAPE,4),ENTRIES=2 RECORDS=4 LINES=2 FETCHES=1 LANE_QUEUE=1 BANK_QUEUE=2 SLOTS=8 RATED=0 IOS=1 BEATS=1 WRITES=1,part=2 index=7 link waiting random outside)
+	$(MAKE) -C l2_slice clean
+else
+	@echo "run-l2-slice: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # The network's link (VX_link): random stalls at 0, 1, 3 and 7 stages, 1:1, 2:1

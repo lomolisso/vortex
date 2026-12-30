@@ -50,19 +50,19 @@ module VX_amo_fpu import VX_gpu_pkg::*; #(
     // minimumNumber/maximumNumber: a NaN operand yields the other one, two NaNs
     // the canonical NaN, and -0 orders below +0.
 
-    // Register stages sit between the HardFloat blocks, added in this order as
-    // the latency grows: after the raw add, after the input recoding, after the
-    // conversion to IEEE, at the output, after the rounding, then more at the
-    // output. Each cut goes where it shortens the worst stage; the f64 add,
-    // the longest block, is a stage of its own from two on. Below four, the
-    // logic after the last cut (the NaN fixups and packing, and at one or two
-    // the rounding and conversion too) ends in the consumer's register, so
-    // new_word depends on registers only, never on the inputs.
+    // Register stages, added in this order as the latency grows: after the raw
+    // add, after the input recoding, after the conversion to IEEE, inside the
+    // raw add, at the output, after the rounding, then more at the output. Each
+    // cut goes where it shortens the worst stage. Below five, the logic after
+    // the last cut (the NaN fixups and packing, and at one or two the rounding
+    // and conversion too) ends in the consumer's register, so new_word depends
+    // on registers only, never on the inputs.
     localparam D_ADD = 1;
     localparam D_REC = (LATENCY >= 2) ? 1 : 0;
     localparam D_CVT = (LATENCY >= 3) ? 1 : 0;
-    localparam D_RND = (LATENCY >= 5) ? 1 : 0;
-    localparam D_OUT = LATENCY - D_ADD - D_REC - D_CVT - D_RND;
+    localparam D_SUM = (LATENCY >= 4) ? 1 : 0;
+    localparam D_RND = (LATENCY >= 6) ? 1 : 0;
+    localparam D_OUT = LATENCY - D_ADD - D_REC - D_CVT - D_SUM - D_RND;
 
     localparam FMT_F16  = 2'd0;
     localparam FMT_BF16 = 2'd1;
@@ -215,37 +215,58 @@ module VX_amo_fpu import VX_gpu_pkg::*; #(
     wire        s0_inv, s0_nan, s0_inf, s0_zero, s0_sign;
     wire signed [12:0] s0_sexp;
     wire [55:0] s0_sig;
-    addRecFNToRaw #(.expWidth(11), .sigWidth(53)) add0 (
-        .control      (control),
-        .subOp        (1'b0),
-        .a            (c_a0),
-        .b            (c_b0),
-        .roundingMode (rnd_mode),
-        .invalidExc   (s0_inv),
-        .out_isNaN    (s0_nan),
-        .out_isInf    (s0_inf),
-        .out_isZero   (s0_zero),
-        .out_sign     (s0_sign),
-        .out_sExp     (s0_sexp),
-        .out_sig      (s0_sig)
+    VX_amo_fpu_add #(
+        .EXPW  (11),
+        .SIGW  (53),
+        .DEPTH (D_SUM)
+    ) add0 (
+        .clk     (clk),
+        .reset   (reset),
+        .a       (c_a0),
+        .b       (c_b0),
+        .invalid (s0_inv),
+        .is_nan  (s0_nan),
+        .is_inf  (s0_inf),
+        .is_zero (s0_zero),
+        .sign    (s0_sign),
+        .sexp    (s0_sexp),
+        .sig     (s0_sig)
     );
 
     wire        s1_inv, s1_nan, s1_inf, s1_zero, s1_sign;
     wire signed [9:0] s1_sexp;
     wire [26:0] s1_sig;
-    addRecFNToRaw #(.expWidth(8), .sigWidth(24)) add1 (
-        .control      (control),
-        .subOp        (1'b0),
-        .a            (c_a1),
-        .b            (c_b1),
-        .roundingMode (rnd_mode),
-        .invalidExc   (s1_inv),
-        .out_isNaN    (s1_nan),
-        .out_isInf    (s1_inf),
-        .out_isZero   (s1_zero),
-        .out_sign     (s1_sign),
-        .out_sExp     (s1_sexp),
-        .out_sig      (s1_sig)
+    VX_amo_fpu_add #(
+        .EXPW  (8),
+        .SIGW  (24),
+        .DEPTH (D_SUM)
+    ) add1 (
+        .clk     (clk),
+        .reset   (reset),
+        .a       (c_a1),
+        .b       (c_b1),
+        .invalid (s1_inv),
+        .is_nan  (s1_nan),
+        .is_inf  (s1_inf),
+        .is_zero (s1_zero),
+        .sign    (s1_sign),
+        .sexp    (s1_sexp),
+        .sig     (s1_sig)
+    );
+
+    wire [1:0]  s_fmt;
+    wire        s_x2, s_ftz, s_byp;
+    wire [63:0] s_byp_val;
+
+    VX_pipe_register #(
+        .DATAW (CTL_W),
+        .DEPTH (D_SUM)
+    ) sum_reg (
+        .clk      (clk),
+        .reset    (reset),
+        .enable   (1'b1),
+        .data_in  ({c_fmt, c_x2, c_ftz, c_byp, c_byp_val}),
+        .data_out ({s_fmt, s_x2, s_ftz, s_byp, s_byp_val})
     );
 
     // Stage: add
@@ -270,7 +291,7 @@ module VX_amo_fpu import VX_gpu_pkg::*; #(
         .clk      (clk),
         .reset    (reset),
         .enable   (1'b1),
-        .data_in  ({c_fmt, c_x2, c_ftz, c_byp, c_byp_val,
+        .data_in  ({s_fmt, s_x2, s_ftz, s_byp, s_byp_val,
                     s0_inv, s0_nan, s0_inf, s0_zero, s0_sign, s0_sexp, s0_sig,
                     s1_inv, s1_nan, s1_inf, s1_zero, s1_sign, s1_sexp, s1_sig}),
         .data_out ({a_fmt, a_x2, a_ftz, a_byp, a_byp_val,
