@@ -201,7 +201,7 @@ $(BUILD_DIR):
 	mkdir -p $@
 
 $(BUILD_DIR)/src: | $(BUILD_DIR)
-	$(SCRIPT_DIR)/gen_sources.sh -P $(CFLAGS) -C$(BUILD_DIR)/src
+	$(SCRIPT_DIR)/gen_sources.sh -P $(GEN_FLAGS) $(CFLAGS) -C$(BUILD_DIR)/src
 
 sv2v: $(BUILD_DIR)/project.v
 $(BUILD_DIR)/project.v: $(BUILD_DIR)/src

@@ -32,6 +32,7 @@ define_header=""
 top_module=""
 copy_folder=""
 preprocessor=0
+keep_modports=0
 
 defines_str=""
 params_str=""
@@ -47,7 +48,7 @@ add_option() {
 }
 
 # Parse command arguments
-while getopts D:G:T:I:J:O:H:C:Ph flag
+while getopts D:G:T:I:J:O:H:C:PKh flag
 do
   case "${flag}" in
     D)  defines+=( ${OPTARG} )
@@ -71,7 +72,9 @@ do
         ;;
     P)  preprocessor=1
         ;;
-    h)  echo "Usage: [-D<macro>] [-G<param>=<value>] [-T<top-module>] [-I<include-path>] [-J<external-path>] [-O<output-file>] [-C<dest-folder>: copy to] [-H<define_header>] [-P: macro preprocessing] [-h help] [files...]"
+    K)  keep_modports=1
+        ;;
+    h)  echo "Usage: [-D<macro>] [-G<param>=<value>] [-T<top-module>] [-I<include-path>] [-J<external-path>] [-O<output-file>] [-C<dest-folder>: copy to] [-H<define_header>] [-P: macro preprocessing] [-K: keep modport qualifiers in preprocessed copies] [-h help] [files...]"
         exit 0
         ;;
     \?) echo "Invalid option: -$OPTARG" 1>&2
@@ -177,8 +180,10 @@ if [ -n "$copy_folder" ]; then
   fi
 
   # Strip .master/.slave modport qualifiers from preprocessed copies
-  # (Vivado doesn't support modport qualifiers in interface port declarations)
-  if [ "$preprocessor" != 0 ]; then
+  # (Vivado doesn't support modport qualifiers in interface port declarations).
+  # -K keeps them: Design Compiler and Genus elaborate an interface port without a
+  # modport as inout, which leaves multiply-driven nets they cannot buffer.
+  if [ "$preprocessor" != 0 ] && [ "$keep_modports" = 0 ]; then
     for f in "$copy_folder"/*.sv; do
       [ -f "$f" ] || continue
       sed -i 's/\.\(master\|slave\)\b//g' "$f"
