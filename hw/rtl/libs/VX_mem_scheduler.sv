@@ -628,17 +628,16 @@ module VX_mem_scheduler #(
             if (ibuf_pop) begin
                 pending_reqs_valid[ibuf_raddr] <= 1'b0;
             end
+            for (integer i = 0; i < PENDING_SIZE; ++i) begin
+                if (pending_reqs_valid[i]) begin
+                    `ASSERT(($time - pending_reqs_time[i][63:0]) < STALL_TIMEOUT,
+                        ("response timeout: tag=0x%0h (#%0d)", pending_reqs_time[i][64 +: TAG_ID_WIDTH], pending_reqs_time[i][64+TAG_ID_WIDTH +: `UP(UUID_WIDTH)]));
+                end
+            end
         end
 
         if (ibuf_push) begin
             pending_reqs_time[ibuf_waddr] <= {req_dbg_uuid, ibuf_din, $time};
-        end
-
-        for (integer i = 0; i < PENDING_SIZE; ++i) begin
-            if (pending_reqs_valid[i]) begin
-                `ASSERT(($time - pending_reqs_time[i][63:0]) < STALL_TIMEOUT,
-                    ("response timeout: tag=0x%0h (#%0d)", pending_reqs_time[i][64 +: TAG_ID_WIDTH], pending_reqs_time[i][64+TAG_ID_WIDTH +: `UP(UUID_WIDTH)]));
-            end
         end
     end
 `endif

@@ -59,11 +59,23 @@ A regression test typically implements the following files:
 - ***main.cpp*** contains the host CPU code.
 - ***Makefile*** defines the compiler build commands for the CPU and GPU binaries.
 
+`main` returns 0 or 1, never the number of errors: an exit code keeps 8 bits, so 256 errors would read as success. A failing test also prints `FAILED!`; the test runner fails any run whose output contains it, whatever the exit code, so a passing run must not print it.
+
 Sync your build folder: `$ ../configure`
 
 Compile your test: `$ make -C tests/regression/<test-name>`
 
 Run your test: `$ ./ci/blackbox.sh --driver=simx --app=<test-name> --debug`
+
+## Testing without internet access
+
+The `riscv`, `rvc` and `amo:isa-conformance` cases clone riscv-tests from GitHub, and its submodule riscv-test-env. On a machine without internet access, point git to local mirrors of both:
+
+    git config --global protocol.file.allow always
+    git config --global url./path/to/riscv-tests.git.insteadOf https://github.com/riscv-software-src/riscv-tests.git
+    git config --global url./path/to/riscv-test-env.git.insteadOf https://github.com/riscv/riscv-test-env.git
+
+`RISCV_TESTS_REPO=/path/to/riscv-tests.git` redirects only the main repository; the submodule still needs its `insteadOf` line.
 
 ## Adding Your Tests to the CI Pipeline
 If you are a contributor, then you will need to add tests that integrate into the continuous integration pipeline. Remember, Pull Requests cannot be merged unless new code has tests and existing tests do not regress. Furthermore, if you are contributing a new feature, it is recommended that you add the ability to enable / disable the new feature that you are adding. See more at [CONTRIBUTING.md](../CONTRIBUTING.md) and [continuous_integration.md](continuous_integration.md).

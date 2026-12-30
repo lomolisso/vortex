@@ -86,5 +86,5 @@ int main() {
   vx_printf("reset configuration: L1 %d lines; second-pass misses %d at capacity, %d one step above\n", cap, at, over);
   errors += (at != 0);
   errors += (over == 0);
-  return errors;
+  return errors ? 1 : 0;
 }

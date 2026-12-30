@@ -155,7 +155,7 @@ passes `ci` as the path.
 |---|---|
 | [`testcase.py`](../../ci/testcase.py) | the `Spec` model, the loaders, and the planner CLI. No pytest dependency, so the plan job imports it freely. |
 | [`conftest.py`](../../ci/conftest.py) | registers one marker per value in the data; parametrizes one test per case; filters by the ambient XLEN; provides the `sim_build` fixture |
-| [`test_runner.py`](../../ci/test_runner.py) | the single test function: run the case, assert a clean exit |
+| [`test_runner.py`](../../ci/test_runner.py) | the single test function: run the case, assert a clean exit and no `FAILED!` in its output |
 
 | need | pytest mechanism |
 |---|---|

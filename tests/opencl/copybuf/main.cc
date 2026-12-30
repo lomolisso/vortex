@@ -189,5 +189,5 @@ int main() {
   free(devices);
   free(platforms);
 
-  return failures;
+  return failures ? 1 : 0;
 }

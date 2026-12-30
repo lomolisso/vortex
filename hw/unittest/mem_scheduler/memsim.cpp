@@ -91,6 +91,12 @@ void MemSim::step() {
 }
 
 void MemSim::reset() {
+  // Undriven inputs hold random values, which could form an illegal request.
+  msu_->core_req_valid = 0;
+  msu_->core_rsp_ready = 0;
+  msu_->mem_req_ready = 0;
+  msu_->mem_rsp_valid = 0;
+
   msu_->reset = 1;
   this->step();
 
@@ -102,7 +108,7 @@ void MemSim::attach_core() {
   if (msu_->core_req_ready) {
     msu_->core_req_valid = generate_rand(0, 1);
     msu_->core_req_rw = generate_rand(0, 1);
-    msu_->core_req_mask = generate_rand(0b0001, 0b1111);
+    msu_->core_req_mask = 1; // one request lane
     msu_->core_req_byteen = 0b1;
     msu_->core_req_addr = generate_rand(0, 0x10000000);
     msu_->core_req_data = generate_rand(0x60000000, 0x80000000);
@@ -128,6 +134,7 @@ void MemSim::attach_ram(RAM *ram) {
   rsp = ram->schedule_rsp();
 
   msu_->mem_rsp_valid = rsp.valid;
+  msu_->mem_rsp_mask = rsp.mask;
   msu_->mem_rsp_data = rsp.data;
   msu_->mem_rsp_tag = rsp.tag;
   rsp.ready = msu_->mem_rsp_ready;

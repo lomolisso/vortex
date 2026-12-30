@@ -490,3 +490,8 @@ tests:
     via: script
     run: "make -C tests/unittest run-warp-ops"
     touches: *fe_warp_touches
+  # A run that prints FAILED! fails even if its exit code, which keeps 8 bits, is 0.
+  - id: ci-runner-verdict
+    via: script
+    run: "python3 ci/runner_check.py"
+    touches: [ci/runner_check.py, ci/test_runner.py, ci/testcase.py]

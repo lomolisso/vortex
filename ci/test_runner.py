@@ -2,8 +2,9 @@
 
 Every catalog entry becomes one `test_case` item (parametrization, markers and
 the sim_build fixture live in ci/conftest.py). The body shells out to the
-existing executor (blackbox.sh / make) and asserts a clean exit, so those stay
-the execution primitives. See docs/designs/continuous_integration.md.
+existing executor (blackbox.sh / make) and asserts a clean exit and no
+"FAILED!" in the output, so those stay the execution primitives. See
+docs/designs/continuous_integration.md.
 
 Every failure (and every warning the build escalates to an error) is a real, red
 failure — the one exception is a case carrying a `known_issue:` reason in the
@@ -31,12 +32,20 @@ import perf_baseline as pb  # noqa: E402
 _PERF_RE = re.compile(r"^PERF: instrs=(\d+), cycles=(\d+), IPC=", re.M)
 
 
+def _run(argv, env, name):
+    """Run argv and return its output. The exit code alone does not decide: it
+    keeps 8 bits, so a program that returns 256 errors exits with 0."""
+    rc, out = tc.execute_capture(argv, env)
+    assert rc == 0, "{} failed (exit {}): {}".format(name, rc, " ".join(argv))
+    assert "FAILED!" not in out, "{} printed FAILED! but exited with 0: {}".format(
+        name, " ".join(argv))
+    return out
+
+
 def _run_one(case, xlen, driver):
     """One parity leg: run under `driver`, return (instrs, cycles)."""
     argv, env = case.run_command(xlen, driver=driver)
-    rc, out = tc.execute_capture(argv, env)
-    assert rc == 0, "{} [{}] failed (exit {}): {}".format(
-        case.id, driver, rc, " ".join(argv))
+    out = _run(argv, env, "{} [{}]".format(case.id, driver))
     perf = _PERF_RE.findall(out)
     assert perf, "{} [{}]: no 'PERF: instrs=…, cycles=…' summary in output " \
                  "(app must call vx_device_dump_perf)".format(case.id, driver)
@@ -100,5 +109,4 @@ def test_case(case, sim_build, request):
         _perf_gate(case, xlen, request.config.getoption("--update-baselines"))
         return
     argv, env = case.run_command(xlen)
-    rc = tc.execute(argv, env)
-    assert rc == 0, "{} failed (exit {}): {}".format(case.id, rc, " ".join(argv))
+    _run(argv, env, case.id)

@@ -61,7 +61,7 @@ void RAM::insert_req(req_t req) {
         r.byteen    = req.byteen;
         r.addr      = req.addr;
         r.data      = req.data;
-        r.tag       = req.tag & 0b11;
+        r.tag       = req.tag;
 
         // Store metadata
         r.cycles_left = MEM_LATENCY;
@@ -78,7 +78,7 @@ uint8_t RAM::is_ready() {
 }
 
 rsp_t RAM::schedule_rsp() {
-    rsp_t rsp;
+    rsp_t rsp{};
     int dequeue_index = this->simulate_cycle_delay();
 
     if (!is_rsp_active_) {
@@ -88,7 +88,7 @@ rsp_t RAM::schedule_rsp() {
 
             is_rsp_active_ = true;
             rsp.valid   = 1;
-            rsp.mask    = generate_rand_mask(ram_[dequeue_index].valid);
+            rsp.mask    = ram_[dequeue_index].valid; // one channel: any response completes the request
             rsp.data    = generate_rand(0x20000000, 0x30000000);
             rsp.tag     = ram_[dequeue_index].tag;
 

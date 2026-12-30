@@ -327,7 +327,7 @@ int main(int argc, char **argv) {
          BLOCK_SIZE, BLOCK_SIZE2);
   int rc = setup(argc, argv);
   shutdown();
-  return rc;
+  return rc ? 1 : 0;
 }
 
 int kmeansOCL(float **feature, /* in: [npoints][nfeatures] */
