@@ -314,6 +314,10 @@ public:
     head_hit_   = false;
 #ifdef DXA_TMAP_L2_ENABLE
     preload_ = Preload();
+    pre_busy_   = 0;
+    pre_freed_  = 0;
+    pre_stale_  = 0;
+    l2_sent_at_ = 0;
     map_use_ = 0;
     map_used_.fill(0);
 #endif
@@ -451,7 +455,10 @@ public:
 #endif
 #line 256
         if (worker_id == 0 && uint64_t(rsp.tag) >= kFetchTag) {
+          l2_wait_ = false;
           this->fetch_rsp(rsp);
+          if (l2_wait_)
+            continue;
         } else
         if (w.store) {
           this->store_gmem_rsp(w);
@@ -2618,6 +2625,7 @@ private:
     fetch_.lines   = uint32_t((req.map_addr + kMapBytes - first + kGmemLineSize - 1) / kGmemLineSize);
 #ifdef DXA_TMAP_L2_ENABLE
     fetch_.send_at = UINT64_MAX;
+    fetch_.looked =
     this->l2_send(TmapL2Req::LOOKUP, req.map_addr);
 #else
 #line 2090
@@ -2654,7 +2662,12 @@ private:
     if (uint64_t(rsp.tag) >= kFetchTag + kPreloadOff) {
       const uint32_t slot = uint32_t(uint64_t(rsp.tag) - kFetchTag - kPreloadOff);
       const uint64_t i = pre_idx_.at(slot);
-      this->l2_send(TmapL2Req::FILL, (l2_window_ & kGmemLineMask) + i * kGmemLineSize, rsp.data->data(), true);
+      if (!((pre_stale_ >> slot) & 1)
+       && !this->l2_send(TmapL2Req::FILL, preload_.first + i * kGmemLineSize, rsp.data->data(), true)) {
+        l2_wait_ = true;
+        return;
+      }
+      pre_stale_ &= ~(1ull << slot);
       pre_freed_ |= 1ull << slot;
       return;
     }
@@ -2673,7 +2686,10 @@ private:
     }
 #ifdef DXA_TMAP_L2_ENABLE
     if (!fetch_.killed) {
-      this->l2_send(TmapL2Req::FILL, line, rsp.data->data());
+      if (!this->l2_send(TmapL2Req::FILL, line, rsp.data->data())) {
+        l2_wait_ = true;
+        return;
+      }
     }
 #endif
 #line 2128
@@ -2723,6 +2739,8 @@ private:
       if (head_hit_)
         return true;  // presented: dispatch takes the entry it hit
       if (h.head_at == 0) {
+        if (h.tmop && h.tmap_op == DXA_TMAP_INVAL && !l2_ready_)
+          return false;
         h.head_at = cycle_;
         if (h.tmop && h.tmap_op == DXA_TMAP_INVAL) {
           const int e = this->map_lookup(h.map_addr);
@@ -2815,7 +2833,13 @@ private:
   static_assert(VX_CFG_TMAP_PARAM_READS >= 2 && VX_CFG_TMAP_PARAM_READS <= 64 && (VX_CFG_TMAP_PARAM_READS & (VX_CFG_TMAP_PARAM_READS - 1)) == 0,
                 "the window reads need TMAP_PARAM_READS a power of two from 2 to 64");
 
-  void l2_send(TmapL2Req::Op op, uint64_t addr, const uint8_t* data = nullptr, bool param = false) {
+  // The request port to level 2 carries one request a cycle, a launch's flush
+  // before any other. Returns whether level 2 took it; the caller keeps what
+  // it did not take.
+  bool l2_send(TmapL2Req::Op op, uint64_t addr, const uint8_t* data = nullptr, bool param = false) {
+    auto& ch = simobject_->tmap_l2_req_out;
+    if (l2_sent_at_ == cycle_ || (l2_flush_ && op != TmapL2Req::FLUSH) || ch.full())
+      return false;
     TmapL2Req r;
     r.op    = op;
     r.addr  = addr;
@@ -2824,7 +2848,9 @@ private:
       std::copy(data, data + kGmemLineSize, r.data.begin());
     }
     // The request crossing's register is VX_dxa_core's request cycle to VX_tmap_l2.
-    simobject_->tmap_l2_req_out.send(r, 0);
+    ch.send(r, 0);
+    l2_sent_at_ = cycle_;
+    return true;
   }
 
   // The fetched map into level 1: an empty entry, else the round-robin or
@@ -2864,14 +2890,20 @@ private:
   // Level 2's answers: a hit fills level 1 as a fetch's last line does; a
   // miss reads the map's lines; port 0 loads the window.
   void tick_tmap_l2() {
-    if (l2_flush_) {
-      l2_flush_ = false;
-      this->l2_send(TmapL2Req::FLUSH, l2_window_);
+    // The window reads in flight are the last launch's: their answers free
+    // their slots and fill nothing.
+    if (l2_flush_ && this->l2_send(TmapL2Req::FLUSH, l2_window_)) {
+      l2_flush_  = false;
+      pre_stale_ = pre_busy_ & ~pre_freed_;
+    }
+    if (fetch_.active && !fetch_.looked) {
+      fetch_.looked = this->l2_send(TmapL2Req::LOOKUP, fetch_.addr);
     }
     auto& ch = simobject_->tmap_l2_rsp_in;
     while (!ch.empty()) {
       const auto& r = ch.peek();
       if (r.kind == TmapL2Rsp::PRELOAD) {
+        pre_stale_ = pre_busy_ & ~pre_freed_;  // the last window's reads since the flush too
         preload_ = Preload();
         preload_.active = true;
         preload_.first  = r.addr & kGmemLineMask;
@@ -2906,6 +2938,7 @@ private:
     }
     pre_busy_ &= ~pre_freed_;
     pre_freed_ = 0;
+    l2_ready_ = !l2_flush_ && l2_sent_at_ != cycle_ && !simobject_->tmap_l2_req_out.full();
   }
 #endif
 #line 2241
@@ -3912,6 +3945,7 @@ private:
   struct Fetch {
     bool     active  = false;
     bool     killed  = false;
+    bool     looked  = false;  // level 2 took its lookup
     uint64_t addr    = 0;
     uint32_t lines   = 0;
     uint32_t sent    = 0;
@@ -3923,6 +3957,8 @@ private:
     std::array<uint32_t, TMAP_WORDS> w{};
   };
   Fetch fetch_;
+  bool  l2_wait_    = false;    // level 2 did not take the fetched line: its response stays on the port
+  bool  l2_ready_   = true;     // level 2 can take the head's request this cycle
   bool  fetch_port_ = false;    // the fetch holds the GMEM port this cycle
 #ifdef DXA_TMAP_L2_ENABLE
   // The launch's parameter-window reads into level 2, after the map fetch's.
@@ -3937,6 +3973,8 @@ private:
   // answered this cycle is free from the next.
   uint64_t pre_busy_  = 0;
   uint64_t pre_freed_ = 0;
+  uint64_t pre_stale_ = 0;  // read for an earlier launch's window
+  uint64_t l2_sent_at_ = 0;  // the cycle of the last request to level 2
   std::array<uint32_t, VX_CFG_TMAP_PARAM_READS> pre_idx_{};
   uint64_t arg_lo_        = 0;
   uint64_t l2_window_     = 0;
