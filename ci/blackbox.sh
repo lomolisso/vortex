@@ -19,7 +19,7 @@ ROOT_DIR=$SCRIPT_DIR/..
 show_usage()
 {
     echo "Vortex BlackBox Test Driver v1.0"
-    echo "Usage: $0 [[--clusters=#n] [--cores=#n] [--warps=#n] [--threads=#n] [--l2cache] [--l3cache] [[--driver=#name] [--target=#name] [--app=#app] [--args=#args] [--debug=#level] [--scope] [--vcd] [--saif] [--perf=#class] [--vcd_file=#file] [--saif_file=#file] [--log=logfile] [--nohup] [--help]]"
+    echo "Usage: $0 [[--clusters=#n] [--cores=#n] [--warps=#n] [--threads=#n] [--l2cache] [--l3cache] [[--driver=#name] [--target=#name] [--app=#app] [--args=#args] [--debug=#level] [--scope] [--vcd] [--saif[=#block][@#start:#stop]] [--ram_stats[=#file]] [--perf=#class] [--vcd_file=#file] [--saif_file=#file] [--log=logfile] [--nohup] [--help]]"
 }
 
 show_help()
@@ -31,6 +31,9 @@ show_help()
     echo "--app: any subfolder test under regression, graphics, mpi, opencl, or hip"
     echo "--perf: 0=disable, 1=core, 3=icache, 4=dcache, 5=l2cache, 6=l3cache, 7=mem,"
     echo "        11=tcu, 12=raster, 13=tex, 14=om, 15=rtu, 16=dxa"
+    echo "--saif: activity of one block (instance path from TOP, with all below it; default all) over"
+    echo "        cycles start to stop-1 (default the whole run), e.g. --saif=TOP.rtlsim_shim.vortex@2000:4000"
+    echo "--ram_stats: use counters of every memory, table by hw/scripts/ram_stats.py (simx and all RTL drivers)"
     echo "--nohup: build and run in temp directory"
 }
 
@@ -59,6 +62,8 @@ DEFAULTS() {
     LOGFILE=run.log
     VCD_FILE=$PWD/trace.vcd
     SAIF_FILE=$PWD/trace.saif
+    SAIF_WHAT=
+    RAM_STATS=
 }
 
 parse_args() {
@@ -79,6 +84,9 @@ parse_args() {
             --scope)    SCOPE=1 ;;
             --vcd)      VCD=1 ;;
             --saif)     SAIF=1 ;;
+            --saif=*)   SAIF=1; SAIF_WHAT=${i#*=} ;;
+            --ram_stats)   RAM_STATS=$PWD/ram_stats.tsv ;;
+            --ram_stats=*) RAM_STATS=$(realpath -m "${i#*=}") ;;
             --vcd_file=*)  VCD_FILE=${i#*=} ;;
             --saif_file=*) SAIF_FILE=${i#*=} ;;
             --args=*)   HAS_ARGS=1; ARGS=${i#*=} ;;
@@ -219,6 +227,19 @@ main() {
     export VORTEX_PROFILING=$PERF_CLASS
     export VCD_FILE=$VCD_FILE
     export SAIF_FILE=$SAIF_FILE
+    # not touched when absent: the variables also work without this script
+    if [ -n "$SAIF_WHAT" ]; then
+        export SAIF_BLOCK=${SAIF_WHAT%%@*}
+        case $SAIF_WHAT in
+            *@*:*) SAIF_WINDOW=${SAIF_WHAT#*@}; export SAIF_START=${SAIF_WINDOW%%:*} SAIF_STOP=${SAIF_WINDOW#*:} ;;
+            *@*)   echo "Error: --saif window is @start:stop"; exit 1 ;;
+        esac
+    fi
+    if [ -n "$RAM_STATS" ]; then
+        export RAM_STATS
+        rm -f "$RAM_STATS"
+    fi
+    [ $SAIF -eq 1 ] && rm -f "$SAIF_FILE"
 
     [ $TEMPBUILD -eq 1 ] || lock_build_dir
 
@@ -245,6 +266,14 @@ main() {
     build_driver
     run_app
     status=$?
+
+    if [ $status -eq 0 ] && [ -n "$RAM_STATS" ]; then
+        python3 "$(sed -n 's/^VORTEX_HOME ?= //p' "$ROOT_DIR/config.mk")/hw/scripts/ram_stats.py" "$RAM_STATS" || status=1
+    fi
+    if [ $SAIF -eq 1 ] && ! grep -qm1 '(T0 ' "$SAIF_FILE"; then
+        echo "Error: no activity in $SAIF_FILE: no such block, or the run ended before the window"
+        status=1
+    fi
 
     exit $status
 }

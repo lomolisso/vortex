@@ -171,6 +171,7 @@ TcuTbuf::TcuTbuf(const SimContext& ctx, const char* name)
   , lmem_req_out(this)
   , lmem_rsp_in(this)
   , impl_(new Impl(this))
+  , h100_(RamStats::place(name))
 {}
 
 TcuTbuf::~TcuTbuf() { delete impl_; }

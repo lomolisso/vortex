@@ -10,6 +10,7 @@ The machine needs Genus, Innovus, Quantus and Tempus, the ASAP7 kit under `~/pdk
 
 - `SRAM_KIT`: folder with the abstracts (LEF, 4x scale) of the drawn memories that `asap7/drawn.json` names. A block that uses one stops without it.
 - `TOOL_IMAGE`: command that enters the image with the Vortex tools, put before each command that needs them; it must keep the current folder and all paths. Empty: they run directly.
+- `SAIF`: activity of the block in a test, read after synthesis; `rpt/activity.rpt` gives the share of annotated pins. The file comes from `ci/blackbox.sh --saif=<instance>@<start>:<stop>`, cut with `hw/scripts/saif_filter.py --instance <instance, with slashes> --top <top module> --rename-root`; the test must run with the shape of `blocks.tsv`. Empty: no such step.
 - `SOURCE_ID`: name of the sources in the result line. Empty: the commit, from git.
 
 The last line of the output, also `line.txt` in the result folder, holds the clock, areas, wire length, violations, macro check and mark.

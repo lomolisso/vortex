@@ -24,6 +24,9 @@ inline static constexpr uint32_t wid_to_opc_slot(uint32_t wid) {
   return (wid / VX_CFG_ISSUE_WIDTH) / VX_CFG_NUM_OPCS;
 }
 
+// A register is read and written one packet of lanes at a time.
+inline static constexpr uint32_t SIMD_PACKETS = VX_CFG_NUM_THREADS / VX_CFG_SIMD_WIDTH;
+
 OpcUnit::OpcUnit(const SimContext &ctx, const char* name,
                  uint32_t num_warp_slots, uint32_t num_threads)
   : SimObject<OpcUnit>(ctx, name)
@@ -31,6 +34,10 @@ OpcUnit::OpcUnit(const SimContext &ctx, const char* name,
   , Output(this) {
   __assert(num_threads == VX_CFG_NUM_THREADS, "register file sized for VX_CFG_NUM_THREADS");
   regs_.resize(num_warp_slots);
+  ram_stats_ = RamStats("register file", this->name(), RamStats::Shape{
+    VX_CFG_NUM_GPR_BANKS,
+    MAX_NUM_REGS * 2 / VX_CFG_NUM_GPR_BANKS * num_warp_slots * SIMD_PACKETS,
+    VX_CFG_SIMD_WIDTH * VX_CFG_XLEN, 8});
   this->on_reset();
 }
 
@@ -44,6 +51,40 @@ void OpcUnit::on_reset() {
   // a launch is not a device reset. A slot that skips its startup relies on the
   // stack pointer that startup left behind, so clearing them here would strand
   // it at zero. They are zero-initialized at construction.
+}
+
+static bool packet_active(const instr_trace_t* trace, uint32_t p) {
+  for (uint32_t t = p * VX_CFG_SIMD_WIDTH; t < (p + 1) * VX_CFG_SIMD_WIDTH; ++t) {
+    if (trace->tmask.test(t))
+      return true;
+  }
+  return false;
+}
+
+void OpcUnit::count_reads(const instr_trace_t* trace) {
+  for (const auto& src : trace->src_regs) {
+    if ((src.type != RegType::Integer && src.type != RegType::Float)
+     || (src.type == RegType::Integer && src.idx == 0))
+      continue;
+    for (uint32_t p = 0; p < SIMD_PACKETS; ++p) {
+      if (packet_active(trace, p))
+        ram_stats_.read(src.idx % VX_CFG_NUM_GPR_BANKS);
+    }
+  }
+}
+
+void OpcUnit::count_write(const instr_trace_t* trace) {
+  auto& dst = trace->dst_reg;
+  if (dst.type != RegType::Integer && dst.type != RegType::Float)
+    return;
+  const uint32_t bytes = __builtin_popcount(trace->dst_bytesel & ((1u << (VX_CFG_XLEN / 8)) - 1));
+  for (uint32_t p = 0; p < SIMD_PACKETS; ++p) {
+    uint32_t lanes = 0;
+    for (uint32_t t = p * VX_CFG_SIMD_WIDTH; t < (p + 1) * VX_CFG_SIMD_WIDTH; ++t)
+      lanes += trace->tmask.test(t);
+    if (lanes != 0)
+      ram_stats_.write(dst.idx % VX_CFG_NUM_GPR_BANKS, uint64_t(lanes) * bytes * 8);
+  }
 }
 
 static uint32_t compute_bank_conflicts(const instr_trace_t* trace) {
@@ -93,6 +134,8 @@ void OpcUnit::on_tick() {
     uint32_t stalls = compute_bank_conflicts(trace);
     total_stalls_ += stalls;
     cur_trace_ = trace;
+    if (ram_stats_)
+      this->count_reads(trace);
     stalls = uniform_ref::collect_stalls(stalls, ur_read_slots(trace));
     release_cycle_ = cur_cycle + 1 + stalls;
     Input.pop();
@@ -142,6 +185,8 @@ static inline uint64_t expand_bytesel64(uint8_t bs) {
 void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
   if (trace->dst_data.empty())
     return;
+  if (ram_stats_)
+    this->count_write(trace);
   uint32_t warp_slot = wid_to_opc_slot(wid);
   auto& rdest = trace->dst_reg;
   constexpr uint32_t num_threads = VX_CFG_NUM_THREADS;

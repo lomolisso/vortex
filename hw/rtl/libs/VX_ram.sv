@@ -310,6 +310,26 @@ module VX_ram #(
             assign rdata[b] = q_out;
         end
 
+    `ifdef RAM_STATS
+        VX_ram_stats #(
+            .DATAW    (DATAW),
+            .SIZE     (SIZE),
+            .MASKW    (MASKW),
+            .PORTS    (PORTS),
+            .BANK     (b),
+            .BANKS    (BANKS),
+            .LATENCY  (LATENCY),
+            .INTERVAL (INTERVAL),
+            .SRAM     (32'(SRAM))
+        ) stats (
+            .clk   (clk),
+            .reset (reset),
+            .read  (rd),
+            .write (wr),
+            .wmask (mask)
+        );
+    `endif
+
         `RUNTIME_ASSERT(~(ONE_PORT && read[b] && write[b]), ("%t: *** %m bank%0d: read and write in one cycle of a one-port memory", $time, b))
         `RUNTIME_ASSERT(~read[b] || rd_ready[b], ("%t: *** %m bank%0d: read inside the interval", $time, b))
         `RUNTIME_ASSERT(~write[b] || wr_ready[b], ("%t: *** %m bank%0d: write inside the interval", $time, b))

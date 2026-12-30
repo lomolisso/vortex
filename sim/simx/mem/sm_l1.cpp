@@ -16,6 +16,7 @@
 #include "sm_l1.h"
 #include "sm_port.h"
 #include "mem_block_pool.h"
+#include "ram_stats.h"
 #include <l1_slot_ref.h>
 #include <array>
 #include <bitset>
@@ -73,6 +74,17 @@ constexpr uint32_t SEQ_W      = clog2(2 * (2 * VX_CFG_LSU_PENDING_SIZE) * VX_CFG
 constexpr uint32_t SEQ_MASK   = (1u << SEQ_W) - 1;
 constexpr uint32_t LFSR_SEED  = 0xACE1;
 constexpr uint32_t LFSR_TAPS  = 0xB400;
+
+// The tag and valid macros hold as many ways as fit (VX_gpu_pkg L1_*_WAYS_PER_MACRO).
+constexpr uint32_t ways_per_macro(uint32_t way_bits) {
+  uint32_t n = 1;
+  while (2 * n <= WAYS && 2 * n * way_bits <= VX_CFG_SRAM_MACRO_MAX_BITS)
+    n *= 2;
+  return n;
+}
+constexpr uint32_t TAG_WAY_BITS = 1 + (VX_CFG_MEM_ADDR_WIDTH - clog2(LINE) - clog2(SETS)) + clog2(MAX_LINES);
+constexpr uint32_t TPM        = ways_per_macro(TAG_WAY_BITS);
+constexpr uint32_t VPM        = ways_per_macro(VB);
 
 static_assert(LANES <= 64 && VB <= 64 && TB <= 32 && LBLOCKS <= 16, "mask widths");
 
@@ -212,6 +224,9 @@ public:
     , free_mem_(FREE_DEPTH, 0)
     , old_mem_(OLD_DEPTH)
   {
+    const auto unit = RamStats::place(simobject->name());
+    tag_stats_ = RamStats("l1 tags", unit, RamStats::Shape{TB * (WAYS / TPM), SPB, TPM * TAG_WAY_BITS, TAG_WAY_BITS});
+    vm_stats_  = RamStats("l1 valid", unit, RamStats::Shape{TB * (WAYS / VPM), SPB, VPM * VB, 1});
     if (config_.num_blocks == 0 || config_.num_blocks > 32)
       throw std::runtime_error("the SM L1 takes 1 to 32 LSU blocks");
     if (UPD_DEPTH < 2)
@@ -1060,6 +1075,10 @@ public:
       }
       for (uint32_t b = 0; b < TB; ++b) {
         if (lk_v[b]) {
+          for (uint32_t m = 0; m < WAYS / TPM; ++m)
+            tag_stats_.read(b * (WAYS / TPM) + m);
+          for (uint32_t m = 0; m < WAYS / VPM; ++m)
+            vm_stats_.read(b * (WAYS / VPM) + m);
           for (uint32_t w = 0; w < WAYS; ++w) {
             t_rd_[b][w] = this->tag_at(b, lk_r[b], w);
             v_rd_[b][w] = this->vm_at(b, lk_r[b], w);
@@ -1076,7 +1095,19 @@ public:
           if (up_valid[s] && up_ok[s] && up_bank[s] == b)
             q.push_back(up[s]);
         }
+        // `n` ways written in the macro that holds way `way`
+        auto tag_write = [&](uint32_t way, uint32_t n) {
+          tag_stats_.write(b * (WAYS / TPM) + way / TPM, n * TAG_WAY_BITS);
+        };
+        auto vm_write = [&](uint32_t way, uint32_t bits) {
+          if (bits != 0)
+            vm_stats_.write(b * (WAYS / VPM) + way / VPM, bits);
+        };
         if (inval_r_) {
+          for (uint32_t w = 0; w < WAYS; w += TPM)
+            tag_write(w, TPM);
+          for (uint32_t w = 0; w < WAYS; w += VPM)
+            vm_write(w, VPM * VB);
           for (uint32_t w = 0; w < WAYS; ++w) {
             this->tag_at(b, inval_row_, w) = TagWord{};
             this->vm_at(b, inval_row_, w) = 0;
@@ -1084,6 +1115,9 @@ public:
         } else if (!q.empty()) {
           const Upd h = q.front();
           q.pop_front();
+          if (h.inval)
+            tag_write(h.way, 1);
+          vm_write(h.way, h.inval ? VB : __builtin_popcountll(h.mask));
           if (h.inval) {
             this->tag_at(b, h.row, h.way) = TagWord{};
             this->vm_at(b, h.row, h.way) = 0;
@@ -1096,6 +1130,8 @@ public:
           tw_head[b] = h;
         } else if (alq_n_ != 0 && alq_[0].bank == b) {
           const auto& a = alq_[0];
+          tag_write(a.way, 1);
+          vm_write(a.way, VB);
           this->tag_at(b, a.row, a.way) = TagWord{true, a.line, a.slot};
           this->vm_at(b, a.row, a.way) = a.vmask;
           granted = true;
@@ -1837,6 +1873,7 @@ private:
   // tags
   std::vector<TagWord> tag_mem_;
   std::vector<uint64_t> vm_mem_;
+  RamStats tag_stats_, vm_stats_;
   std::array<std::deque<Upd>, TB> tq_;
   std::array<std::array<TagWord, WAYS>, TB> t_rd_{};
   std::array<std::array<uint64_t, WAYS>, TB> v_rd_{};

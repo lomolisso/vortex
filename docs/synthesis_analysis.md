@@ -131,6 +131,28 @@ When `--saif` is passed, blackbox.sh:
 `run.log` trace and the SAIF. It cannot be combined with `--vcd`: a model emits one
 waveform format or the other.
 
+A file of the whole design over a whole run is large and slow. Name one block and a window
+of cycles instead:
+
+```bash
+./ci/blackbox.sh --driver=rtlsim --app=sgemm --saif=TOP.rtlsim_shim.vortex@2000:4000 --saif_file=vortex.saif
+```
+
+The block is the instance path from `TOP` with everything below it; cycles count from the start of
+the simulation, the stop cycle not included. Times in the file are in ps of the SM clock. The run
+fails when the file has no activity in it (a wrong path, or a run that ended before the window).
+The simulator needs `SAIF=1` at build time only; block, window and file are read at run time from
+`SAIF_BLOCK`, `SAIF_START`, `SAIF_STOP` and `SAIF_FILE`, so one build serves many windows.
+
+To annotate a block synthesized alone, cut its instance out and give it the name of the top module:
+
+```bash
+hw/scripts/saif_filter.py --instance <path with slashes> --top <module> --rename-root -o block.saif trace.saif
+```
+
+Memory contents are not traced. Their activity comes from the use counters (`--ram_stats`, see
+[debugging](debugging.md)).
+
 Available drivers for SAIF generation:
 
 | Driver | Simulator | Use Case |

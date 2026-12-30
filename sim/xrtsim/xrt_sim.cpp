@@ -18,9 +18,6 @@
 #ifdef VCD_OUTPUT
 #include <verilated_vcd_c.h>
 #endif
-#ifdef SAIF_OUTPUT
-#include <verilated_saif_c.h>
-#endif
 
 #if defined(VCD_OUTPUT) && defined(SAIF_OUTPUT)
 #error "VCD_OUTPUT and SAIF_OUTPUT cannot both be defined"
@@ -34,6 +31,7 @@
 #include <mem.h>
 
 #include <dram_sim.h>
+#include <vl_options.h>
 
 #include <VX_config.h>
 #include <future>
@@ -158,9 +156,6 @@ public:
 #ifdef VCD_OUTPUT
   , tfp_(nullptr)
 #endif
-#ifdef SAIF_OUTPUT
-  , sfp_(nullptr)
-#endif
   {}
 
   ~Impl() {
@@ -199,12 +194,10 @@ public:
     }
   #endif
   #ifdef SAIF_OUTPUT
-    if (sfp_) {
-      sfp_->close();
-      delete sfp_;
-    }
+    saif_.reset();
   #endif
     if (device_) {
+      device_->final();
       delete device_;
     }
   }
@@ -219,6 +212,7 @@ public:
 
     Verilated::assertOn(false);
 
+    vl_ram_stats(Verilated::threadContextp());
     device_ = new Vvortex_afu_shim();
 
   #ifdef VCD_OUTPUT
@@ -229,11 +223,7 @@ public:
     tfp_->open(vcd_file ? vcd_file : "trace.vcd");
   #endif
   #ifdef SAIF_OUTPUT
-    Verilated::traceEverOn(true);
-    sfp_ = new VerilatedSaifC();
-    device_->trace(sfp_, 99);
-    const char* saif_file = std::getenv("SAIF_FILE");
-    sfp_->open(saif_file ? saif_file : "trace.saif");
+    saif_.reset(new SaifTrace(Verilated::threadContextp(), device_, trace_start_time, trace_stop_time));
   #endif
 
     // calculate memory bank size
@@ -572,9 +562,7 @@ private:
     }
   #endif
   #ifdef SAIF_OUTPUT
-    if (sim_trace_enabled()) {
-      sfp_->dump(timestamp);
-    }
+    saif_->dump(timestamp);
   #endif
     ++timestamp;
   }
@@ -1143,7 +1131,7 @@ private:
   VerilatedVcdC* tfp_;
 #endif
 #ifdef SAIF_OUTPUT
-  VerilatedSaifC* sfp_;
+  std::unique_ptr<SaifTrace> saif_;
 #endif
 };
 

@@ -48,9 +48,10 @@ all run:
 	set -e; for b in $(BACKENDS); do mkdir -p $$b; $(MAKE) BACKEND=$$b $@; done
 	VERILATOR=$(VERILATOR_PATH)/bin/verilator RTL_DIR=$(RTL_DIR) $(SRC_DIR)/refusals.sh $(CURDIR)/refusals
 	VERILATOR=$(VERILATOR_PATH)/bin/verilator RTL_DIR=$(RTL_DIR) $(SRC_DIR)/queue_walk.sh $(CURDIR)/queue_walk
+	VERILATOR=$(VERILATOR_PATH)/bin/verilator RTL_DIR=$(RTL_DIR) $(SRC_DIR)/stats.sh $(CURDIR)/stats
 	$(SRC_DIR)/synth_scripts.sh $(ROOT_DIR)/hw/syn $(VORTEX_HOME) $(CURDIR)/synth_scripts $(TOOLDIR)/sta/bin/sta $(TOOLDIR)/yosys/bin/yosys $(TOOLDIR)/sv2v/bin/sv2v
 
 clean:
-	rm -rf $(BACKENDS) $(addprefix obj_,$(BACKENDS)) refusals queue_walk synth_scripts
+	rm -rf $(BACKENDS) $(addprefix obj_,$(BACKENDS)) refusals queue_walk stats synth_scripts
 
 endif

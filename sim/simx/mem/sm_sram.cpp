@@ -16,6 +16,7 @@
 #include "sm_sram.h"
 #include "mem_block_pool.h"
 #include "amo_ops.h"
+#include "ram_stats.h"
 #include <l1_slot_ref.h>
 #include <bitmanip.h>
 #include <array>
@@ -227,6 +228,8 @@ public:
     , mem_(size_t(ROWS) * ROW_BYTES, 0)
   {
     cfg_ = SmSram::cfg_of(VX_CFG_SMEM_PER_SM_MAX);
+    ram_stats_ = RamStats("sm array", RamStats::place(simobject->name()),
+                          RamStats::Shape{BANKS, ROWS, BANK_W, 8});
     rd_lvl_ = {VX_CFG_SM_SRAM_RD_PRI_TCU, VX_CFG_SM_SRAM_RD_PRI_DXA, VX_CFG_SM_SRAM_RD_PRI_DSMEM,
                VX_CFG_SM_SRAM_RD_PRI_AMO, VX_CFG_SM_SRAM_RD_PRI_LSU};
     wr_lvl_ = {VX_CFG_SM_SRAM_WR_PRI_L1FILL, VX_CFG_SM_SRAM_WR_PRI_DXA, VX_CFG_SM_SRAM_WR_PRI_DSMEM,
@@ -511,12 +514,17 @@ public:
       for (uint32_t bk = 0; bk < BANKS; ++bk) {
         uint64_t d = bank_read(bk, rq.row);
         std::memcpy(&rsp.data[bk * BANK_BYTES], &d, BANK_BYTES);
+        ram_stats_.read(bk);
       }
       simobject_->RowRspOut.at(rd_gnt).send(rsp, SM_SRAM_BANK_STAGES + SM_SRAM_RSP_STAGES);
       in.pop();
       ++perf_stats_.reads;
     }
     if (rd_gnt == RD_LSU) {
+      for (uint32_t bk = 0; bk < BANKS; ++bk) {
+        if (eng0.sel[bk])
+          ram_stats_.read(bk);
+      }
       for (uint32_t h = 0; h < NH; ++h) {
         if ((eng0.served >> h) & 1) {
           uint32_t i = h / HPW, k = h % HPW;
@@ -554,6 +562,8 @@ public:
         c.wide = (k == 0) && pr_ev[p] && hl.wide;
         c.rhs  = (k == 0) ? hl.data : (hl.data >> 32);
         c.old  = c.v ? bank_read(bk, hl.row) : 0;
+        if (c.v)
+          ram_stats_.read(bk);
       }
     }
     const bool mb_lead_tk = (mb_lead < LANES) && tk[A_MBAR][mb_lead];
@@ -856,6 +866,8 @@ private:
   }
 
   void bank_write(uint32_t bk, uint32_t row, uint32_t be, uint64_t d) {
+    if (be != 0)
+      ram_stats_.write(bk, 8 * __builtin_popcount(be));
     uint8_t* p = &mem_[size_t(row) * ROW_BYTES + bk * BANK_BYTES];
     for (uint32_t k = 0; k < BANK_BYTES; ++k) {
       if ((be >> k) & 1)
@@ -1180,6 +1192,7 @@ private:
   SmSram*   simobject_;
   Config    config_;
   std::vector<uint8_t> mem_;
+  RamStats ram_stats_;
   SmSramCfg cfg_;
   PerfStats perf_stats_;
 

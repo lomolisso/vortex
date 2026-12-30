@@ -14,6 +14,7 @@
 #pragma once
 
 #include "instr_trace.h"
+#include "ram_stats.h"
 
 namespace vortex {
 
@@ -76,6 +77,10 @@ private:
   uint32_t total_stalls_ = 0;
   instr_trace_t* cur_trace_ = nullptr;
   uint64_t       release_cycle_ = 0;
+  RamStats       ram_stats_;
+
+  void count_reads(const instr_trace_t* trace);
+  void count_write(const instr_trace_t* trace);
 
   friend class SimObject<OpcUnit>;
   friend class Operands;  // Operands::get_exit_code reads regs_ directly

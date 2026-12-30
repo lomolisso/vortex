@@ -20,10 +20,6 @@
 #include <verilated_vcd_c.h>
 #endif
 
-#ifdef SAIF_OUTPUT
-#include <verilated_saif_c.h>
-#endif
-
 #if defined(VCD_OUTPUT) && defined(SAIF_OUTPUT)
 #error "VCD_OUTPUT and SAIF_OUTPUT cannot both be defined"
 #endif
@@ -45,6 +41,7 @@
 #include <unordered_map>
 
 #include <dram_sim.h>
+#include <vl_options.h>
 #include <util.h>
 
 #ifndef TRACE_START_TIME
@@ -120,6 +117,8 @@ public:
     // turn off assertion before reset
     context_->assertOn(false);
 
+    vl_ram_stats(context_);
+
     // create device instance
     device_ = new Vrtlsim_shim(context_);
 
@@ -132,17 +131,30 @@ public:
   #endif
 
   #ifdef SAIF_OUTPUT
-    context_->traceEverOn(true);
-    sfp_ = new VerilatedSaifC();
-    device_->trace(sfp_, 99);
-    const char* saif_file = std::getenv("SAIF_FILE");
-    sfp_->open(saif_file ? saif_file : "trace.saif");
+    saif_.reset(new SaifTrace(context_, device_, trace_start_time, trace_stop_time));
   #endif
 
     ram_ = nullptr;
 
     // reset the device
     this->reset();
+
+    // A program that leaks a reference to the device never destroys the model;
+    // its use counters and activity file are written when the program exits.
+  #ifndef SAIF_OUTPUT
+    if (std::getenv("RAM_STATS"))
+  #endif
+    {
+      static bool once = false;
+      if (!once) {
+        once = true;
+        std::atexit([] {
+          if (open_)
+            open_->finish_model();
+        });
+      }
+      open_ = this;
+    }
 
     // Turn on assertion after reset
     context_->assertOn(true);
@@ -161,16 +173,22 @@ public:
     tfp_->close();
     delete tfp_;
   #endif
-  #ifdef SAIF_OUTPUT
-    sfp_->close();
-    delete sfp_;
-  #endif
+    this->finish_model();
 
     // Model before context: the model holds a reference to the context it was
     // built with, so releasing the context first would leave that reference
     // dangling through the model's own destruction.
     delete device_;
     delete context_;
+  }
+
+  void finish_model() {
+    if (open_ == this)
+      open_ = nullptr;
+  #ifdef SAIF_OUTPUT
+    saif_.reset();
+  #endif
+    device_->final();
   }
 
   void cout_flush() {
@@ -320,9 +338,7 @@ private:
     }
   #endif
   #ifdef SAIF_OUTPUT
-    if (sim_trace_enabled()) {
-      sfp_->dump(timestamp);
-    }
+    saif_->dump(timestamp);
   #endif
     ++timestamp;
   }
@@ -431,8 +447,9 @@ private:
   VerilatedVcdC *tfp_;
 #endif
 #ifdef SAIF_OUTPUT
-  VerilatedSaifC *sfp_;
+  std::unique_ptr<SaifTrace> saif_;
 #endif
+  static inline Impl* open_ = nullptr;
 };
 
 ///////////////////////////////////////////////////////////////////////////////

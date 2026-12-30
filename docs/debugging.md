@@ -139,3 +139,14 @@ When RTL debugging stalls — sparse-mode numerical failures, pipeline races, an
 ## SAIF trace for power analysis
 
 Use the `--saif` flag to capture switching activity during RTL simulation. The trace.saif file will be generated in the current directory. Use `SAIF_FILE` and `SAIF_INST` argument during synthesis build to generate accurate power report.
+
+## Use counters of the memories
+
+`--ram_stats[=file]` counts reads, writes, enabled and idle cycles and written bytes of every memory bank, in SimX and in all RTL drivers, and prints one line per kind of memory at the end of the run. SimX always has the counters. An RTL simulator gets them only when it is built for it, which `blackbox.sh` does: they make the build about a tenth slower. The simulated cycles do not change.
+
+    $ ./ci/blackbox.sh --driver=rtlsim --app=sgemm --ram_stats=rtl.tsv
+    $ ./ci/blackbox.sh --driver=simx --app=sgemm --ram_stats=simx.tsv
+    $ ./hw/scripts/ram_stats.py rtl.tsv --units       # one line per memory; --banks: per bank; --tsv: for scripts
+    $ ./hw/scripts/ram_stats.py rtl.tsv simx.tsv      # side by side, differences above 5 % marked
+
+Outside `blackbox.sh`, set `RAM_STATS=<file>` for the program, and for RTL also for the build of the driver (the makefiles read the same variable); a simulator built without counters refuses to run with it. A bank is a logical bank with the shape it has in the RTL, not a macro. In RTL the counters sit in `VX_ram`, `VX_dp_ram` and `VX_sp_ram` (`VX_ram_stats.sv`, simulation only), so a new memory is counted without further work. SimX counts the memories it models: the model holds a `RamStats` (`sim/simx/ram_stats.h`) and calls `read` or `write` where it performs the access; `RULES` in `ram_stats.py` maps the RTL instance path to the SimX name. Memories without a SimX side are listed as not compared.

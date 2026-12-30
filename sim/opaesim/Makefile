@@ -215,8 +215,14 @@ endif
 
 # Enable SAIF tracing
 ifdef SAIF
-	VL_FLAGS += --trace-saif
+	VL_FLAGS += --trace-saif --trace-structs
 	CXXFLAGS += -DSAIF_OUTPUT
+endif
+
+# Use counters of the memories: the variable names the file of the run
+ifdef RAM_STATS
+	VL_FLAGS += -DRAM_STATS
+	CXXFLAGS += -DRAM_STATS
 endif
 
 # use our OPAE shim

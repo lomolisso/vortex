@@ -387,6 +387,22 @@ module VX_dp_ram #(
     end
 `else
     // simulation
+`ifdef RAM_STATS
+    VX_ram_stats #(
+        .DATAW   (DATAW),
+        .SIZE    (SIZE),
+        .MASKW   (WRENW),
+        .PORTS   ("1R1W"),
+        .LATENCY ((OUT_REG != 0) ? 1 : 0),
+        .SRAM    ((LUTRAM == 0 && OUT_REG != 0 && `RAM_IS_LARGE(SIZE, DATAW)) ? 1 : 0)
+    ) stats (
+        .clk   (clk),
+        .reset (reset),
+        .read  (read),
+        .write (write),
+        .wmask ((WRENW == 1) ? {WRENW{1'b1}} : wren)
+    );
+`endif
     reg [DATAW-1:0] ram [0:SIZE-1];
     `RAM_INITIALIZATION
 

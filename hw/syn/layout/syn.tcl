@@ -45,5 +45,12 @@ foreach x [get_db insts] {
 }
 macro_census rpt/macros_syn.txt $mn
 puts "AREA cells_um2=[expr $ca/($s*$s)] macros_um2=[expr $ma/($s*$s)]"
+# Activity from a test (README.md): the share of the pins that got a value, and those that did not
+if {[info exists ::env(SAIF)] && $::env(SAIF) ne ""} {
+  read_stimulus -file $::env(SAIF) -format saif -dut_instance $TOP
+  report_sdb_annotation > rpt/activity.rpt
+  report_sdb_annotation -show_details all:unasserted > rpt/activity_missing.rpt
+  puts [exec cat rpt/activity.rpt]
+}
 stage write
 exit

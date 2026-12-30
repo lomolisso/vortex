@@ -15,6 +15,7 @@
 #include "processor_impl.h"
 #include "core.h"
 #include "scheduler.h"
+#include "ram_stats.h"
 #include <VX_types.h>
 
 #include <algorithm>
@@ -261,6 +262,7 @@ ProcessorImpl::ProcessorImpl()
 }
 
 ProcessorImpl::~ProcessorImpl() {
+  RamStats::finish();
   printf("PERF: cache write-back after the launches: %lu cycles, not in the cycles above\n", flush_cycles_);
   SimPlatform::instance().finalize();
 }
@@ -396,10 +398,8 @@ void ProcessorImpl::forward_delegated_launch() {
 }
 
 void ProcessorImpl::reset() {
+  RamStats::launch();
   SimPlatform::instance().reset();
-  perf_mem_reads_ = 0;
-  perf_mem_writes_ = 0;
-  perf_mem_latency_ = 0;
   perf_mem_pending_reads_ = 0;
   is_cycle_initialized_ = false;
 }

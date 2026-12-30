@@ -99,7 +99,8 @@ public:
   static uint64_t local_addr(uint64_t addr);
   static uint64_t global_addr(uint32_t channel, uint64_t local);
 
-  // One "PERF: dram ..." line with the totals of the given memory systems.
+  // One "PERF: dram ..." line: the given memory systems over all launches. A program
+  // with several also gets "PERF: dram-last-launch ...", as stats() counts one launch.
   static void print_perf(const DramSim* const* systems, uint32_t count);
 
 private:

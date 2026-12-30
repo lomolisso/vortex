@@ -36,6 +36,7 @@
 #include "types.h"
 #include "instr.h"
 #include "debug.h"
+#include "ram_stats.h"
 #include "tcu_desc_ref.h"
 #include <vx_fe_isa.h>
 
@@ -92,6 +93,12 @@ public:
     uint64_t stalls = 0;     // cycles a micro-op waited on A or B, per buffer
     uint64_t hits   = 0;     // cycles B was resident for a micro-op
   };
+
+  // `unit`: the core of these buffers.
+  explicit TcuH100Bufs(const std::string& unit)
+    : a_stats_("tensor buffer A", unit, {NB, 1, A_ROWS * 128, 16, "1R1W", 0, 1, false})
+    , b_stats_("tensor buffer B", unit, {1, 1, B_COLS * 128, 16, "1R1W", 0, 1, false})
+  {}
 
   void reset() {
     for (auto& s : src_) s = Src{};
@@ -199,6 +206,10 @@ public:
             DT(3, "tcu-tbuf fill ready: src=" << sid);
           }
           const bool is_b = (sid == B_SRC);
+          if (is_b)
+            b_stats_.write(0, 128);
+          else
+            a_stats_.write(sid, 128);
           tcu_csv(now, is_b ? "bbuf" : "abuf", is_b ? -1 : int32_t(sid), is_b ? "b_rsp" : "a_rsp",
                   (is_b ? "c" : "i") + std::to_string(s.rsp_ctr));
           if (s.done_cycle == now)
@@ -265,6 +276,8 @@ public:
 
 private:
   static constexpr uint32_t TAG_SHIFT = 16;
+
+  RamStats a_stats_, b_stats_;
 
   struct Src {
     bool     valid     = false;

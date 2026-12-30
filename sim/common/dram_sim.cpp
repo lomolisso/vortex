@@ -140,6 +140,12 @@ public:
     for (auto& e : inflight_) {
       e.second.reported = false;
     }
+    bool used = false;
+    for (auto& ch : channels_) {
+      used |= (ch.stats.rd_reqs + ch.stats.wr_reqs) != 0;
+      add(ch.before, ch.stats);
+    }
+    launches_ += used;
     for (auto& ch : channels_) {
       ch.read_done.clear();
       ch.write_pipe.clear();
@@ -237,6 +243,18 @@ public:
     return ch.stats;
   }
 
+  // The channel's counts over all launches; the controller's own never restart.
+  Stats total(uint32_t channel) const {
+    auto t = this->stats(channel);
+    add(t, channels_.at(channel).before);
+    return t;
+  }
+
+  // Launches before the current one that reached the memory.
+  uint32_t launches() const {
+    return launches_;
+  }
+
   uint32_t num_channels() const {
     return config_.num_channels;
   }
@@ -247,6 +265,17 @@ public:
   }
 
 private:
+  static void add(Stats& t, const Stats& s) {
+    t.rd_bytes += s.rd_bytes;
+    t.wr_bytes += s.wr_bytes;
+    t.rd_reqs += s.rd_reqs;
+    t.wr_reqs += s.wr_reqs;
+    t.ooo_rsps += s.ooo_rsps;
+    t.bp_stalls += s.bp_stalls;
+    t.wr_rsps += s.wr_rsps;
+    t.dram_ticks += s.dram_ticks;
+  }
+
   struct Inflight {
     uint64_t tag;
     uint32_t channel;
@@ -284,7 +313,8 @@ private:
     std::deque<OrderedRsp> rsps;
     std::set<uint64_t> unanswered;
     uint64_t next_order = 0;
-    mutable Stats stats = {};
+    mutable Stats stats = {};           // of this launch
+    Stats before = {};                  // of the earlier ones
   };
 
   // Ramulator's flat address of one sector: the channel above the packed
@@ -425,6 +455,7 @@ private:
   std::unordered_map<uint32_t, Inflight> inflight_;
   std::vector<uint32_t> retired_;
   uint32_t next_seq_ = 0;
+  uint32_t launches_ = 0;
   uint64_t sm_cycles_ = 0;
   uint64_t dram_ticks_ = 0;
   uint64_t clock_acc_ = 0;
@@ -530,21 +561,33 @@ uint64_t DramSim::global_addr(uint32_t channel, uint64_t local) {
 }
 
 void DramSim::print_perf(const DramSim* const* systems, uint32_t count) {
-  Stats t{};
-  for (uint32_t i = 0; i < count; ++i) {
-    for (uint32_t c = 0; c < systems[i]->impl_->num_channels(); ++c) {
-      auto& s = systems[i]->stats(c);
-      t.rd_bytes += s.rd_bytes;
-      t.wr_bytes += s.wr_bytes;
-      t.rd_reqs += s.rd_reqs;
-      t.wr_reqs += s.wr_reqs;
-      t.ooo_rsps += s.ooo_rsps;
-      t.bp_stalls += s.bp_stalls;
-      t.wr_rsps += s.wr_rsps;
-      t.dir_switches += s.dir_switches;
+  auto print = [&](const char* what, bool whole) {
+    Stats t{};
+    for (uint32_t i = 0; i < count; ++i) {
+      for (uint32_t c = 0; c < systems[i]->impl_->num_channels(); ++c) {
+        auto s = whole ? systems[i]->impl_->total(c) : systems[i]->stats(c);
+        t.rd_bytes += s.rd_bytes;
+        t.wr_bytes += s.wr_bytes;
+        t.rd_reqs += s.rd_reqs;
+        t.wr_reqs += s.wr_reqs;
+        t.ooo_rsps += s.ooo_rsps;
+        t.bp_stalls += s.bp_stalls;
+        t.wr_rsps += s.wr_rsps;
+        t.dir_switches += s.dir_switches;
+      }
     }
+    fprintf(stdout, "PERF: %s rd_reqs=%lu wr_reqs=%lu rd_bytes=%lu wr_bytes=%lu ooo_rsps=%lu bp_stalls=%lu wr_rsps=%lu",
+            what, (unsigned long)t.rd_reqs, (unsigned long)t.wr_reqs, (unsigned long)t.rd_bytes, (unsigned long)t.wr_bytes,
+            (unsigned long)t.ooo_rsps, (unsigned long)t.bp_stalls, (unsigned long)t.wr_rsps);
+    if (whole)
+      fprintf(stdout, " dir_switches=%lu", (unsigned long)t.dir_switches);
+    fprintf(stdout, "\n");
+  };
+  bool several = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    several |= systems[i]->impl_->launches() != 0;
   }
-  fprintf(stdout, "PERF: dram rd_reqs=%lu wr_reqs=%lu rd_bytes=%lu wr_bytes=%lu ooo_rsps=%lu bp_stalls=%lu wr_rsps=%lu dir_switches=%lu\n",
-          (unsigned long)t.rd_reqs, (unsigned long)t.wr_reqs, (unsigned long)t.rd_bytes, (unsigned long)t.wr_bytes, (unsigned long)t.ooo_rsps,
-          (unsigned long)t.bp_stalls, (unsigned long)t.wr_rsps, (unsigned long)t.dir_switches);
+  if (several)
+    print("dram-last-launch", false);
+  print("dram", true);
 }

@@ -15,6 +15,7 @@
 #include "mem_block_pool.h"
 #include "debug.h"
 #include "types.h"
+#include "ram_stats.h"
 #if VX_CFG_EXT_A_ENABLED
 #include "amo_unit.h"
 #endif
@@ -666,6 +667,16 @@ public:
       , amo_unit_(__MAX(2u, (uint32_t)VX_CFG_AMO_RS_SIZE))
 #endif
   {
+    // "cluster0-l2cache-bank3" holds the memories "l2cache tags" and "l2cache data"
+    const auto cache = RamStats::place(this->name());
+    auto kind = cache.substr(cache.rfind('-') + 1);
+    kind.resize(kind.find_last_not_of("0123456789") + 1);
+    const uint32_t ways = params.lines_per_set;
+    // the model's addresses have XLEN bits, a tag in the memory only the physical ones
+    tag_bits_ = std::min<int32_t>(params.tag_select_addr_end + 1, VX_CFG_MEM_ADDR_WIDTH) - params.tag_select_addr_start;
+    tag_stats_ = RamStats(kind + " tags", this->name(), RamStats::Shape{1, params.sets_per_bank, ways * tag_bits_, tag_bits_});
+    data_stats_ = RamStats(kind + " data", this->name(), RamStats::Shape{
+      params.words_per_line, params.sets_per_bank * ways, 8u << config.W, 8, "1RW"});
     this->on_reset();
   }
 
@@ -751,7 +762,8 @@ public:
 
 protected:
   void on_reset() {
-    perf_stats_ = Cache::PerfStats();
+    // perf_stats_ survives: a launch re-enters reset(), a counter does not restart
+    // there (core.cpp keeps its own the same way). A launch is a difference of two reads.
     pending_mshr_size_ = 0;
     pending_amo_probes_ = 0;
     pipe_core_lines_.clear();
@@ -911,6 +923,7 @@ private:
       }
 #endif
       pipe_req_->push(bank_req);
+      tag_stats_.read(0);
       DT(3, this->name() << " replay-deq: " << bank_req);
       return;
     }
@@ -971,6 +984,7 @@ private:
         bank_req.mshr_id = mshr_id;
         bank_req.data    = mem_rsp.data;
         pipe_req_->push(bank_req);
+        tag_stats_.read(0);
         // The chain wakes at accept: its replays enter the pipe behind the fill,
         // so they reach the array after the install. The forward window answers
         // the chain's leading reads from the staged sector meanwhile.
@@ -1148,6 +1162,7 @@ private:
       bank_req.amo_cmp = core_req.amo_cmp;
       bank_req.flags   = core_req.flags;
       pipe_req_->push(bank_req);
+      tag_stats_.read(0);
       DT(3, this->name() << " core-req: " << core_req);
 
       // pending_mshr_size_ tracks Core-typed in-flight requests so the
@@ -1252,6 +1267,7 @@ private:
         this->memReqSend(wb);
         DT(3, this->name() << " writeback: " << wb);
         ++perf_stats_.evictions;
+        this->count_sector_read(s);
       }
 
       // Repurpose the victim way for the new line: all sectors invalid.
@@ -1267,6 +1283,12 @@ private:
     sec.dirty      = false;
     sec.dirty_mask = 0;
     sec.data       = bank_req.data;
+    tag_stats_.write(0, tag_bits_);
+    if (data_stats_) {
+      const uint32_t words = params_.words_per_line / params_.sectors_per_line;
+      for (uint32_t w = 0; w < words; ++w)
+        data_stats_.write(sector_id * words + w, uint64_t(8) << config_.W);
+    }
     return true;
   }
 
@@ -1387,6 +1409,7 @@ private:
       byteen &= bank_req.byteen;
 #endif
       sector_merge(hit_sec, store_block, byteen);
+      this->count_word_write(bank_req.addr, byteen);
       if (config_.write_back) {
         hit_sec.dirty = true;
         hit_sec.dirty_mask |= byteen;
@@ -1406,6 +1429,8 @@ private:
       amo_unit_.invalidate(line_addr, /*except=*/hid);
     }
 
+    data_stats_.read(data_slice(bank_req.addr));
+
     // Send AMO response.
     MemRsp rsp{bank_req.req_tag, bank_req.hart_id, bank_req.uuid};
     rsp.data = rsp_block;
@@ -1419,6 +1444,21 @@ private:
     return true;
   }
 #endif
+
+  // Use counts of the data array, one memory per word of the line.
+  uint32_t data_slice(uint64_t addr) const {
+    return uint32_t(addr >> config_.W) & (params_.words_per_line - 1);
+  }
+  void count_word_write(uint64_t addr, uint64_t byteen) {
+    data_stats_.write(data_slice(addr), 8 * __builtin_popcountll(byteen));
+  }
+  void count_sector_read(uint32_t sector) {
+    if (!data_stats_)
+      return;
+    const uint32_t words = params_.words_per_line / params_.sectors_per_line;
+    for (uint32_t w = 0; w < words; ++w)
+      data_stats_.read(sector * words + w);
+  }
 
   // Pipeline tail: process the head of pipe_req_ — at most one bank_req_t per tick.
 
@@ -1531,6 +1571,7 @@ private:
         this->memReqSend(wb);
         DT(3, this->name() << " amo-probe-wb: " << wb);
         ++perf_stats_.evictions;
+        this->count_sector_read(sector_id);
       }
       if (hit) {
         set.lines.at(hit_id).sectors.at(sector_id).reset();
@@ -1653,6 +1694,7 @@ private:
           this->commitWriterErase(bank_req.adm_seq);
         }
         sector_merge(hit_sec, bank_req.data, bank_req.byteen);
+        this->count_word_write(bank_req.addr, bank_req.byteen);
         if (config_.write_back) {
           hit_sec.dirty = true;
           hit_sec.dirty_mask |= bank_req.byteen;
@@ -1669,8 +1711,10 @@ private:
       }
       if (need_core_rsp(bank_req) && !bank_req.skip_core_rsp) {
         MemRsp rsp{bank_req.req_tag, bank_req.hart_id, bank_req.uuid};
-        if (!bank_req.write)
+        if (!bank_req.write) {
           rsp.data = hit_sec.data;
+          data_stats_.read(data_slice(bank_req.addr));
+        }
         this->core_rsp_out.send(rsp);
         crsp_sent_ = true;
         DT(3, this->name() << " replay-rsp: " << rsp);
@@ -1776,6 +1820,7 @@ private:
         auto &hit_sec = set.lines.at(hit_id).sectors.at(sector_id);
         if (bank_req.write) {
           sector_merge(hit_sec, bank_req.data, bank_req.byteen);
+          this->count_word_write(bank_req.addr, bank_req.byteen);
           if (config_.write_back) {
             hit_sec.dirty = true;
             hit_sec.dirty_mask |= bank_req.byteen;
@@ -1807,8 +1852,10 @@ private:
         }
         if (need_rsp) {
           MemRsp rsp{bank_req.req_tag, bank_req.hart_id, bank_req.uuid};
-          if (!bank_req.write)
+          if (!bank_req.write) {
             rsp.data = hit_sec.data;
+            data_stats_.read(data_slice(bank_req.addr));
+          }
           this->core_rsp_out.send(rsp);
           crsp_sent_ = true;
           DT(3, this->name() << " core-rsp: " << rsp);
@@ -1912,6 +1959,7 @@ private:
             this->memReqSend(mem_req);
             DT(3, this->name() << " flush-wb: " << mem_req);
             ++perf_stats_.evictions;
+            this->count_sector_read(flush_sector_idx_);
             sec.dirty = false;
             sec.dirty_mask = 0;
           }
@@ -1996,6 +2044,7 @@ private:
           this->memReqSend(wb);
           DT(3, this->name() << " fence-wb: " << wb);
           ++perf_stats_.evictions;
+          this->count_sector_read(i);
         }
         line.reset();
       } else {
@@ -2179,6 +2228,8 @@ private:
   TFifo<bank_req_t>::Ptr pipe_req_;
 
   Cache::PerfStats perf_stats_;
+  RamStats tag_stats_, data_stats_;
+  uint32_t tag_bits_ = 0;
 
   uint64_t pending_read_reqs_;
   uint64_t pending_write_reqs_;
