@@ -128,7 +128,10 @@ module VX_fifo_queue #(
         // OUT_REG=1: synchronous read. rd_ptr_r already leads the head by one, so
         //   present the look-ahead address (rd_ptr_n, the next read pointer): the
         //   registered read then returns ram[rd_ptr_r], maybe the word pushed now.
+        //   The word read stays, so read again only when the pointer moves or the word
+        //   it waits for is pushed.
         wire [ADDRW-1:0] rd_addr = (OUT_REG != 0) ? rd_ptr_n : rd_ptr_r;
+        wire rd_en = (OUT_REG == 0) || pop || (push && (wr_ptr_r == rd_ptr_r));
 
         VX_ram #(
             .DATAW     (DATAW),
@@ -139,7 +142,7 @@ module VX_fifo_queue #(
         ) ram (
             .clk   (clk),
             .reset (reset),
-            .read  (1'b1),
+            .read  (rd_en),
             .raddr (rd_addr),
             `UNUSED_PIN (rd_ready),
             .rdata (data_out_w),

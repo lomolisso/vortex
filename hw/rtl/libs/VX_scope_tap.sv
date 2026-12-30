@@ -114,6 +114,9 @@ module VX_scope_tap #(
 
     wire write_en = (tap_state == TAP_STATE_RUN) && do_capture && !ring_full;
 
+    // A write meets the read address only while the ring is empty; the host
+    // counts samples before it reads them, so that word is never sent.
+
     if (HAS_TRIGGERS) begin : g_delta_store
         if (XTRIGGERW != 0 && HTRIGGERW != 0) begin : g_data_in_pxh
             assign data_in  = {probes, xtriggers, htriggers};
@@ -123,21 +126,21 @@ module VX_scope_tap #(
             assign data_in  = {probes, htriggers};
         end
         assign do_capture = dflush || (xtriggers != prev_xtrig) || (htriggers != prev_htrig) || (htriggers != '0);
-        VX_dp_ram #(
+        VX_ram #(
             .DATAW (IDLE_CTRW),
-            .SIZE  (DEPTH),
-            .OUT_REG (1),
-            .RDW_MODE ("R")
+            .SIZE  (DEPTH)
         ) delta_store (
             .clk   (clk),
             .reset (reset),
             .read  (1'b1),
-            .wren  (1'b1),
+            .raddr (raddr[ADDRW-1:0]),
+            `UNUSED_PIN (rd_ready),
+            .rdata (delta_value),
             .write (write_en),
+            .wmask (1'b1),
             .waddr (waddr[ADDRW-1:0]),
             .wdata (delta),
-            .raddr (raddr[ADDRW-1:0]),
-            .rdata (delta_value)
+            `UNUSED_PIN (wr_ready)
         );
     end else begin : g_no_delta_store
         assign data_in = probes;
@@ -145,21 +148,21 @@ module VX_scope_tap #(
         assign do_capture = 1;
     end
 
-    VX_dp_ram #(
+    VX_ram #(
         .DATAW (DATAW),
-        .SIZE  (DEPTH),
-        .OUT_REG (1),
-        .RDW_MODE ("R")
+        .SIZE  (DEPTH)
     ) data_store (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
-        .wren  (1'b1),
+        .raddr (raddr[ADDRW-1:0]),
+        `UNUSED_PIN (rd_ready),
+        .rdata (data_value),
         .write (write_en),
+        .wmask (1'b1),
         .waddr (waddr[ADDRW-1:0]),
         .wdata (data_in),
-        .raddr (raddr[ADDRW-1:0]),
-        .rdata (data_value)
+        `UNUSED_PIN (wr_ready)
     );
 
     always @(posedge clk) begin
