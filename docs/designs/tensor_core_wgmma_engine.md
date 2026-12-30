@@ -550,7 +550,7 @@ ctx::wait_group<1>();                 // k-tile i-1's wgmma has read its slabs
 empty[(i - 1) % S].arrive();          // hand those slabs back
 ```
 
-[`tests/regression/sgemm_tcu_wg_mbar`](../../tests/regression/sgemm_tcu_wg_mbar)
+[`tests/regression/tk_bf16_gemm`](../../tests/regression/tk_bf16_gemm)
 runs this mainloop with a DXA producer warp.
 
 ---
@@ -559,10 +559,8 @@ runs this mainloop with a DXA producer warp.
 
 | category | covers |
 |---|---|
-| `tensor` | WMMA across thread counts, issue widths and formats |
-| `tensor_wg` | WGMMA, register- and memory-sourced, with and without FEDP2K |
-| `tensor_sp`, `tensor_mx`, `tensor_sp_mx` | sparsity, block-scaled formats, and both together |
-| `mbar` | the wgmma groups in an mbarrier mainloop (`sgemm_tcu_wg_mbar`), and a release waiting for `TCU_LD` (`sgemm_tcu_mx_mbar`) |
+| `tensor_wg` | WGMMA: formats, swizzles, operand layouts, wait groups (`wgmma_h100`) |
+| `workloads` | whole programs, with the wgmma groups in an mbarrier mainloop (`tk_bf16_gemm`) |
 | `unittest`, `hw-tcu` | the FEDP datapath per format, against a windowed reference |
 | `fpga_gate`, `asic_gate`, `tensor` device | timing and area of the unit |
 

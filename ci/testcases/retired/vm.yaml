@@ -1,4 +1,11 @@
-# Cases of vm whose design is no longer in the tree. Not loaded by ci/testcase.py.
+# OLD TESTS, NOT RUN: address translation. ci/testcase.py does not load this folder.
+# Why: the virtual-memory hardware (hw/rtl/vm, sim/simx/mmu.cpp) is still in the tree, but
+# its translation sits behind the core's L1, and the L1 of today sits in the core in
+# front of it, so the build refuses VX_CFG_VM_ENABLE (constraint SM_SRAM_NO_VM in
+# VX_config.toml).
+# Before they run again: the SM must translate an address before its L1 looks it up,
+# and SM_SRAM_NO_VM must be gone. Then move this file to ci/testcases/, set xlen to
+# [64] (the GPU has no 32-bit build any more), and drop cache:reject-sm-sram-vm.
 category: vm
 defaults:
   xlen:
@@ -14,7 +21,6 @@ tests:
   - rtlsim
   dir: tests/regression/sgemm
   target: run-{driver}
-  retired: its design is gone
 - id: isa-2
   via: make-run
   drivers:
@@ -22,7 +28,6 @@ tests:
   - rtlsim
   dir: tests/regression/diverge
   target: run-{driver}
-  retired: its design is gone
 - id: isa-3
   via: make-run
   drivers:
@@ -30,7 +35,6 @@ tests:
   - rtlsim
   dir: tests/regression/dogfood
   target: run-{driver}
-  retired: its design is gone
 - id: isa-4
   via: make-run
   drivers:
@@ -38,7 +42,6 @@ tests:
   - rtlsim
   dir: tests/regression/raycast
   target: run-{driver}
-  retired: its design is gone
 - id: isa-5
   via: make-run
   drivers:
@@ -46,7 +49,6 @@ tests:
   - rtlsim
   dir: tests/graphics/gfx_draw3d
   target: run-{driver}
-  retired: its design is gone
 - id: isa-6
   via: make-run
   drivers:
@@ -55,7 +57,6 @@ tests:
   dir: tests/regression/sgemm
   target: run-{driver}
   configs+: -DVX_CFG_VM_ADDR_MODE=BARE
-  retired: its design is gone
 - id: isa-7
   via: make-run
   drivers:
@@ -64,7 +65,6 @@ tests:
   dir: tests/regression/diverge
   target: run-{driver}
   configs+: -DVX_CFG_VM_ADDR_MODE=BARE
-  retired: its design is gone
 - id: isa-8
   via: make-run
   drivers:
@@ -73,7 +73,6 @@ tests:
   dir: tests/regression/dogfood
   target: run-{driver}
   configs+: -DVX_CFG_VM_ADDR_MODE=BARE
-  retired: its design is gone
 - id: isa-9
   via: make-run
   drivers:
@@ -82,7 +81,6 @@ tests:
   dir: tests/regression/raycast
   target: run-{driver}
   configs+: -DVX_CFG_VM_ADDR_MODE=BARE
-  retired: its design is gone
 - id: isa-10
   via: make-run
   drivers:
@@ -91,7 +89,6 @@ tests:
   dir: tests/graphics/gfx_draw3d
   target: run-{driver}
   configs+: -DVX_CFG_VM_ADDR_MODE=BARE
-  retired: its design is gone
 - id: tlb-stress-l1
   via: make-run
   drivers:
@@ -103,7 +100,6 @@ tests:
     OPTS: -t0 -n16 -p1
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: tlb-stress-l2
   via: make-run
   drivers:
@@ -115,7 +111,6 @@ tests:
     OPTS: -t0 -n16 -p32
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: tlb-stress-walk
   via: make-run
   drivers:
@@ -127,7 +122,6 @@ tests:
     OPTS: -t0 -n16 -p128
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: vm-fence
   via: make-run
   drivers:
@@ -139,7 +133,6 @@ tests:
     OPTS: -t1 -n16 -p1
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: vm-drain
   via: make-run
   drivers:
@@ -151,7 +144,6 @@ tests:
     OPTS: -t2 -n16 -p4
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: vm-stress
   via: make-run
   drivers:
@@ -161,7 +153,6 @@ tests:
   target: run-{driver}
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: vm-amo
   via: make-run
   drivers:
@@ -174,7 +165,6 @@ tests:
     OPTS: -t3 -n16 -p2
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: vm-superpage
   via: make-run
   drivers:
@@ -184,7 +174,6 @@ tests:
   target: run-{driver}
   vars:
     OPTS: -t4 -n4 -p1
-  retired: its design is gone
 - id: tlb-concurrent
   via: make-run
   drivers:
@@ -197,7 +186,6 @@ tests:
     OPTS: -t0 -n32 -p8
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: mc-l2-amo
   via: make-run
   drivers:
@@ -210,7 +198,6 @@ tests:
     OPTS: -t3 -n16 -p2
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: mc-l3
   via: make-run
   drivers:
@@ -223,7 +210,6 @@ tests:
     OPTS: -t0 -n32 -p8
   env:
     VORTEX_RANDOMIZE_VA: 1
-  retired: its design is gone
 - id: vm-fault
   via: make-run
   drivers:
@@ -233,15 +219,12 @@ tests:
   target: run-{driver}
   vars:
     OPTS: -t0
-  retired: its design is gone
 - id: parity-vm-sgemm
   check: model_parity
   via: blackbox
   app: sgemm
-  retired: its design is gone
 - id: parity-vm-vecadd
   check: model_parity
   via: blackbox
   app: vecadd
   args: -n16384
-  retired: its design is gone

@@ -1,3 +1,5 @@
+// DOES NOT RUN AT THE MOMENT: it drives the register-tile WMMA operation, which the tensor unit no longer executes; it is being rebuilt for WGMMA.
+
 // Copyright © 2019-2023
 //
 // Licensed under the Apache License, Version 2.0 (the "License");

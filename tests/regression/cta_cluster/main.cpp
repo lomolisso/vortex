@@ -1,3 +1,5 @@
+// OLD TEST, NOT RUN: it needs a whole cluster on one core, and the GPU gives every block of a cluster its own core (see dlmem:cta_gang-*).
+
 // cta_cluster — showcase for `vx_launch_info_t::cluster_dim`.
 //
 // Computes `out[i] = scale[i / K] * x[i] + y[i]`. Every group of K

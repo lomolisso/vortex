@@ -161,7 +161,7 @@ int main(int argc, char* argv[]) {
   li.args_size    = mbar_mode ? sizeof(mbar_arg) : sizeof(kernel_arg);
   li.ndim         = 1;
   li.grid_dim[0]  = num_cta;
-  // Match sgemm_tcu_wg_dxa per-CTA shape: warps_per_cta = ISSUE_WIDTH.
+  // One warpgroup per block, as in a WGMMA kernel: ISSUE_WIDTH warps.
   li.block_dim[0] = block_threads;
   li.lmem_size    = mbar_mode ? ((cta_bytes + 7) & ~7u) + sizeof(uint64_t) : cta_bytes;
   RT_CHECK(vx_enqueue_launch(queue, &li, 0, nullptr, &launch_ev));

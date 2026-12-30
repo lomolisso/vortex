@@ -77,5 +77,9 @@ The `riscv`, `rvc` and `amo:isa-conformance` cases clone riscv-tests from GitHub
 
 `RISCV_TESTS_REPO=/path/to/riscv-tests.git` redirects only the main repository; the submodule still needs its `insteadOf` line.
 
+## Old tests
+
+`ci/testcases/retired/` holds old tests that do not run at the moment, such as address translation (`vm`). Its [README](../ci/testcases/retired/README.md) says why and what has to be true before they run again.
+
 ## Adding Your Tests to the CI Pipeline
 If you are a contributor, then you will need to add tests that integrate into the continuous integration pipeline. Remember, Pull Requests cannot be merged unless new code has tests and existing tests do not regress. Furthermore, if you are contributing a new feature, it is recommended that you add the ability to enable / disable the new feature that you are adding. See more at [CONTRIBUTING.md](../CONTRIBUTING.md) and [continuous_integration.md](continuous_integration.md).

@@ -1028,22 +1028,27 @@ correctly retained for retirement.)
 
 | Test | Covers |
 |---|---|
-| [`tests/regression/cta_cluster/`](../../tests/regression/cta_cluster/) | `cluster_dim` launch + DXA multicast broadcast SAXPY; K fills one core |
-| [`tests/regression/dxa_copy_mcast/`](../../tests/regression/dxa_copy_mcast/) | multicast against the stride contract (5 CI cells) |
+| [`tests/regression/cta_cluster/`](../../tests/regression/cta_cluster/) | `cluster_dim` launch + DXA multicast broadcast SAXPY; K fills one core. Old program, not run: a cluster no longer shares a core |
+| [`tests/regression/dxa_copy_mcast/`](../../tests/regression/dxa_copy_mcast/) | multicast to a cluster, dense, sparse and without the issuer (`dlmem.yaml`) |
 | [`tests/regression/sgemm2_dxa_mcast/`](../../tests/regression/sgemm2_dxa_mcast/) | multicast under a real GEMM |
-| [`tests/regression/sgemm_tcu_wg_dxa_mcast/`](../../tests/regression/sgemm_tcu_wg_dxa_mcast/) | multicast + TCU workgroup |
 | [`tests/regression/cluster_rank/`](../../tests/regression/cluster_rank/) | DLMEM build: `CTA_CLUSTER_RANK` over 1-, 2- and 3-D cluster shapes, the rank address map, a 256 KB local memory (`dlmem.yaml`) |
 | [`tests/regression/cta_gang/`](../../tests/regression/cta_gang/) | SPREAD launches (§4.6): every block once, a cluster inside one hardware cluster, ranks, the first cluster of a launch on cores 0..K−1, slot bases, an atomic rendezvous proving co-residency; the runtime's rejections and the version-1 struct; `parity-cta-gang` (`dlmem.yaml`) |
 | [`hw/unittest/cta_gang/`](../../hw/unittest/cta_gang/), [`tests/unittest/cta_gang/`](../../tests/unittest/cta_gang/) | `VX_cta_gang` and the SimX `CtaGang` against `dlmem_ref.h`, directed and random, with the same placement trace |
-| [`tests/regression/cluster_sync/`](../../tests/regression/cluster_sync/) | the cluster barrier (§4.7) on same-core and SPREAD clusters: an atomic count per cluster and phase before the arrive, read back after the release; sync, split arrive/wait, rank skew, `__syncthreads()` in between, and blocks exiting after an arrive while gang ids recycle; `parity-cluster-sync` and `parity-cluster-sync-1c` (`dlmem.yaml`) |
+| [`tests/regression/cluster_sync/`](../../tests/regression/cluster_sync/) | the cluster barrier (§4.7) on SPREAD clusters: an atomic count per cluster and phase before the arrive, read back after the release; sync, split arrive/wait, rank skew, `__syncthreads()` in between, and blocks exiting after an arrive while gang ids recycle; `parity-cluster-sync` (`dlmem.yaml`) |
 | [`hw/unittest/bar_unit/`](../../hw/unittest/bar_unit/) | done events and barrier arrivals sharing the gbar queue; the cluster barrier's local and gang completion, releases, stale releases and queue bound |
+
+> **Sections 11.1 to 11.3 describe old tests that no longer exist.** The `cta_cluster-*`,
+> `dxa_copy_mcast-mc`, `dxa_copy_mcast-2c2s` and `sgemm2_dxa_mcast-mc` cases put a whole
+> cluster on one core. The GPU now gives every block of a cluster its own core; the cases
+> for that are `cta_gang-*`, `cluster_sync-*`, `dxa_copy_mcast-cluster*` and
+> `sgemm2_dxa_mcast-spread*` in `ci/testcases/dlmem.yaml`.
 
 ### 11.1 The coverage shape
 
 Multi-core itself is well covered — 65 of the catalog's ~550 cells run
 `shape.cores > 1` or `shape.clusters > 1`, across `sgemm`, `diverge`,
 `gfx_draw3d`, `dogfood`, `amo`, `occupancy` and more. What matters for §4.5 is
-narrower: **only four apps set `cluster_dim` at all**, and they are the only
+narrower: **only three apps set `cluster_dim` at all**, and they are the only
 ones that can exercise the message lock.
 
 | App | Uses `cluster_dim` | Multi-core cells |
@@ -1051,7 +1056,6 @@ ones that can exercise the message lock.
 | `cta_cluster` | yes — K = `NUM_WARPS` | `cta_cluster-mc`, `cta_cluster-2c2s` |
 | `dxa_copy_mcast` | yes — K = receiver count | `dxa_copy_mcast-mc`, `dxa_copy_mcast-2c2s` |
 | `sgemm2_dxa_mcast` | yes | `sgemm2_dxa_mcast-mc` |
-| `sgemm_tcu_wg_dxa_mcast` | yes | `sgemm_tcu_wg_dxa_mcast-mc` |
 
 Before those cells, every one of the 18 cluster/multicast cells ran at 1
 cluster × 1 core, where each fan-out level is 1-wide and the lock never
@@ -1080,7 +1084,6 @@ clustering rather than that.
 | `dxa_copy_mcast-mc` | 2 cores + L2 | simx, rtlsim | simx, rtlsim |
 | `dxa_copy_mcast-2c2s` | 2 clusters × 2 cores + L2 | simx, rtlsim | simx, rtlsim |
 | `sgemm2_dxa_mcast-mc` | 2 cores + L2 | simx, rtlsim | — |
-| `sgemm_tcu_wg_dxa_mcast-mc` | 2 cores + L2 | simx, rtlsim | — |
 
 `cta_cluster-mc` is the direct guard: it is the configuration measured to
 deadlock without the message lock, on the app whose whole purpose is to

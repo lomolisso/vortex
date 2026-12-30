@@ -9,7 +9,7 @@ harness (ci/test_runner.py) both build on it. See docs/designs/continuous_integr
 A *case* (class Spec) is one declarative test. A testcases file lists entries per
 category; an entry with `drivers: [...]` expands to one case per driver. The GPU is XLEN 64
 only; `xlen` still filters cases against the ambient build tree's XLEN.
-Cases of deleted designs are kept in ci/testcases/retired/, which is not loaded.
+ci/testcases/retired/ holds old tests that do not run; it is not loaded (see its README.md).
 
   testcase.py lint
       validate every case; exit non-zero on any error

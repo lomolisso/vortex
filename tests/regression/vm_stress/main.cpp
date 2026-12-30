@@ -1,3 +1,5 @@
+// OLD TEST, NOT RUN: address translation (VX_CFG_VM_ENABLE), which the build refuses today; see ci/testcases/retired/README.md.
+
 #include <iostream>
 #include <unistd.h>
 #include <string.h>
