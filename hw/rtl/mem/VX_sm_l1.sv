@@ -519,6 +519,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     reg  [MSHR-1:0] rp_inc;
     wire [MSHR-1:0] rp_dec;
     wire ilk_fin_take;
+    wire take_rep, gl_fire;
     wire mshr_empty;
     wire [TB-1:0][LINE_W-1:0] t2_line;
 
@@ -645,10 +646,10 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     // merge point: a ready replay first, else the commit item; an offer
     // stays as it is until the array takes it
     reg  gl_off_c;
-    wire take_rep = rq_ready && ~gl_off_c;
+    assign take_rep = rq_ready && ~gl_off_c;
     assign gl_req_valid = rq_ready || fin_c_valid;
     assign gl_req_data  = take_rep ? rq_head : fin_c;
-    wire gl_fire = gl_req_valid && gl_req_ready;
+    assign gl_fire = gl_req_valid && gl_req_ready;
     assign rq_pop = gl_fire && take_rep;
     wire fin_c_take = gl_fire && ~take_rep;
 

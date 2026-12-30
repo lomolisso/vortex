@@ -142,6 +142,9 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     // smem_wr → setup (completion)
     wire                        transfer_done;
+`ifdef DXA_FE_PIPE
+    wire                        fe_sel;
+`endif
 `ifdef DXA_MBAR_ENABLE
     wire                        sw_transfer_done;
     wire                        st_done;
@@ -233,7 +236,6 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire                        smw_sw_ready;
     wire                        smw_idle;
     wire                        fe_pipe_last;
-    wire                        fe_sel;
     wire                        fe_match;
     wire [CTX_N-1:0]            ctx_busy, ctx_agd;
     wire [CTX_N-1:0][SEQ_W-1:0] ctx_out;

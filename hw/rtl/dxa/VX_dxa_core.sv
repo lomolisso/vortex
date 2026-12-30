@@ -569,10 +569,10 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire       tm_rt_nofp  = tm_rt_ok && dxa_red_fp(q_tm.rop, tm_rtyp) && (`VX_CFG_EXT_FPAMO_ENABLED == 0);
     wire       tm_rt_use   = tm_rt_ok && ~tm_rt_nofp;
     `UNUSED_VAR (desc_w23)
-    `UNUSED_VAR (tm_st)
 
     dxa_desc_t tm_desc;
     dxa_st_t   tm_st;
+    `UNUSED_VAR (tm_st)
     dxa_req_data_t head_req;
     always @(*) begin
         tm_desc = desc_read_data;

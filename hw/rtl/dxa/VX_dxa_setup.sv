@@ -668,9 +668,9 @@ module VX_dxa_setup import VX_gpu_pkg::*, VX_dxa_pkg::*; (
          :                   DXA_TX_BYTES_W'(1));
     wire [DXA_TX_BYTES_W-1:0] tx_prod = s_compl.tx_bytes * tx_mul;
     // The first in-bounds dim-0 element of a strided row is lo0 x es0 past c0.
+    reg  [1:0]  lat_esz;
     wire [35:0] lo0_es = es_mul(32'(s_tma.lo0), lat_es0);
     wire [`VX_CFG_MEM_ADDR_WIDTH-1:0] lo0_off = `VX_CFG_MEM_ADDR_WIDTH'(lo0_es) << lat_esz;
-    reg  [1:0]  lat_esz;
 `endif
 
     // Multiplier input mux (driven by ctr_r and lat_rank).
