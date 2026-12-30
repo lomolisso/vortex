@@ -77,8 +77,13 @@ public:
       row_sent_ = true;
     }
     if (!mrsp_.empty() && mrsp_.front().when <= now_ && l1_->MemRspIn.empty()) {
-      l1_->MemRspIn.send(mrsp_.front().rsp, 0);
-      mrsp_.pop_front();
+      // the response port is one line wide: a line's blocks come together
+      uint64_t tag;
+      do {
+        tag = mrsp_.front().rsp.tag;
+        l1_->MemRspIn.send(mrsp_.front().rsp, 0);
+        mrsp_.pop_front();
+      } while (!mrsp_.empty() && !((tag >> 15) & 1) && ((mrsp_.front().rsp.tag ^ tag) & 0xffff) == 0);
     }
     if (flush_on_ && !flush_sent_) {
       l1_->flush_begin();
@@ -91,6 +96,9 @@ public:
       q_.pop_front();
       sent_ = false;
     }
+    // The L1 writes its response register in this tick; the LSU sees it in the next.
+    ev.insert(ev.end(), rsp_next_.begin(), rsp_next_.end());
+    rsp_next_.clear();
     auto& out = l1_->LsuRspOut.at(0);
     while (!out.empty()) {
       const LsuRsp& rsp = out.peek();
@@ -105,7 +113,7 @@ public:
         if (rsp.data.at(i))
           std::memcpy(&e.data[i], rsp.data.at(i)->data() + (a % BLOCK) / WORD * WORD, WORD);
       }
-      ev.push_back(e);
+      rsp_next_.push_back(e);
       out.pop();
     }
     std::map<uint64_t, uint32_t> rd;
@@ -196,6 +204,7 @@ private:
   bool sent_ = false, row_sent_ = false, rows_on_ = false, flush_on_ = false, flush_sent_ = false;
   std::deque<std::pair<Req, uint32_t>> q_;
   std::deque<Pend> mrsp_;
+  std::vector<Event> rsp_next_;
   std::map<std::pair<uint32_t, uint32_t>, uint64_t> addr_;
   FlatMem mem_;
 };

@@ -972,6 +972,10 @@ public:
     const bool rs_free = !rs_valid_ || so->LsuRspOut.at(rs_blk_).size() == 0;
     bool mem_rsp_fire = false, rsp_special = false, rsp_amo = false, rsp_line_done = false;
     uint32_t rsp_idx = 0;
+    // The response port is one line wide: a line's blocks are taken in one cycle,
+    // here all but its last, which completes the line below.
+    while (!so->MemRspIn.empty() && this->take_block(so->MemRspIn.peek()))
+      so->MemRspIn.pop();
     if (!so->MemRspIn.empty()) {
       const auto& r = so->MemRspIn.peek();
       rsp_special = (r.tag >> 15) & 1;
@@ -1267,15 +1271,11 @@ public:
       if (rsp_special) {
         fn_got_ = true;
       } else {
-        const uint32_t blk = uint32_t(r.tag >> 16);
-        auto& as = asm_.at(rsp_idx);
-        as.got |= 1u << blk;
-        if (r.data)
-          std::memcpy(as.data.data() + blk * BLOCK, r.data->data(), std::min(BLOCK, LINE - blk * BLOCK));
+        this->put_block(r);
         if (rsp_line_done) {
           fl_valid_ = true;
           fl_id_ = rsp_idx;
-          fl_data_ = as.data;
+          fl_data_ = asm_.at(rsp_idx).data;
         }
       }
       so->MemRspIn.pop();
@@ -1653,6 +1653,25 @@ private:
     if (key >= (1u << 16))
       throw std::runtime_error(std::string(simobject_->name()) + ": atomic tag does not fit the miss-bus tag");
     return key;
+  }
+
+  void put_block(const MemRsp& r) {
+    const uint32_t blk = uint32_t(r.tag >> 16);
+    auto& as = asm_.at(uint32_t(r.tag & 0x7fff));
+    as.got |= 1u << blk;
+    if (r.data)
+      std::memcpy(as.data.data() + blk * BLOCK, r.data->data(), std::min(BLOCK, LINE - blk * BLOCK));
+  }
+
+  // Takes a line's block that is not its last; false for any other response.
+  bool take_block(const MemRsp& r) {
+    if ((r.tag >> 15) & 1)
+      return false;
+    const auto& as = asm_.at(uint32_t(r.tag & 0x7fff));
+    if ((as.got | (1u << uint32_t(r.tag >> 16))) == as.need)
+      return false;
+    this->put_block(r);
+    return true;
   }
 
   void respond(uint32_t blk, const LsuRsp& out) {

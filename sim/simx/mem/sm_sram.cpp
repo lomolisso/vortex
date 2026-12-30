@@ -277,6 +277,9 @@ public:
     for (auto& b : rsv_) for (auto& r : b) r = Rsv();
     rs_acc_ = {};
     cap_push_.clear();
+    sh_off_ = nullptr;
+    gl_off_ = false;
+    ack_off_ = cpa_off_ = false;
     lsu_fin_ = FinRec();
     mbq_fin_ = FinRec();
     amo_rsp_v_.fill(false);
@@ -288,6 +291,8 @@ public:
       cfg_ = simobject_->CfgIn.peek();
       simobject_->CfgIn.pop();
     }
+
+    this->retire_taken();
 
     // Registered state seen this cycle.
     const bool sh_room = rspq_[0].size() < RSP_DEPTH - 2;
@@ -1087,21 +1092,38 @@ private:
     return out;
   }
 
+  // A response stays in its queue, and keeps its entry, until the consumer has
+  // taken it from the port; the channel holds no response of its own.
+  void retire_taken() {
+    if (sh_off_ && simobject_->LsuRspOut.at(sh_off_->front().blk).size() == 0) {
+      sh_off_->pop_front();
+      sh_off_ = nullptr;
+    }
+    if (gl_off_ && simobject_->GlRspOut.size() == 0) {
+      rspq_[1].pop_front();
+      gl_off_ = false;
+    }
+    if (ack_off_ && simobject_->CpaRspOut.at(ack_.blk).size() == 0) {
+      ack_valid_ = false;
+      ack_off_ = false;
+    }
+    if (cpa_off_ && simobject_->CpaRspOut.at(mrq_.front().blk).size() == 0) {
+      mrq_.pop_front();
+      cpa_off_ = false;
+    }
+  }
+
   // Responses, per class in order; the in-order shared responses first,
   // then the mbarrier ops'. A copy unit's mbarrier op answers on its port
   // when no write acknowledgement leaves there.
   void release() {
-    const bool sh_v = !rspq_[0].empty();
     const bool m_cpa = !mrq_.empty() && mrq_.front().cpa;
-    if (sh_v || (!mrq_.empty() && !m_cpa)) {
-      auto& q = sh_v ? rspq_[0] : mrq_;
-      auto& out = simobject_->LsuRspOut.at(q.front().blk);
-      if (!out.full()) {
-        out.send(this->lsu_rsp(q.front()), 0);
-        q.pop_front();
-      }
+    if (!sh_off_ && (!rspq_[0].empty() || (!mrq_.empty() && !m_cpa))) {
+      sh_off_ = !rspq_[0].empty() ? &rspq_[0] : &mrq_;
+      const auto& r = sh_off_->front();
+      simobject_->LsuRspOut.at(r.blk).send(this->lsu_rsp(r), 0);
     }
-    if (!rspq_[1].empty() && !simobject_->GlRspOut.full()) {
+    if (!gl_off_ && !rspq_[1].empty()) {
       const auto& r = rspq_[1].front();
       SmSramRsp out(LANES);
       out.tag = r.tag;
@@ -1111,28 +1133,25 @@ private:
         out.data.at(i) = r.data[i];
       }
       simobject_->GlRspOut.send(out, 0);
-      rspq_[1].pop_front();
+      gl_off_ = true;
     }
+    if (ack_off_ || cpa_off_)
+      return;
     if (ack_valid_) {
-      auto& out = simobject_->CpaRspOut.at(ack_.blk);
-      if (!out.full()) {
-        LsuRsp rsp(LANES);
-        rsp.tag = ack_.tag;
-        rsp.cid = ack_.cid;
-        rsp.uuid = ack_.uuid;
-        for (uint32_t i = 0; i < LANES; ++i) {
-          if ((ack_.mask >> i) & 1)
-            rsp.mask.set(i);
-        }
-        out.send(rsp, 0);
-        ack_valid_ = false;
+      LsuRsp rsp(LANES);
+      rsp.tag = ack_.tag;
+      rsp.cid = ack_.cid;
+      rsp.uuid = ack_.uuid;
+      for (uint32_t i = 0; i < LANES; ++i) {
+        if ((ack_.mask >> i) & 1)
+          rsp.mask.set(i);
       }
+      simobject_->CpaRspOut.at(ack_.blk).send(rsp, 0);
+      ack_off_ = true;
     } else if (m_cpa) {
-      auto& out = simobject_->CpaRspOut.at(mrq_.front().blk);
-      if (!out.full()) {
-        out.send(this->lsu_rsp(mrq_.front()), 0);
-        mrq_.pop_front();
-      }
+      const auto& r = mrq_.front();
+      simobject_->CpaRspOut.at(r.blk).send(this->lsu_rsp(r), 0);
+      cpa_off_ = true;
     }
   }
 
@@ -1163,6 +1182,9 @@ private:
 
   std::deque<WfItem> mbq_;
   std::deque<Rsp> mrq_;
+  std::deque<Rsp>* sh_off_ = nullptr;  // the queue whose head is on the shared port
+  bool     gl_off_ = false;            // rspq_[1]'s head is on the global port
+  bool     cpa_off_ = false;           // mrq_'s head is on a copy unit's port
 
   bool     mrg_valid_ = false, mrg_open_ = false;
   bool     mrg_busy_sent_ = false;
@@ -1173,6 +1195,7 @@ private:
   WfItem   cpa_;
   uint64_t cpa_rem_ = 0;
   bool     ack_valid_ = false;
+  bool     ack_off_ = false;           // the acknowledgement is on its copy unit's port
   WfItem   ack_;
 
   std::array<CReg, BANKS> creg_{};

@@ -362,8 +362,13 @@ private:
       }
     }
     if (!mrsp_.empty() && mrsp_.front().when <= now_ && l1_->MemRspIn.empty()) {
-      l1_->MemRspIn.send(mrsp_.front().rsp, 0);
-      mrsp_.pop_front();
+      // the response port is one line wide: a line's blocks come together
+      uint64_t tag;
+      do {
+        tag = mrsp_.front().rsp.tag;
+        l1_->MemRspIn.send(mrsp_.front().rsp, 0);
+        mrsp_.pop_front();
+      } while (!mrsp_.empty() && !((tag >> 15) & 1) && ((mrsp_.front().rsp.tag ^ tag) & 0xffff) == 0);
     }
     if (flush_on_ && !flush_sent_) {
       l1_->flush_begin();
@@ -378,6 +383,9 @@ private:
         glq_[b].pop_front();
         gl_sent_[b] = false;
       }
+      // The L1 writes its response register in this tick; the LSU sees it in the next.
+      ev.insert(ev.end(), gl_next_[b].begin(), gl_next_[b].end());
+      gl_next_[b].clear();
       auto& out = l1_->LsuRspOut.at(b);
       while (!out.empty()) {
         const LsuRsp& rsp = out.peek();
@@ -396,7 +404,7 @@ private:
             gl_bad_.push_back({b, tag, i, w});
           }
         }
-        ev.push_back(e);
+        gl_next_[b].push_back(e);
         out.pop();
       }
     }
@@ -476,6 +484,7 @@ private:
   std::deque<std::pair<gl::Req, uint32_t>> glq_[NB];
   std::map<uint32_t, gl::Req> glreq_[NB];
   std::vector<GlBad> gl_bad_;
+  std::vector<Event> gl_next_[NB];
   std::deque<Pend> mrsp_;
   gl::FlatMem mem_;
   uint32_t fill_row_ = 0;

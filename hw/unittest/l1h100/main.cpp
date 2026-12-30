@@ -200,10 +200,6 @@ public:
     }
     if (mv && t->mem_rsp_ready)
       mrsp_.pop_front();
-    if (flush_on_ && t->flush_done) {
-      ev.push_back(Event{EV_FLUSHED});
-      flush_on_ = false;
-    }
     if (rv && get_bits(t->rd_ready, RD_TCU_PORT, 1)) {
       ++row_;
       row_pend_ = false;
@@ -212,8 +208,13 @@ public:
     }
     if (rows_on_)
       ++row_phase_;
-    busy_ = t->l1_busy;
     tick_ = sim_.step(tick_, 2);
+    // after the edge, so that the next phase starts the cycle after the L1 is done
+    busy_ = t->l1_busy;
+    if (flush_on_ && t->flush_done) {
+      ev.push_back(Event{EV_FLUSHED});
+      flush_on_ = false;
+    }
     ++now_;
     return ev;
   }
