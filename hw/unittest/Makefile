@@ -706,6 +706,12 @@ run-fpu-rand:
 	$(MAKE) -C fpu_rand clean
 	$(MAKE) -C fpu_rand run FPU=DSP LANES=1 OPTS="400000 2"
 
+# The F32 and F64 multiply-add units against an exact sum and the host's own
+# instructions: the 53x53 product's carries, cancellation, stalls, mixed formats.
+run-fma-x86:
+	$(MAKE) -C fma_x86 clean
+	$(MAKE) -C fma_x86 run
+
 run-cache:
 	$(call cache_case,$(CACHE_BASE),,$(CACHE_FENCE))
 	$(call cache_case,$(CACHE_BASE) -DVX_CFG_EXT_ZACAS_ENABLE,WORD_SIZE=32 NUM_REQS=2 NUM_BANKS=2,$(CACHE_STALL))
@@ -928,6 +934,7 @@ clean:
 	$(MAKE) -C stream_arb_fair clean
 	$(MAKE) -C serial_div_shapes clean
 	$(MAKE) -C fpu_rand clean
+	$(MAKE) -C fma_x86 clean
 	$(MAKE) -C cp_core clean
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(MAKE) -C fma_unit clean

@@ -158,6 +158,12 @@ tests:
     via: script
     run: "make -C hw/unittest run-fpu-rand"
     touches: [hw/rtl/fpu, hw/rtl/libs/VX_csa_tree.sv, hw/unittest/fpu_rand, sw/common/rvfloats.cpp, hw/unittest/Makefile]
+  # The multiply-add units against an exact sum and the host's own instructions (no
+  # softfloat): operands aimed at the F64 product, mixed formats, stalls.
+  - id: hw-fma-x86
+    via: script
+    run: "make -C hw/unittest run-fma-x86"
+    touches: [hw/rtl/fpu, hw/rtl/libs, hw/unittest/fma_x86, hw/unittest/Makefile]
   # TCU FEDP datapath: the `hw` lane only builds it; this lane executes tcu_fedp
   # per format (native TFR + DPI). touches gates it on tcu changes.
   - id: hw-tcu

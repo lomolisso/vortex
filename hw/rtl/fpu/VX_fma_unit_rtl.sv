@@ -246,7 +246,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
     // meet 300MHz. Splitting operand B and REGISTERING each partial product
     // forces a registered DSP output per segment, breaking the cascade into
     // short pipelined hops. Portable: pure RTL + a 'use_dsp' hint (ASIC ignores
-    // it and uses a Wallace, carry-save or inferred path below).
+    // it and uses one of the other paths below).
     localparam SPLIT_MUL = (USE_DSP != 0) && (SIG_BITS > 24) && (MUL_LATENCY >= 2);
 
     if (SPLIT_MUL) begin : g_mul_dsp_split
@@ -273,14 +273,41 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         ) u_mul (.a(r1_sig_a), .b(r1_sig_b), .p(wal_prod));
         VX_pipe_register #(.DATAW(PROD_BITS), .DEPTH(MUL_LATENCY)) pm (
             .clk(clk), .reset(reset), .enable(enable), .data_in(wal_prod), .data_out(s1_prod));
+    end else if (SIG_BITS > 24 && MUL_LATENCY >= 2) begin : g_mul_split
+        // Two half products in the first MUL cycle, their sum in the second.
+        localparam BL_W = SIG_BITS - (SIG_BITS/2);
+        localparam BH_W = SIG_BITS/2;
+        wire [SIG_BITS+BL_W-1:0] pp_lo, pp_lo_q;
+        wire [SIG_BITS+BH_W-1:0] pp_hi, pp_hi_q;
+        assign pp_lo = r1_sig_a * r1_sig_b[BL_W-1:0];
+        assign pp_hi = r1_sig_a * r1_sig_b[SIG_BITS-1:BL_W];
+        VX_pipe_register #(
+            .DATAW (2 * SIG_BITS + BL_W + BH_W),
+            .DEPTH (1)
+        ) pm (
+            .clk      (clk),
+            .reset    (reset),
+            .enable   (enable),
+            .data_in  ({pp_hi, pp_lo}),
+            .data_out ({pp_hi_q, pp_lo_q})
+        );
+        wire [PROD_BITS-1:0] m_prod = PROD_BITS'(pp_lo_q) + (PROD_BITS'(pp_hi_q) << BL_W);
+        VX_pipe_register #(
+            .DATAW (PROD_BITS),
+            .DEPTH (MUL_LATENCY - 1)
+        ) pm_pad (
+            .clk      (clk),
+            .reset    (reset),
+            .enable   (enable),
+            .data_in  (m_prod),
+            .data_out (s1_prod)
+        );
     end else if (SIG_BITS > 24) begin : g_mul_csa
-        // The partial-product tree fills the first MUL cycle and is registered in
-        // carry-save form. The carry-propagate add follows: in the first align
-        // stage when MUL has one cycle (two align stages at this width), in
-        // parallel with the exponent compare and ahead of the operand selects and
-        // the coarse shift, else in the second MUL cycle; the remaining MUL
-        // cycles delay the binary product.
-        `STATIC_ASSERT((MUL_LATENCY > 1) || (ALN_LATENCY == 2), ("VX_fma_unit_rtl: the carry-save product needs the split align"))
+        // One MUL cycle: it holds the partial-product tree, registered in carry-save
+        // form. The carry-propagate add moves into the first of the two align stages
+        // of this width, in parallel with the exponent compare and ahead of the
+        // operand selects and the coarse shift.
+        `STATIC_ASSERT(ALN_LATENCY == 2, ("VX_fma_unit_rtl: the carry-save product needs the split align"))
         wire [SIG_BITS-1:0][PROD_BITS-1:0] pp;
         for (genvar g = 0; g < SIG_BITS; ++g) begin : g_pp
             assign pp[g] = PROD_BITS'(r1_sig_b[g] ? r1_sig_a : '0) << g;
@@ -296,7 +323,7 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
             .sum      (pp_sum),
             .carry    (pp_carry)
         );
-        wire [PROD_BITS-1:0] m_sum, m_carry, m_prod;
+        wire [PROD_BITS-1:0] m_sum, m_carry;
         VX_pipe_register #(
             .DATAW (2 * PROD_BITS),
             .DEPTH (1)
@@ -314,18 +341,8 @@ module VX_fma_unit_rtl import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
             .dataa (m_sum),
             .datab (m_carry),
             .cin   (1'b0),
-            .sum   (m_prod),
+            .sum   (s1_prod),
             `UNUSED_PIN (cout)
-        );
-        VX_pipe_register #(
-            .DATAW (PROD_BITS),
-            .DEPTH (MUL_LATENCY - 1)
-        ) pm_pad (
-            .clk      (clk),
-            .reset    (reset),
-            .enable   (enable),
-            .data_in  (m_prod),
-            .data_out (s1_prod)
         );
     end else begin : g_mul_infer
         wire [PROD_BITS-1:0] inf_prod = PROD_BITS'(r1_sig_a) * PROD_BITS'(r1_sig_b);
