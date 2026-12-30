@@ -41,6 +41,7 @@ with open(f'{out}/{name}.lef', 'w') as o:
     for l in k['obs_layers']: o.write(f"    LAYER {l} ;\n      RECT {F(k['pin_len'] * 1.5 if l == k['pin_layer'] else 0)} 0.0000 {F(w)} {F(h)} ;\n")
     o.write(f"  END\nEND {name}\nEND LIBRARY\n")
 sl, ld = [5, 20, 80], k['loads']; mark = f"ASSUMED: analytic model, not a drawn or simulated macro. {k['source']}"
+if f'{words}x{bits}_{ports}' in k.get('clk_high_ps', {}): mark += ' The drawn macro of this shape is valid for equal transistors only: it loses writes with 3-sigma weak cells (62.5 mV per transistor: A_VT 1.1 mV um of V. Vashishtha, dissertation, ASU 2019, chapter 5, on an ASSUMED fin surface of 71 x 20 nm).'
 tab = lambda f: ', \\\n'.join('          "' + ', '.join(f'{f(a, b):.3f}' for b in ld) + '"' for a in sl)
 delay = tab(lambda a, b: tacc + k['d_slew'] * (a - k['ref_slew']) + k['r_out'] * (b - k['ref_load'])); tran = tab(lambda a, b: 8 * k['speed'] + k['tran_load'] * b)
 T = f'(io) {{ index_1 ("{sl[0]}, {sl[1]}, {sl[2]}"); index_2 ("{ld[0]}, {ld[1]}, {ld[2]}"); values ( \\\n'
