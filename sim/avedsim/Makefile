@@ -181,6 +181,8 @@ THREADS ?= $(shell python3 -c 'import multiprocessing as mp; print(mp.cpu_count(
 VL_FLAGS += -j $(THREADS)
 # Verilator starts its own make. Under a parallel make it would find a job server it cannot use and compile one file at a time.
 VL_BUILD_ENV = env -u MAKEFLAGS -u MFLAGS
+# Stop at a failed ar, see sim/rtlsim/Makefile.
+VL_FLAGS += -MAKEFLAGS '.SHELLFLAGS=-ec --eval=.DELETE_ON_ERROR:'
 #VL_FLAGS += --threads $(THREADS)
 
 # Debugging

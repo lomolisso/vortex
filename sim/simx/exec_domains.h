@@ -29,6 +29,10 @@ inline constexpr DomainLevel kDomainLevel = DomainLevel::Gpc;
 static_assert(VX_CFG_DOMAIN_BOUNDARY_DELAY >= 1,
               "VX_CFG_DOMAIN_BOUNDARY_DELAY must be at least one cycle");
 
+inline bool same_domain(const SimObjectBase& a, const SimObjectBase& b) {
+  return a.domain() == b.domain();
+}
+
 // Built where a container of `level` is created, in the enclosing domain's
 // scope. Every channel between the container and the outside goes through
 // stage() or link() below, so a container that owns a domain in this build

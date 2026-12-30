@@ -45,14 +45,25 @@ RTL_SRCS := $(shell find $(RTL_DIRS) -type f \( -name '*.v' -o -name '*.vh' -o -
 # Enable Verilator multithreaded simulation
 THREADS ?= $(shell python3 -c 'import multiprocessing as mp; print(mp.cpu_count())')
 VL_FLAGS += -j $(THREADS)
-# Verilator starts its own make. Under a parallel make it would find a job server it cannot use and compile one file at a time.
-VL_BUILD_ENV = env -u MAKEFLAGS -u MFLAGS
+# Wide shapes give expressions nested so deep that one file takes 6 GB of g++.
+VL_FLAGS += --comp-limit-parens 32
+# A bench may write its C++ elsewhere.
+VL_DIR ?= obj_dir
+VL_FLAGS += --Mdir $(VL_DIR)
+# Verilator's archive rule ends in an rm, which hides an ar that failed (full
+# disk), and a shared library links without the missing objects: stop at the
+# first failing command and leave no half-written file behind.
+VL_STRICT = .SHELLFLAGS=-ec --eval=.DELETE_ON_ERROR:
+# The C++ is compiled in a second step: under --build, Verilator keeps its whole
+# memory (gigabytes for a large shape) until the last compiler is done. That make
+# gets its own -j: a job server inherited from a parallel make may offer one job.
+VL_MAKE = env -u MAKEFLAGS -u MFLAGS make $(VL_STRICT) -j $(THREADS) $(VL_OPT)
 #VL_FLAGS += --threads $(THREADS)
 
 # Generated code: -O1 for the per-cycle files, -O0 for the run-once ones, which
 # are a third of the compile time. Verilator puts these before CXXFLAGS, so a
 # -O there would override both.
-VL_FLAGS += -MAKEFLAGS 'OPT_FAST=-O1 OPT_SLOW=-O0 OPT_GLOBAL=-O2'
+VL_OPT = OPT_FAST=-O1 OPT_SLOW=-O0 OPT_GLOBAL=-O2
 
 # Debugging
 ifdef DEBUG
@@ -84,7 +95,8 @@ endif
 all: $(DESTDIR)/$(PROJECT)
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(RTL_SRCS)
-	$(VL_BUILD_ENV) $(VERILATOR_PATH)/bin/verilator --build $(VL_FLAGS) $(SRCS) -CFLAGS '$(CXXFLAGS)' -LDFLAGS '$(LDFLAGS)' -MMD -o ../$@
+	$(VERILATOR_PATH)/bin/verilator $(VL_FLAGS) $(SRCS) -CFLAGS '$(CXXFLAGS)' -LDFLAGS '$(LDFLAGS)' -MMD -o ../$@
+	$(VL_MAKE) -C $(VL_DIR) -f V$(TOP).mk
 
 run: $(DESTDIR)/$(PROJECT)
 	$(DESTDIR)/$(PROJECT) $(OPTS)
@@ -93,4 +105,4 @@ waves: trace.vcd
 	gtkwave -o trace.vcd
 
 clean:
-	rm -rf *.vcd obj_dir $(DESTDIR)/$(PROJECT)
+	rm -rf *.vcd $(VL_DIR) $(DESTDIR)/$(PROJECT)

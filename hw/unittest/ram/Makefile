@@ -23,7 +23,8 @@ SRCS += $(SRC_DIR)/main.cpp
 DBG_TRACE_FLAGS :=
 RTL_PKGS :=
 RTL_INCLUDE := -I$(RTL_DIR) -I$(RTL_DIR)/libs -I$(SRC_DIR)
-VL_FLAGS := --Mdir obj_$(BACKEND)
+VL_DIR := obj_$(BACKEND)
+VL_FLAGS :=
 
 ifneq ($(BACKEND),sim)
 MACROS := $(CURDIR)/$(BACKEND)/macros

@@ -192,10 +192,18 @@ RTL_SRCS := $(shell find $(RTL_DIRS) -type f \( -name '*.v' -o -name '*.vh' -o -
 # Enable Verilator multithreaded simulation
 THREADS ?= $(shell python3 -c 'import multiprocessing as mp; print(mp.cpu_count())')
 VL_FLAGS += -j $(THREADS)
-# Verilator starts its own make. Under a parallel make it would find a job server it cannot use and compile one file at a time.
-VL_BUILD_ENV = env -u MAKEFLAGS -u MFLAGS
+# Verilator's archive rule ends in an rm, which hides an ar that failed (full
+# disk), and a shared library links without the missing objects: stop at the
+# first failing command and leave no half-written file behind.
+VL_STRICT = .SHELLFLAGS=-ec --eval=.DELETE_ON_ERROR:
+# The C++ is compiled in a second step: under --build, Verilator keeps its whole
+# memory (gigabytes for a large shape) until the last compiler is done. That make
+# gets its own -j: a job server inherited from a parallel make may offer one job.
+VL_MAKE = env -u MAKEFLAGS -u MFLAGS make $(VL_STRICT) -j $(THREADS) $(VL_OPT)
 # No grouping: grouped by -j, a few huge files serialize the g++ compile.
 VL_FLAGS += --output-groups 0
+# Wide shapes give expressions nested so deep that one file takes 6 GB of g++.
+VL_FLAGS += --comp-limit-parens 32
 #VL_FLAGS += --threads $(THREADS)
 
 # Debugging
@@ -206,7 +214,7 @@ else
 	VL_FLAGS += -DNDEBUG
 	CXXFLAGS += -DNDEBUG
 	# See sim/rtlsim/Makefile.
-	VL_FLAGS += -MAKEFLAGS 'OPT_FAST=-O1 OPT_SLOW=-O0 OPT_GLOBAL=-O2'
+	VL_OPT = OPT_FAST=-O1 OPT_SLOW=-O0 OPT_GLOBAL=-O2
 endif
 
 # Enable scope analyzer
@@ -254,12 +262,13 @@ $(DESTDIR)/scope.json: $(DESTDIR)/vortex.json
 	$(SCRIPT_DIR)/scope.py $^ -o $@
 
 $(DESTDIR)/$(PROJECT): $(SRCS) $(SCOPE_JSON) $(CONFIG_FILE) $(RTL_SRCS) $(VXDRAM_LIB)
-	$(VL_BUILD_ENV) $(VERILATOR_PATH)/bin/verilator --build --exe $(VL_FLAGS) --cc $(TOP) --top-module $(TOP) $(SRCS) -CFLAGS '$(CXXFLAGS)' -LDFLAGS '$(LDFLAGS)' --Mdir $@.obj_dir -o $@
+	$(VERILATOR_PATH)/bin/verilator --exe $(VL_FLAGS) --cc $(TOP) --top-module $(TOP) $(SRCS) -CFLAGS '$(CXXFLAGS)' -LDFLAGS '$(LDFLAGS)' --Mdir $@.obj_dir -o $@
+	$(VL_MAKE) -C $@.obj_dir -f V$(TOP).mk
 
 # updates the timestamp when flags changed.
 $(CONFIG_FILE): force
 	@mkdir -p $(@D)
-	@printf '%s\n' "$(VL_FLAGS)" "$(CXXFLAGS)" > $@.tmp
+	@printf '%s\n' "$(VL_FLAGS)" "$(VL_OPT)" "$(CXXFLAGS)" > $@.tmp
 	@if ! cmp -s $@.tmp $@; then \
 	  mv $@.tmp $@; \
 	  rm -rf $(DESTDIR)/$(PROJECT).obj_dir; \

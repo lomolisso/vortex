@@ -24,11 +24,12 @@ scan() {
     local label="$1"; shift
     local pattern="$1"; shift
     local hits
-    hits=$(grep -rnE "$pattern" "$ROOT/sim/simx" \
-             --include='*.cpp' --include='*.h' \
-             2>/dev/null | grep -v "^$ROOT/sim/simx/dtm/" \
-                         | grep -v "^$ROOT/sim/simx/regslice.h:" \
-                         | grep -v "^$ROOT/sim/simx/exec_domains.h:" || true)
+    # 1 is "no hit"; 2 is a scan that did not run.
+    hits=$(grep -rnE --include='*.cpp' --include='*.h' -e "$pattern" "$ROOT/sim/simx") || [ $? -eq 1 ] || {
+        echo "ERROR: the scan itself failed: $label" >&2
+        exit 2
+    }
+    hits=$(grep -vE "^$ROOT/sim/simx/(dtm/|regslice\.h:|exec_domains\.h:)" <<< "$hits" || true)
     if [ -n "$hits" ]; then
         echo "ERROR: $label" >&2
         echo >&2

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include "types.h"
+#include "exec_domains.h"
 #include "link_ref.h"
 
 namespace vortex {
@@ -151,7 +152,7 @@ protected:
         end = end->sink();
       }
       __assert(end->capacity() >= cfg_.credits.at(c), "a link's receiver must show its whole buffer");
-      __assert(end->module()->domain() == this->domain(), "a link's receiver lives in its consumer's domain");
+      __assert(same_domain(*end->module(), *this), "a link's receiver lives in its consumer's domain");
       end->pop_callback([this, c]() {
         rx_.pop(c);
         this->send_credits();

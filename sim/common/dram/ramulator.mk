@@ -56,6 +56,8 @@ $(VXDRAM_OBJ_DIR)/%.o: $(VXDRAM_DIR)/%.cpp $(VXDRAM_CONFIG_H) $(VXDRAM_FLAGS)
 
 -include $(VXDRAM_OBJS:.o=.d)
 
+# A half-written archive would pass for a finished one in the next make.
+.DELETE_ON_ERROR:
 $(VXDRAM_LIB): $(VXDRAM_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
