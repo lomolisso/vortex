@@ -11,7 +11,7 @@
 # directory, no dispatcher edit.
 
 DUTS := cache core cp cta_gang dlmem dlmem_ep dlmem_xlate dxa fpu gfx issue \
-        mem_unit om raster rtu scope sm_sram l2_slice tcu tensor tex top unittest vm vortex
+        mem_unit om part_port raster rtu scope sm_sram l2_slice tcu tensor tex top unittest vm vortex
 
 # ---------------------------------------------------------------------------
 # shared include fragments
@@ -116,6 +116,11 @@ l2_slice_CFG := -DVX_CFG_NUM_THREADS=32 \
                 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE
 l2_slice_INC  = $(BASE_INC) -I$(RTL_DIR)/cache -I$(RTL_DIR)/noc -I$(RTL_DIR)/l2
 l2_slice_PKG  = $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/l2/VX_l2_pkg.sv
+
+part_port_PRJ := VX_part_port
+part_port_CFG := $(l2_slice_CFG)
+part_port_INC  = $(BASE_INC) -I$(RTL_DIR)/noc
+part_port_PKG  = $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_part_pkg.sv
 
 om_PRJ := VX_om_core_top
 om_CFG := -DVX_CFG_EXT_OM_ENABLE

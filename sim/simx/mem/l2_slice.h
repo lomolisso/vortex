@@ -21,6 +21,7 @@
 
 #include <VX_config.h>
 #include <l2_ports.h>
+#include <l2_set.h>
 
 #include <deque>
 #include <vector>
@@ -47,6 +48,7 @@ struct L2Config {
   uint32_t fences       = VX_CFG_L2_SLICE_FENCES;
   uint32_t stations     = VX_CFG_L2_SLICE_STATIONS;     // reservations per lane
   uint32_t mem_bytes    = VX_CFG_L2_SLICE_MEM_BYTES;    // memory port
+  uint32_t set_hash     = VX_CFG_HASH_L2_SET;           // l2_ref::SetHash::Func
   // latency of a memory and cycles between its accesses, apart
   uint32_t tag_latency  = VX_CFG_L2_SLICE_TAG_LATENCY,  tag_interval  = VX_CFG_L2_SLICE_TAG_INTERVAL;
   uint32_t data_latency = VX_CFG_L2_SLICE_DATA_LATENCY, data_interval = VX_CFG_L2_SLICE_DATA_INTERVAL;
@@ -242,8 +244,6 @@ private:
   Sector atomic(const Access& a, const Operand& o, Sector& data) const;
   void later(uint32_t cycles, const Event& e) { wheel_[(cycle_ + cycles) % wheel_.size()].push_back(e); }
   uint32_t side_of(const Node& n) const { return n.part == self_.part ? l2_ports::XBAR : l2_ports::LINK; }
-  uint32_t lane_of(uint64_t addr) const;
-  uint32_t set_of(uint64_t addr) const;
   uint32_t block(uint32_t smask) const;
   uint32_t block_mask(uint32_t b) const;
   void count(const ReqHdr& h);
@@ -252,6 +252,7 @@ private:
   packet_ref::Shape shape_;
   Node     self_;
   packet_ref::Home home_;
+  l2_ref::SetHash place_of_;
   uint64_t cycle_ = 0;
   l2_ports::In   in_;
   l2_ports::Perf perf_;

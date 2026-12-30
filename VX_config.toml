@@ -537,9 +537,10 @@ VX_CFG_L2_SLICE_LANES = 4            # tag banks, each with its own queues and m
 VX_CFG_L2_SLICE_GROUPS = 2           # of lanes that share four data banks
 VX_CFG_L2_SLICE_FORWARDS = 32        # flits that wait for the link to other partitions
 # Cycles that a hit holds its reply place: fixed stages, both memories, and the wait of its sectors for busy banks,
-# which grows with the time a bank needs per access. A reply per cycle needs as many places.
+# which grows with the time a bank needs per access. A reply per cycle needs as many places. Where the other input
+# stores at the same time, the four sectors of a read wait for one more access each, so there are places for that too.
 VX_CFG_L2_SLICE_HOLD = "expr: 8 + $VX_CFG_L2_SLICE_TAG_LATENCY + $VX_CFG_L2_SLICE_DATA_LATENCY + 4 * $VX_CFG_L2_SLICE_DATA_INTERVAL"
-VX_CFG_L2_SLICE_SLOTS = "expr: $VX_CFG_L2_SLICE_HOLD"    # replies per output
+VX_CFG_L2_SLICE_SLOTS = "expr: $VX_CFG_L2_SLICE_HOLD + 4 * $VX_CFG_L2_SLICE_DATA_INTERVAL"    # replies per output
 VX_CFG_L2_SLICE_RATED = 1            # 0 allows fewer places, for tests of full queues only
 VX_CFG_L2_SLICE_IOS = 4              # accesses to device registers
 VX_CFG_L2_SLICE_FENCES = 4
@@ -547,6 +548,7 @@ VX_CFG_L2_SLICE_MEM_BYTES = 64       # memory port
 # per lane
 VX_CFG_L2_SLICE_SETS = 128
 VX_CFG_L2_SLICE_WAYS = 8
+VX_CFG_HASH_L2_SET = 1               # lane and set of a line, in hw/rtl/l2/VX_l2_set.sv: 0 low bits, 1 remainder over GF(2)
 VX_CFG_L2_SLICE_ENTRIES = 64         # lines with a miss
 VX_CFG_L2_SLICE_RECORDS = 128        # requests that wait for them
 VX_CFG_L2_SLICE_OPERANDS = 128       # sectors of stores and atomics
@@ -567,7 +569,10 @@ VX_CFG_L2_SLICE_FLOAT_LATENCY = 4    # atomic on floats, the next one on its sec
 
 [[check]]
 L2_SLICE_POW2 = ["expr: is_pow2($VX_CFG_L2_SLICE_LANES) and is_pow2($VX_CFG_L2_SLICE_GROUPS) and is_pow2($VX_CFG_L2_SLICE_SETS) and is_pow2($VX_CFG_L2_SLICE_WAYS) and is_pow2($VX_CFG_L2_SLICE_ENTRIES) and is_pow2($VX_CFG_L2_SLICE_RECORDS) and is_pow2($VX_CFG_L2_SLICE_OPERANDS) and is_pow2($VX_CFG_L2_SLICE_LANE_QUEUE) and is_pow2($VX_CFG_L2_SLICE_BANK_QUEUE) and is_pow2($VX_CFG_L2_SLICE_FETCHES) and is_pow2($VX_CFG_L2_SLICE_BEATS) and is_pow2($VX_CFG_L2_SLICE_STATIONS) and is_pow2($VX_CFG_L2_SLICE_FORWARDS)", "VX_CFG_L2_SLICE_*: lanes, groups, sets, ways, entries, records, operands, queues, fetches, beats, stations and forwards must be powers of two"]
-L2_SLICE_LANES_GROUPS = ["expr: $VX_CFG_L2_SLICE_GROUPS <= $VX_CFG_L2_SLICE_LANES and $VX_CFG_L2_SLICE_LANES < $VX_CFG_L2_SLICE_SETS", "an L2 slice needs at least one lane per data group and more sets than lanes"]
+L2_SLICE_LANES_GROUPS = ["expr: $VX_CFG_L2_SLICE_GROUPS <= $VX_CFG_L2_SLICE_LANES", "an L2 slice needs at least one lane per data group"]
+L2_SLICE_RECORDS_ENTRIES = ["expr: $VX_CFG_L2_SLICE_RECORDS >= $VX_CFG_L2_SLICE_ENTRIES", "an L2 slice needs at least one record per miss entry"]
+L2_SLICE_SETS_RANGE = ["expr: $VX_CFG_L2_SLICE_SETS >= 2 and $VX_CFG_L2_SLICE_LANES * $VX_CFG_L2_SLICE_SETS <= 4096", "an L2 slice has at least 2 sets per lane and at most 4096 in all"]
+HASH_L2_SET_OK = ["expr: $VX_CFG_HASH_L2_SET >= 0 and $VX_CFG_HASH_L2_SET <= 1", "VX_CFG_HASH_L2_SET must be 0 (low bits) or 1 (remainder)"]
 L2_SLICE_MEM_PORT = ["expr: $VX_CFG_L2_SLICE_MEM_BYTES == 32 or $VX_CFG_L2_SLICE_MEM_BYTES == 64 or $VX_CFG_L2_SLICE_MEM_BYTES == 128", "VX_CFG_L2_SLICE_MEM_BYTES must be 32, 64 or 128"]
 
 [l3cache]
@@ -680,6 +685,28 @@ VX_CFG_NOC_LINK_SER     = 1
 VX_CFG_NOC_LINK_STAGES  = 0
 VX_CFG_NOC_LINK_CLK_DIV = 1
 VX_CFG_NOC_LINK_CLK_MUL = 1
+
+[partlink]
+# The links between GPU partitions, one per slice and pair of partitions: hw/rtl/noc/VX_part_port.sv, sim/simx/mem/part_link.h.
+# Requests and replies are set apart: phits per flit, flops each way, the link clock as the core's divided by DIV or
+# multiplied by MUL, and flits of buffer (0: a round trip and one packet of every link that merges with this one).
+VX_CFG_PARTLINK_REQ_SER     = 1
+VX_CFG_PARTLINK_REQ_CLK_DIV = 1
+VX_CFG_PARTLINK_REQ_CLK_MUL = 1
+VX_CFG_PARTLINK_REQ_STAGES  = 3      # provisional: assumes 12 mm between the partitions of our own layout, at 4 mm per cycle
+VX_CFG_PARTLINK_REQ_CREDITS = 0
+VX_CFG_PARTLINK_RSP_BYTES   = 128    # of data per flit; a narrower one sends only the blocks that a reply has
+VX_CFG_PARTLINK_RSP_SER     = 1
+VX_CFG_PARTLINK_RSP_CLK_DIV = 1
+VX_CFG_PARTLINK_RSP_CLK_MUL = 1
+VX_CFG_PARTLINK_RSP_STAGES  = 3      # provisional, the same distance
+VX_CFG_PARTLINK_RSP_CREDITS = 0
+
+[[check]]
+PARTLINK_RSP_BYTES = ["expr: $VX_CFG_PARTLINK_RSP_BYTES == 32 or $VX_CFG_PARTLINK_RSP_BYTES == 64 or $VX_CFG_PARTLINK_RSP_BYTES == 128", "VX_CFG_PARTLINK_RSP_BYTES must be 32, 64 or 128"]
+PARTLINK_REQ_CLOCK = ["expr: ($VX_CFG_PARTLINK_REQ_CLK_DIV == 1 or $VX_CFG_PARTLINK_REQ_CLK_MUL == 1) and $VX_CFG_PARTLINK_REQ_SER % $VX_CFG_PARTLINK_REQ_CLK_MUL == 0 and $VX_CFG_PARTLINK_REQ_STAGES % $VX_CFG_PARTLINK_REQ_CLK_MUL == 0", "VX_CFG_PARTLINK_REQ_*: the link clock is a multiple or a fraction of the core clock, a flit and the wires take whole core cycles"]
+PARTLINK_RSP_CLOCK = ["expr: ($VX_CFG_PARTLINK_RSP_CLK_DIV == 1 or $VX_CFG_PARTLINK_RSP_CLK_MUL == 1) and $VX_CFG_PARTLINK_RSP_SER % $VX_CFG_PARTLINK_RSP_CLK_MUL == 0 and $VX_CFG_PARTLINK_RSP_STAGES % $VX_CFG_PARTLINK_RSP_CLK_MUL == 0", "VX_CFG_PARTLINK_RSP_*: the link clock is a multiple or a fraction of the core clock, a flit and the wires take whole core cycles"]
+PARTLINK_CREDITS = ["expr: ($VX_CFG_PARTLINK_REQ_CREDITS == 0 or (is_pow2($VX_CFG_PARTLINK_REQ_CREDITS) and $VX_CFG_PARTLINK_REQ_CREDITS >= 5)) and ($VX_CFG_PARTLINK_RSP_CREDITS == 0 or (is_pow2($VX_CFG_PARTLINK_RSP_CREDITS) and $VX_CFG_PARTLINK_RSP_CREDITS >= 128 / $VX_CFG_PARTLINK_RSP_BYTES))", "VX_CFG_PARTLINK_*_CREDITS must be 0 or a power of two that holds the longest packet: 5 request flits, a line of reply"]
 
 [rtu]
 # RTU (Ray-Tracing Unit)

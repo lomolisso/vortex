@@ -290,12 +290,14 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
 
         // once per request that this slice serves
         assign event_count[i].valid   = (lane_take && tail[i]) || fence_look[i] || (io_valid[i] && io_take[i] && (count_r == '0));
-        assign event_count[i].other   = (hdr.rqst.part != self.part);
+        assign event_count[i].part    = hdr.rqst.part;
         assign event_count[i].kind    = is_atomic ? L2_ATOMICS : (hdr.op == NOC_WR) ? L2_WRITES : L2_READS;
         assign event_count[i].sectors = noc_sectors_of(hdr.smask);
         `UNUSED_VAR (push)
         `UNUSED_VAR (hdr)
         `RUNTIME_ASSERT(~valid[i] || (32'(hdr.op) <= 32'(NOC_FLUSH)), ("a slice does not know this request"))
+        // A place taken twice for a sector, or without a grant, is lost for ever: the lane would stop much later.
+        `RUNTIME_ASSERT(~(lane_take && has_operand) || (granted && ~held_r[sector]), ("a flit needs one operand place"))
     end
 
     ///////////////////////////////////////////////////////////////////////////

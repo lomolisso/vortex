@@ -19,6 +19,7 @@
 #include <l2_ref.h>
 
 #include <string>
+#include <vector>
 
 namespace l2_ports {
 
@@ -42,6 +43,7 @@ struct RspFlit {
   bool     head = false, tail = false;
   Line     data{};
   uint64_t trace = 0;
+  ReqHdr   asked;          // the request; for statistics of the models only, no wires
 };
 
 // The memory side: a write has one flit per port-wide block it touches, a read
@@ -105,13 +107,16 @@ struct Perf {
   uint64_t cycles = 0;
   uint64_t wait[WAITS] = {};
   Bank tags[MAX_LANES], data[2 * MAX_LANES], operands[2 * MAX_LANES], records[2 * MAX_LANES];
-  // By the partition of the SM that asked: 0 this one, 1 another. Forwarded
-  // requests are not among them.
-  uint64_t reads[2] = {}, writes[2] = {}, atomics[2] = {};          // packets
-  uint64_t read_bytes[2] = {}, write_bytes[2] = {}, atomic_bytes[2] = {};
+  // By the partition of the SM that asked. Forwarded requests are not among
+  // them, so their home is this slice.
+  std::vector<uint64_t> reads, writes, atomics;                     // packets
+  std::vector<uint64_t> read_bytes, write_bytes, atomic_bytes;
   uint64_t fwd_flits = 0;
   uint64_t hits = 0, misses = 0;                                    // requests that went ahead at once, that had to wait
   uint64_t mem_reads = 0, mem_read_bytes = 0, mem_writes = 0, mem_write_bytes = 0;
+
+  explicit Perf(uint32_t parts)
+    : reads(parts), writes(parts), atomics(parts), read_bytes(parts), write_bytes(parts), atomic_bytes(parts) {}
 };
 
 class Slice {

@@ -73,7 +73,14 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     localparam B = L2_BANKS;
     localparam S = NOC_SECTORS;
 
-    `STATIC_ASSERT((N % L2_GROUPS) == 0, ("invalid parameter"))
+    // Modules that do not exist: such a slice fails in the widths of its tables
+    // too, but nobody would find the setting from there.
+    if (L2_GROUPS > N) begin : g_bad_groups
+        VX_l2_slice_needs_a_lane_per_data_group refused ();
+    end
+    if (L2_RECORDS < L2_ENTRIES) begin : g_bad_records
+        VX_l2_slice_needs_a_record_per_miss_entry refused ();
+    end
     `STATIC_ASSERT(!`VX_CFG_L2_SLICE_RATED || (L2_SLOTS >= `VX_CFG_L2_SLICE_HOLD), ("too few reply places for a reply per cycle"))
 
     // every reply here is one flit

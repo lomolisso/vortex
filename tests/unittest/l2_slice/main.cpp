@@ -47,7 +47,8 @@ public:
   uint32_t sets() const override { return config_.lanes * config_.sets; }
   uint32_t ways() const override { return config_.ways; }
   uint32_t set_of(uint64_t line) const override {
-    return l2_ref::set_hash(line, clog2(config_.lanes)) * config_.sets + l2_ref::set_hash(line, clog2(config_.sets));
+    auto p = l2_ref::SetHash(config_.lanes, config_.sets, shape_.parts * shape_.part_slices, config_.set_hash)(line);
+    return p.lane * config_.sets + p.set;
   }
 
   Out  eval(const In& in) override { return slice_->eval(in); }
@@ -113,7 +114,7 @@ int main(int argc, char** argv) {
     {"fetches", &c.fetches}, {"lines", &c.lines}, {"beats", &c.beats}, {"slots", &c.slots}, {"forwards", &c.forwards},
     {"ios", &c.ios}, {"fences", &c.fences}, {"mem_bytes", &c.mem_bytes}, {"tag_latency", &c.tag_latency},
     {"tag_interval", &c.tag_interval}, {"data_latency", &c.data_latency}, {"data_interval", &c.data_interval},
-    {"oper_latency", &c.oper_latency}, {"float_latency", &c.float_latency},
+    {"oper_latency", &c.oper_latency}, {"float_latency", &c.float_latency}, {"set_hash", &c.set_hash},
     {"parts", &place.parts}, {"part", &place.part}, {"index", &place.index},
     {"seed", &seed}, {"window", &window}, {"percent", &percent}, {"from", &from}, {"records", &records}, {"only", &only},
   };
@@ -157,6 +158,7 @@ int main(int argc, char** argv) {
   if (cases.empty()) {
     run_all(s, rep, seed);
     l2_blackbox::run(s, rep, seed, scale);
+    l2_blackbox::run_loads(s, rep, seed, window, true);
     others(rep, seed, 0.3);
   }
   for (auto& name : cases) {

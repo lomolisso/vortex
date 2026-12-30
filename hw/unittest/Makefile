@@ -8,8 +8,9 @@ DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(ad
 # The H100 SM path's units: RV64 only, listed once their directory exists.
 H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
-# The shared L2's slice: its bench builds the machine shape of the H100 path.
-L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice)
+# The shared L2's slice, and slices of several partitions with the links between
+# them: their benches build the machine shape of the H100 path.
+L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link)
 NOC_UNITS := noc_link noc_packet noc_adapter
 
 all:
@@ -1060,13 +1061,40 @@ ifeq ($(XLEN),64)
 	$(call l2_slice_case,$(call L2_SHAPE,2),,)
 	$(call l2_slice_case,$(call L2_SHAPE,1),MEM_BYTES=32,part=0 index=3 link waiting victim io random outside)
 	$(call l2_slice_case,$(call L2_SHAPE,4),MEM_BYTES=128,part=3 index=5 link waiting victim io random outside)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1,link waiting random outside rates)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting random outside rates)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting random outside rates)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1,link waiting random outside rates reads_beside_stores)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting random outside rates reads_beside_stores)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting random outside rates reads_beside_stores)
 	$(call l2_slice_case,$(call L2_SHAPE,4),ENTRIES=2 RECORDS=4 LINES=2 FETCHES=1 LANE_QUEUE=1 BANK_QUEUE=2 SLOTS=8 RATED=0 IOS=1 BEATS=1 WRITES=1,part=2 index=7 link waiting random outside)
 	$(MAKE) -C l2_slice clean
 else
 	@echo "run-l2-slice: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
+endif
+
+# The links between partitions (VX_part_port, VX_part_wires) with real slices at
+# both ends, 4 per partition, and SimX's beside them on the same inputs: every
+# operation from all partitions on the same lines, rates and latency. 2 and 4
+# partitions; wires of 0 to 7 flops, of a half and a quarter of the width, and
+# clocks of a half and twice the slice's; replies in blocks; the least buffers,
+# which hold one packet and are slow by design, without the rates.
+# $(1)=partitions $(2)=settings of the links $(3)=arguments of the bench
+define part_link_case
+	$(MAKE) -C part_link clean
+	$(MAKE) -C part_link run PARTS=$(1) LINKS="$(patsubst %,-DVX_CFG_PARTLINK_%,$(2))" OPTS="percent=10 $(3)"
+endef
+run-part-link:
+ifeq ($(XLEN),64)
+	$(call part_link_case,2,,)
+	$(call part_link_case,4,,)
+	$(call part_link_case,4,REQ_STAGES=0 RSP_STAGES=0,)
+	$(call part_link_case,2,REQ_STAGES=7 RSP_STAGES=7 RSP_BYTES=64,)
+	$(call part_link_case,4,REQ_STAGES=1 REQ_SER=2 RSP_SER=2,)
+	$(call part_link_case,2,REQ_SER=4 RSP_BYTES=32,)
+	$(call part_link_case,2,REQ_CLK_DIV=2 RSP_CLK_DIV=2 REQ_STAGES=1,)
+	$(call part_link_case,2,REQ_SER=2 REQ_CLK_MUL=2 REQ_STAGES=6 RSP_SER=2 RSP_CLK_MUL=2 RSP_STAGES=6,)
+	$(call part_link_case,4,REQ_CREDITS=8 RSP_CREDITS=1,latency message random)
+	$(MAKE) -C part_link clean
+else
+	@echo "run-part-link: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # The network's link (VX_link): random stalls at 0, 1, 3 and 7 stages, 1:1, 2:1

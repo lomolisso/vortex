@@ -13,8 +13,6 @@
 
 #include "l2_slice.h"
 
-#include <l2_set.h>
-
 #include <algorithm>
 
 using namespace vortex;
@@ -41,21 +39,21 @@ L2Slice::L2Slice(const L2Config& config, const Shape& shape, const Node& self)
   , shape_(shape)
   , self_(self)
   , home_{self.part, self.index}
+  , place_of_(config.lanes, config.sets, shape.parts * shape.part_slices, config.set_hash)
+  , perf_(shape.parts)
   , lanes_(config.lanes, Lane(config))
   , banks_(config.groups * SECTORS)
   , wheel_(32)
   , ios_(config.ios)
   , fences_(config.fences) {
   assert(config.lanes % config.groups == 0 && config.lanes <= MAX_LANES);
+  assert(config.records >= config.entries && "a miss needs a record");
   assert(config.oper_latency + config.data_latency + 1 < wheel_.size());
   for (auto& b : banks_)
     b.data.resize(config.lanes / config.groups * config.sets * config.ways);
   for (auto& s : slots_)
     s.resize(config.slots);
 }
-
-uint32_t L2Slice::lane_of(uint64_t addr) const { return l2_ref::set_hash(addr, clog2(config_.lanes)); }
-uint32_t L2Slice::set_of(uint64_t addr) const { return l2_ref::set_hash(addr, clog2(config_.sets)); }
 
 uint32_t L2Slice::block(uint32_t smask) const { return kth_sector(smask, 0) / (config_.mem_bytes / SECTOR); }
 
@@ -223,7 +221,7 @@ void L2Slice::enqueue(uint32_t i, Lane& lane, Op op) {
   const auto& h = op.hdr;
   op.look.addr   = h.addr;
   op.look.home   = h.home;
-  op.look.set    = this->set_of(h.addr);
+  op.look.set    = place_of_(h.addr).set;
   op.look.smask  = h.smask;
   op.look.nokeep = !alloc_keep(self_, h.home, h.hint, false);
   bool atomic = (h.op == packet_ref::AT || h.op == packet_ref::AT_RET);
@@ -240,18 +238,18 @@ void L2Slice::enqueue(uint32_t i, Lane& lane, Op op) {
 }
 
 void L2Slice::count(const ReqHdr& h) {
-  uint32_t other = (h.rqst.part != self_.part), bytes = sectors_of(h.smask) * SECTOR;
+  uint32_t part = h.rqst.part, bytes = sectors_of(h.smask) * SECTOR;
   bool atomic = (h.op == packet_ref::AT || h.op == packet_ref::AT_RET);
   bool write = (h.op == packet_ref::WR);
-  ++(atomic ? perf_.atomics : write ? perf_.writes : perf_.reads)[other];
-  (atomic ? perf_.atomic_bytes : write ? perf_.write_bytes : perf_.read_bytes)[other] += bytes;
+  ++(atomic ? perf_.atomics : write ? perf_.writes : perf_.reads)[part];
+  (atomic ? perf_.atomic_bytes : write ? perf_.write_bytes : perf_.read_bytes)[part] += bytes;
 }
 
 bool L2Slice::to_lane(uint32_t i) {
   auto& p = inputs_[i];
   const auto& f = p.flits.front();
   const auto& h = f.hdr;
-  Lane& lane = lanes_[this->lane_of(h.addr)];
+  Lane& lane = lanes_[place_of_(h.addr).lane];
   bool payload   = has_payload(h.op) && h.smask;
   bool mask_flit = payload && has_mask_flit(h.op, h.bytes);
   if (mask_flit && p.count == 0) {
@@ -394,7 +392,7 @@ bool L2Slice::fence(uint32_t i) {
   if (f.hdr.smask == 0) {
     e.answer = true;
   } else {
-    Lane& lane = lanes_[this->lane_of(f.hdr.addr)];
+    Lane& lane = lanes_[place_of_(f.hdr.addr).lane];
     if (lane.now.queue[i] >= int(config_.lane_queue))
       return false;
     Op op;
@@ -643,6 +641,7 @@ void L2Slice::arm(const Op& op, uint32_t left) {
   s.left  = left;
   s.flit.head = s.flit.tail = true;
   s.flit.trace = op.trace;
+  s.flit.asked = h;
   s.flit.hdr = RspHdr();
   s.flit.hdr.dst = h.ret;
   s.flit.hdr.tag = h.tag;
@@ -1007,6 +1006,7 @@ void L2Slice::replies() {
         rsp_[o] = RspFlit();
         rsp_[o].head = rsp_[o].tail = true;
         rsp_[o].trace     = trace;
+        rsp_[o].asked     = h;
         rsp_[o].hdr.op    = smask ? packet_ref::DATA : packet_ref::ACK;
         rsp_[o].hdr.dst   = h.ret;
         rsp_[o].hdr.tag   = h.tag;

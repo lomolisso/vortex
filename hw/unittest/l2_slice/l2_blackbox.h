@@ -265,7 +265,7 @@ struct Outcome {
 class Run {
 public:
   Run(Slice& s, Verdict& v, const Setup& c, uint64_t seed)
-    : s_(s), v_(v), c_(c), rng_(seed), w_(s.shape()), self_(s.self()), port_(s.mem_bytes()), sides_(w_.parts > 1 ? 2 : 1) {
+    : s_(s), v_(v), c_(c), rng_(seed), w_(s.shape()), self_(s.self()), port_(s.mem_bytes()), sides_(w_.parts > 1 ? 2 : 1), mine_(w_.parts) {
     v_.where = c.name + " seed " + std::to_string(seed);
     s_.reset();
     this->pick_lines();
@@ -743,23 +743,24 @@ private:
       }
     }
     auto& p = mine_;
-    uint32_t other = o->hdr.rqst.part != self_.part, bytes = sectors_of(o->hdr.smask) * 32;
+    uint32_t part = o->hdr.rqst.part, bytes = sectors_of(o->hdr.smask) * 32;
     if (o->hdr.smask) {
-      (o->atomic() ? p.atomics : o->hdr.op == WR ? p.writes : p.reads)[other] += 1;
-      (o->atomic() ? p.atomic_bytes : o->hdr.op == WR ? p.write_bytes : p.read_bytes)[other] += bytes;
+      (o->atomic() ? p.atomics : o->hdr.op == WR ? p.writes : p.reads)[part] += 1;
+      (o->atomic() ? p.atomic_bytes : o->hdr.op == WR ? p.write_bytes : p.read_bytes)[part] += bytes;
     }
   }
 
   void came_out(uint32_t side, const RspFlit& f) {
-    ++moves_;
     const auto& h = f.hdr;
     if (f.trace == uint64_t(1) << 40) {
       v_.check(side == XBAR && !lrsp_.empty() && values(w_, h) == values(w_, lrsp_.front().hdr) && f.data == lrsp_.front().data,
                "a reply of another partition was changed");
       if (!lrsp_.empty())
         lrsp_.pop_front();
+      // No move: this test makes them without end, and they pass a slice that has stopped.
       return;
     }
+    ++moves_;
     v_.check(f.head && f.tail && h.status == 0, "reply flit without head or tail");
     v_.check(side == (h.dst.part == self_.part ? XBAR : LINK), "a reply on the wrong side");
     auto it = live_.find(h.op == PUSH ? this->key(h.dst, h.ux.bar, true) : this->key(h.dst, h.tag, false));
@@ -1155,12 +1156,15 @@ private:
   // compares the RTL's with SimX's, and has none here itself.
   void check_counters() {
     Perf p = s_.perf();
-    if (p.reads[0] + p.reads[1] + p.writes[0] + p.atomics[0] == 0)
+    uint64_t all = 0;
+    for (uint32_t i = 0; i < w_.parts; ++i)
+      all += p.reads[i] + p.writes[i] + p.atomics[i];
+    if (all == 0)
       return;
     auto same = [&](const char* what, uint64_t got, uint64_t want) {
       v_.check(got == want, std::string("counter ") + what + " is " + std::to_string(got) + ", not " + std::to_string(want));
     };
-    for (uint32_t i = 0; i < 2; ++i) {
+    for (uint32_t i = 0; i < w_.parts; ++i) {
       same("reads", p.reads[i], mine_.reads[i]);
       same("writes", p.writes[i], mine_.writes[i]);
       same("atomics", p.atomics[i], mine_.atomics[i]);
@@ -1615,9 +1619,8 @@ void run_flush_cost(Slice& s, Rep& rep, uint64_t seed) {
 
 // The brief's rates and a mix that nobody promised.
 template <typename Rep>
-// `beside`: only the reads of one input beside the stores of the other, which
-// the reply slots hold at 0.905 (bfe88d80d). The limit is the design's, so the
-// case fails until that is repaired; it is not in the default list until then.
+// `beside`: only the reads of one input beside the stores of the other, the
+// load that needs the most reply places.
 void run_loads(Slice& s, Rep& rep, uint64_t seed, uint64_t window, bool beside = false) {
   struct Load { const char* name; double rate; std::function<void(uint32_t, Want&, std::mt19937_64&)> set; double reads, stores, atomics, fill; uint32_t inputs; };
   uint64_t fresh = seed << 24;

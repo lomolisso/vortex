@@ -83,16 +83,16 @@ module VX_l2_perf import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
     end
 
     for (genvar k = 0; k < L2_CLASSES; ++k) begin : g_classes
-        for (genvar o = 0; o < 2; ++o) begin : g_others
+        for (genvar p = 0; p < NOC_PARTITIONS; ++p) begin : g_parts
             wire [1:0] counts;
             for (genvar i = 0; i < 2; ++i) begin : g_sides
-                assign counts[i] = requests[i].valid && (32'(requests[i].kind) == k) && (requests[i].other == 1'(o));
+                assign counts[i] = requests[i].valid && (32'(requests[i].kind) == k) && (requests[i].part == NOC_PART_WIDTH'(p));
             end
             wire [NOC_LEN_WIDTH:0] sectors = (NOC_LEN_WIDTH+1)'(counts[0] ? requests[0].sectors : '0)
                                            + (NOC_LEN_WIDTH+1)'(counts[1] ? requests[1].sectors : '0);
             always @(posedge clk) begin
-                perf_r.requests[k][o] <= reset ? '0 : (perf_r.requests[k][o] + PERF_CTR_BITS'(counts[0]) + PERF_CTR_BITS'(counts[1]));
-                perf_r.bytes[k][o]    <= reset ? '0 : (perf_r.bytes[k][o] + PERF_CTR_BITS'(sectors) * NOC_SECTOR_SIZE);
+                perf_r.requests[k][p] <= reset ? '0 : (perf_r.requests[k][p] + PERF_CTR_BITS'(counts[0]) + PERF_CTR_BITS'(counts[1]));
+                perf_r.bytes[k][p]    <= reset ? '0 : (perf_r.bytes[k][p] + PERF_CTR_BITS'(sectors) * NOC_SECTOR_SIZE);
             end
         end
     end

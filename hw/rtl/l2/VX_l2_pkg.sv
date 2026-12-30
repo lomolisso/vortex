@@ -245,7 +245,7 @@ package VX_l2_pkg;
 
     typedef struct packed {
         logic                      valid;
-        logic                      other;       // asked by an SM of another partition
+        logic [NOC_PART_WIDTH-1:0] part;        // of the SM that asked
         l2_class_e                 kind;
         logic [NOC_LEN_WIDTH-1:0]  sectors;
     } l2_count_t;
@@ -265,8 +265,8 @@ package VX_l2_pkg;
         l2_bank_perf_t [L2_BANKS-1:0]     data;
         l2_bank_perf_t [2*L2_LANES-1:0]   operands;
         l2_bank_perf_t [2*L2_LANES-1:0]   records;
-        l2_ctr_t [L2_CLASSES-1:0][1:0]    requests;     // by l2_class_e and `other`
-        l2_ctr_t [L2_CLASSES-1:0][1:0]    bytes;
+        l2_ctr_t [L2_CLASSES-1:0][NOC_PARTITIONS-1:0] requests;   // by l2_class_e and the requester's partition
+        l2_ctr_t [L2_CLASSES-1:0][NOC_PARTITIONS-1:0] bytes;
         l2_ctr_t                          fwd_flits;
         l2_ctr_t                          hits;
         l2_ctr_t                          misses;
@@ -275,39 +275,5 @@ package VX_l2_pkg;
         l2_ctr_t                          mem_writes;
         l2_ctr_t                          mem_write_bytes;
     } l2_perf_t;
-
-    // Primitive polynomials over GF(2) without their leading term, one per degree.
-    function automatic logic [15:0] l2_poly(input integer degree);
-        case (degree)
-            1:  return 16'h0001;
-            2:  return 16'h0003;
-            3:  return 16'h0003;
-            4:  return 16'h0003;
-            5:  return 16'h0005;
-            6:  return 16'h0003;
-            7:  return 16'h0003;
-            8:  return 16'h001d;
-            9:  return 16'h0011;
-            10: return 16'h0009;
-            11: return 16'h0005;
-            12: return 16'h0053;
-            default: return 16'h0000;
-        endcase
-    endfunction
-
-    // x^n modulo the polynomial of this degree.
-    function automatic logic [15:0] l2_residue(input integer n, input integer degree);
-        logic [15:0] r;
-        logic out;
-        r = 16'(degree != 0);
-        for (integer i = 0; i < n; ++i) begin
-            out = r[(degree - 1) & 15];
-            r   = (r << 1) & ((16'd1 << degree) - 16'd1);
-            if (out) begin
-                r ^= l2_poly(degree);
-            end
-        end
-        return r;
-    endfunction
 
 endpackage
