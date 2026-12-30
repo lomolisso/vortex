@@ -13,15 +13,6 @@
 
 `include "VX_define.vh"
 
-// reset all GPRs in debug mode
-`ifdef SIMULATION
-`ifndef NDEBUG
-`ifndef GPR_RESET
-`define GPR_RESET
-`endif
-`endif
-`endif
-
 module VX_opc_unit import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter NUM_BANKS = 4,
@@ -323,25 +314,24 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
                 gpr_rd_reg_st1[b], PER_OPC_NW_BITS, REG_REM_BITS)
         end
 
-        VX_dp_ram #(
+        // The scoreboard holds an instruction back until its sources are written,
+        // so a read never meets the write of the same register.
+        VX_ram #(
             .DATAW (BANK_DATA_WIDTH),
             .SIZE  (BANK_SIZE),
-            .WRENW (BANK_DATA_SIZE),
-         `ifdef GPR_RESET
-            .RESET_RAM (1),
-         `endif
-            .OUT_REG (1),
-            .RDW_MODE ("R")
+            .MASKW (BANK_DATA_SIZE)
         ) gpr_ram (
             .clk   (clk),
             .reset (reset),
             .read  (pipe_fire_st1 && gpr_rd_valid_st1[b]),
-            .wren  (gpr_wr_byteen),
+            .raddr (gpr_rd_addr),
+            `UNUSED_PIN (rd_ready),
+            .rdata (gpr_rd_data_st2[b]),
             .write (gpr_wr_enabled),
+            .wmask (gpr_wr_byteen),
             .waddr (gpr_wr_addr),
             .wdata (writeback_if.data.data),
-            .raddr (gpr_rd_addr),
-            .rdata (gpr_rd_data_st2[b])
+            `UNUSED_PIN (wr_ready)
         );
     end
 

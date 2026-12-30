@@ -21,7 +21,7 @@
 // address bits): the {hart,tag} payload lives in a synchronous block RAM read
 // one stage ahead (look-ahead address, the VX_cache_tags pattern) so the
 // registered output lands the same cycle the SC commit decision is made; the
-// valid bits live in resettable flops (BRAM contents are not reset).
+// valid bits live in resettable flops (memory contents are not reset).
 //
 //   LR  : claim the slot for {hart, line}. A slot already held by a different
 //         hart for the same line is protected until it ages out (below); an
@@ -103,7 +103,7 @@ module VX_amo_unit import VX_gpu_pkg::*; #(
     localparam RS_ADDRW    = `UP(`CLOG2(NUM_RES_ENTRIES));
     localparam RS_DEPTH    = 1 << RS_ADDRW;
     localparam RS_TAG_BITS = LINE_ADDR_BITS - RS_ADDRW;   // {tag,idx} = full line
-    localparam RS_DATA_W   = HART_ID_WIDTH + RS_TAG_BITS;  // BRAM payload: {hart, tag}
+    localparam RS_DATA_W   = HART_ID_WIDTH + RS_TAG_BITS;  // stored payload: {hart, tag}
 
     wire en = ~pipe_stall;
 
@@ -114,46 +114,32 @@ module VX_amo_unit import VX_gpu_pkg::*; #(
     wire [RS_TAG_BITS-1:0] rs_tag   = res_line_addr[LINE_ADDR_BITS-1:RS_ADDRW];
     `UNUSED_VAR (res_line_addr_n)
 
-    // Look-ahead BRAM payload (cache_tags pattern): read at the next index so
-    // the registered output presents the entry at the commit cycle (stC); the
-    // LR installs {hart,tag} at the committed index.
+    // Look-ahead payload (cache_tags pattern): read at the next index so the
+    // registered output presents the entry at the commit cycle (stC); the LR
+    // installs {hart,tag} at the committed index, maybe in the cycle the next
+    // op reads it.
     wire                 rs_we;
     wire [RS_DATA_W-1:0] rs_wdata = {res_hart_id, rs_tag};
-    wire [RS_DATA_W-1:0] rs_rdata;
-    VX_dp_ram #(
-        .DATAW    (RS_DATA_W),
-        .SIZE     (RS_DEPTH),
-        .OUT_REG  (1),
-        .RDW_MODE ("R")
+    wire [RS_DATA_W-1:0] rs_data;
+    VX_ram #(
+        .DATAW     (RS_DATA_W),
+        .SIZE      (RS_DEPTH),
+        .COLLISION ("NEW")
     ) rs_store (
         .clk   (clk),
         .reset (reset),
         .read  (en),
-        .write (rs_we),
-        .wren  (1'b1),
-        .waddr (rs_idx),
         .raddr (rs_idx_n),
+        `UNUSED_PIN (rd_ready),
+        .rdata (rs_data),
+        .write (rs_we),
+        .wmask (1'b1),
+        .waddr (rs_idx),
         .wdata (rs_wdata),
-        .rdata (rs_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
-    // Read-during-write forward: an LR installs at the committed index the same
-    // cycle the next op prefetches it; the registered read would miss it, so
-    // forward the just-written payload for one cycle.
-    wire                 rdw_set = rs_we && (rs_idx == rs_idx_n);
-    reg                  rdw_valid_r;
-    reg [RS_DATA_W-1:0]  rdw_data_r;
-    always @(posedge clk) begin
-        if (reset) begin
-            rdw_valid_r <= 1'b0;
-        end else if (en) begin
-            rdw_valid_r <= rdw_set;
-            rdw_data_r  <= rs_wdata;
-        end
-    end
-    wire [RS_DATA_W-1:0] rs_data = rdw_valid_r ? rdw_data_r : rs_rdata;
-
-    // current entry at the committed line index: valid from flops, payload from BRAM
+    // current entry at the committed line index: valid from flops, payload from the store
     reg  [RS_DEPTH-1:0]      rs_valid;
     wire                     e_valid = rs_valid[rs_idx];
     wire [HART_ID_WIDTH-1:0] e_hart  = rs_data[RS_TAG_BITS +: HART_ID_WIDTH];

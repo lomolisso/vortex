@@ -117,25 +117,26 @@ module VX_cache_data import VX_gpu_pkg::*; #(
                              || init;
             wire byteen_read  = fill || flush;
 
-            // The dirty mask has 1-bit (per-byte) write granularity, which
-            // block RAM cannot do -- inferring BRAM shatters it into dozens of
-            // tiny RAMB18 per way. It is small, so map it to distributed RAM.
-            VX_sp_ram #(
-                .DATAW   (LINE_SIZE),
-                .WRENW   (LINE_SIZE),
-                .SIZE    (`CS_LINES_PER_BANK),
-                .OUT_REG (1),
-                .LUTRAM  (1),
-                .RDW_MODE ("R")
+            // Flip-flops: the mask is written bit by bit, and an eviction reads
+            // it in the cycle that clears it.
+            VX_ram #(
+                .DATAW     (LINE_SIZE),
+                .SIZE      (`CS_LINES_PER_BANK),
+                .MASKW     (LINE_SIZE),
+                .COLLISION ("OLD"),
+                .STORE     ("FLOPS")
             ) byteen_store (
                 .clk   (clk),
                 .reset (reset),
                 .read  (byteen_read),
+                .raddr (line_idx),
+                `UNUSED_PIN (rd_ready),
+                .rdata (byteen_rdata[i]),
                 .write (byteen_write),
-                .wren  (byteen_wren),
-                .addr  (line_idx),
+                .wmask (byteen_wren),
+                .waddr (line_idx),
                 .wdata (byteen_wdata),
-                .rdata (byteen_rdata[i])
+                `UNUSED_PIN (wr_ready)
             );
         end
         assign evict_byteen = byteen_rdata[way_idx_r];
@@ -148,9 +149,24 @@ module VX_cache_data import VX_gpu_pkg::*; #(
 
     wire [`CS_WORDS_PER_LINE-1:0][`CS_WORD_WIDTH-1:0] line_rdata;
 
+    // Writeback only: where the line of the last fill goes, see g_victim.
+    wire [DATA_ADDR_WIDTH-1:0] wait_addr;
+    if (WRITEBACK) begin : g_wait_addr
+        reg [DATA_ADDR_WIDTH-1:0] wait_addr_r;
+        always @(posedge clk) begin
+            if (fill) begin
+                wait_addr_r <= data_addr;
+            end
+        end
+        assign wait_addr = wait_addr_r;
+    end else begin : g_no_wait_addr
+        assign wait_addr = '0;
+        `UNUSED_VAR (wait_addr)
+    end
+
     for (genvar s = 0; s < `CS_WORDS_PER_LINE; ++s) begin : g_data_slice
 
-        localparam WRENW = WRITE_ENABLE ? WORD_SIZE : 1;
+        localparam MASKW = WRITE_ENABLE ? WORD_SIZE : 1;
         // sector this slice belongs to (high bits of its in-line word index).
         localparam SLICE_SECTOR = s / `CS_WORDS_PER_SECTOR;
 
@@ -162,42 +178,102 @@ module VX_cache_data import VX_gpu_pkg::*; #(
 
         // load reads the selected slice; writeback/flush reads all slices.
         wire slice_read = (read && word_en) || ((fill || flush) && WRITEBACK);
+        wire slice_fill = fill && fill_sec_en;
 
-        wire slice_write;
-        wire [WRENW-1:0]          slice_wren;
-        wire [`CS_WORD_WIDTH-1:0] slice_wdata;
-
-        if (WRITE_ENABLE) begin : g_wren
-            // fill writes the fetched sector's slices; a store writes only the hit slice.
-            assign slice_write = (fill && fill_sec_en) || (write && hit_any && word_en);
-            assign slice_wren  = fill ? {WORD_SIZE{1'b1}} : write_byteen;
-            assign slice_wdata = fill ? fill_data[s] : write_word;
-        end else begin : g_no_wren
+        // a store writes only the hit slice.
+        wire                      slice_store;
+        wire [MASKW-1:0]          store_mask;
+        wire [`CS_WORD_WIDTH-1:0] store_word;
+        if (WRITE_ENABLE) begin : g_store
+            assign slice_store = write && hit_any && word_en;
+            assign store_mask  = write_byteen;
+            assign store_word  = write_word;
+        end else begin : g_no_store
             `UNUSED_VAR (write)
             `UNUSED_VAR (write_word)
             `UNUSED_VAR (write_byteen)
             `UNUSED_VAR (hit_any)
-            assign slice_write = fill && fill_sec_en;
-            assign slice_wren  = 1'b1;
-            assign slice_wdata = fill_data[s];
+            assign slice_store = 1'b0;
+            assign store_mask  = '1;
+            assign store_word  = '0;
         end
 
-        VX_sp_ram #(
-            .DATAW   (`CS_WORD_WIDTH),
-            .WRENW   (WRENW),
-            .SIZE    (DATA_RAM_DEPTH),
-            .OUT_REG (1),
-            .RDW_MODE ("R")
-        ) data_store (
-            .clk   (clk),
-            .reset (reset),
-            .read  (slice_read),
-            .write (slice_write),
-            .wren  (slice_wren),
-            .addr  (data_addr),
-            .wdata (slice_wdata),
-            .rdata (line_rdata[s])
-        );
+        if (WRITEBACK) begin : g_victim
+            // A fill reads its victim in the cycle that brings the new line to the
+            // same address, and no SRAM promises the old word then. The new line
+            // waits here for a cycle without a store. One place is enough: a fill is
+            // such a cycle, so the line before it has left.
+            reg                       wait_r;
+            reg  [`CS_WORD_WIDTH-1:0] wait_word_r;
+            wire here = wait_r && (data_addr == wait_addr);
+
+            always @(posedge clk) begin
+                if (reset) begin
+                    wait_r <= 1'b0;
+                end else if (~slice_store) begin
+                    wait_r <= slice_fill;
+                end
+                if (slice_fill) begin
+                    wait_word_r <= fill_data[s];
+                end else if (slice_store && here) begin
+                    for (integer i = 0; i < MASKW; ++i) begin
+                        if (store_mask[i]) begin
+                            wait_word_r[i * 8 +: 8] <= store_word[i * 8 +: 8];
+                        end
+                    end
+                end
+            end
+
+            wire [`CS_WORD_WIDTH-1:0] ram_word;
+            VX_ram #(
+                .DATAW (`CS_WORD_WIDTH),
+                .SIZE  (DATA_RAM_DEPTH),
+                .MASKW (MASKW)
+            ) data_store (
+                .clk   (clk),
+                .reset (reset),
+                .read  (slice_read && ~here),
+                .raddr (data_addr),
+                `UNUSED_PIN (rd_ready),
+                .rdata (ram_word),
+                .write (slice_store ? ~here : wait_r),
+                .wmask (slice_store ? store_mask : {MASKW{1'b1}}),
+                .waddr (slice_store ? data_addr : wait_addr),
+                .wdata (slice_store ? store_word : wait_word_r),
+                `UNUSED_PIN (wr_ready)
+            );
+
+            reg                      here_r;
+            reg [`CS_WORD_WIDTH-1:0] here_word_r;
+            always @(posedge clk) begin
+                if (slice_read) begin
+                    here_r <= here;
+                    if (here) begin
+                        here_word_r <= wait_word_r;
+                    end
+                end
+            end
+            assign line_rdata[s] = here_r ? here_word_r : ram_word;
+        end else begin : g_no_victim
+            VX_ram #(
+                .DATAW (`CS_WORD_WIDTH),
+                .SIZE  (DATA_RAM_DEPTH),
+                .MASKW (MASKW),
+                .PORTS ("1RW")
+            ) data_store (
+                .clk   (clk),
+                .reset (reset),
+                .read  (slice_read),
+                .raddr (data_addr),
+                `UNUSED_PIN (rd_ready),
+                .rdata (line_rdata[s]),
+                .write (slice_fill || slice_store),
+                .wmask (fill ? {MASKW{1'b1}} : store_mask),
+                .waddr (data_addr),
+                .wdata (fill ? fill_data[s] : store_word),
+                `UNUSED_PIN (wr_ready)
+            );
+        end
     end
 
     assign read_data = line_rdata;

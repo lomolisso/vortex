@@ -31,9 +31,9 @@ module VX_ipdom_stack import VX_gpu_pkg::*; #(
     output wire             empty,
     output wire             full
 );
-    localparam BRAM_DATAW = 1 + WIDTH;
-    localparam BRAM_SIZE  = DEPTH * `VX_CFG_NUM_WARPS;
-    localparam BRAW_ADDRW = `LOG2UP(BRAM_SIZE);
+    localparam RAM_DATAW = 1 + WIDTH;
+    localparam RAM_SIZE  = DEPTH * `VX_CFG_NUM_WARPS;
+    localparam RAM_ADDRW = `LOG2UP(RAM_SIZE);
 
     wire [`VX_CFG_NUM_WARPS-1:0][ADDRW-1:0] wr_ptr_w;
     wire [`VX_CFG_NUM_WARPS-1:0] empty_w, full_w;
@@ -73,7 +73,7 @@ module VX_ipdom_stack import VX_gpu_pkg::*; #(
         assign full_w[i]   = full_r;
     end
 
-    wire [BRAW_ADDRW-1:0] raddr, waddr;
+    wire [RAM_ADDRW-1:0] raddr, waddr;
 
     if (DEPTH > 1 && `VX_CFG_NUM_WARPS > 1) begin : g_DW
         assign waddr = push ? {wr_ptr_w[wid], wid} : {rd_ptr, wid};
@@ -95,21 +95,25 @@ module VX_ipdom_stack import VX_gpu_pkg::*; #(
         assign raddr = 0;
     end
 
-    VX_dp_ram #(
-        .DATAW    (BRAM_DATAW),
-        .SIZE     (BRAM_SIZE),
-        .RDW_MODE ("R"),
-        .RADDR_REG(1)
+    // Flip-flops: a pop reads an entry and marks it in the same cycle.
+    VX_ram #(
+        .DATAW     (RAM_DATAW),
+        .SIZE      (RAM_SIZE),
+        .LATENCY   (0),
+        .COLLISION ("OLD"),
+        .STORE     ("FLOPS")
     ) ipdom_store (
         .clk   (clk),
         .reset (reset),
         .read  (pop),
-        .write (push || pop),
-        .wren  (1'b1),
-        .waddr (waddr),
         .raddr (raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata ({q_idx, q_val}),
+        .write (push || pop),
+        .wmask (1'b1),
+        .waddr (waddr),
         .wdata (push ? {1'b0, d_val} : {1'b1, q_val}),
-        .rdata ({q_idx, q_val})
+        `UNUSED_PIN (wr_ready)
     );
 
     assign wr_ptr = wr_ptr_w;

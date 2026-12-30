@@ -13,19 +13,15 @@
 
 `include "VX_cache_define.vh"
 
-// Single-array tag store with per-way write-enable.
+// Tag store, one bank per way: all ways of a set are read for the hit compare, a
+// fill writes one of them.
 //
-// All NUM_WAYS tags for a set live in one block-RAM word (read in parallel for
-// the hit compare); a per-way write-enable updates a single way on a fill. This
-// replaces the previous NUM_WAYS separate tag arrays with one BRAM.
-//
-// The tag BRAM holds the TAG ONLY. The per-sector valid vector is decoupled into
-// a side LUTRAM (like the dirty vector): a sector refill ORs the fetched sector
-// into the resident line's valid vector -- a read-modify-write. Done in the tag
-// BRAM that RMW puts a tag-read -> compare -> valid-OR -> BRAM-write arc on the
-// write-data path; in a per-bit-write LUTRAM the refill is a local per-bit set,
-// so the tag BRAM write is just the registered line_tag and never depends on the
-// read.
+// It holds the TAG ONLY. The per-sector valid vector is decoupled into flip-flops
+// (like the dirty vector): a sector refill ORs the fetched sector into the
+// resident line's valid vector -- a read-modify-write. Done in the tag memory that
+// RMW puts a tag-read -> compare -> valid-OR -> write arc on the write-data path;
+// with a write enable per bit the refill is a local per-bit set, so the tag write
+// is just the registered line_tag and never depends on the read.
 
 module VX_cache_tags import VX_gpu_pkg::*; #(
     parameter CACHE_SIZE    = 1024,           // Size of cache in bytes
@@ -42,6 +38,7 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
 
     // inputs
     input wire                          stall,
+    input wire                          valid_n, // a request enters the lookup stage: read its set
     input wire                          init,
     input wire                          flush,
     input wire                          fill,
@@ -72,7 +69,7 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
     output wire [`CS_SECTORS_PER_LINE-1:0] evict_dirty_mask,
     output wire [`CS_TAG_SEL_BITS-1:0]  evict_tag
 );
-    //          tag store: tag only   (valid + dirty decoupled into side LUTRAMs)
+    //          tag store: tag only   (valid + dirty decoupled into flip-flops)
     localparam SEC = `CS_SECTORS_PER_LINE;
     `UNUSED_VAR (read)
 
@@ -103,16 +100,16 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
     wire [NUM_WAYS-1:0][`CS_TAG_SEL_BITS-1:0] line_wdata;
     wire [NUM_WAYS-1:0][`CS_TAG_SEL_BITS-1:0] tag_rdata;
 
-    // Decoupled per-sector valid store: NUM_WAYS*SEC bits/set in LUTRAM, per-bit
+    // Decoupled per-sector valid store: NUM_WAYS*SEC bits/set, per-bit
     // write-enable. A sector refill sets its bit locally instead of ORing through
-    // the tag BRAM. Placed next to the compare so its route collapses.
+    // the tag store. Placed next to the compare so its route collapses.
     wire [NUM_WAYS-1:0][SEC-1:0] valid_wren;
     wire [NUM_WAYS-1:0][SEC-1:0] valid_wdata;
     wire [NUM_WAYS-1:0][SEC-1:0] valid_rdata;
 
     // Decoupled per-sector dirty store (writeback only): NUM_WAYS*SEC bits/set
-    // in LUTRAM, per-bit write-enable. Placed locally next to the compare so its
-    // route collapses; keeps the wide tag-compare->dirty-set loop off the tag BRAM.
+    // per-bit write-enable. Placed locally next to the compare so its
+    // route collapses; keeps the wide tag-compare->dirty-set loop off the tag store.
     wire [NUM_WAYS-1:0][SEC-1:0] dirty_wren;
     wire [NUM_WAYS-1:0][SEC-1:0] dirty_wdata;
     wire [NUM_WAYS-1:0][SEC-1:0] dirty_rdata;
@@ -134,9 +131,9 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
         assign line_write[i] = do_fill;
         assign line_wdata[i] = line_tag;
 
-        // Read-First BRAM: a fill committed on the previous cycle isn't yet in
-        // the readout. The bypass is keyed on the SET and the FILLED WAY: that
-        // way's stale entry is replaced with the filled line's {tag, valid},
+        // A fill committed on the previous cycle isn't yet in the readout. The
+        // bypass is keyed on the SET and the FILLED WAY: that way's
+        // unknown entry is replaced with the filled line's {tag, valid},
         // so a same-set request neither false-hits the just-evicted line nor
         // misses the just-installed one. The bypass must HOLD across a pipe
         // stall (gated by ~stall): when a fill is followed by a dependent
@@ -175,7 +172,7 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
         wire fill_refill = do_fill && tag_eq && (| read_valid[i]);
         `BUFFER_EX(rdw_refill, do_fill && fill_refill, ~stall, 1, 1);
 
-        // Per-sector valid update as per-bit set/clear for the LUTRAM (no
+        // Per-sector valid update as per-bit set/clear (no
         // read-modify-write): set the filled sector; clear the whole line on
         // init/flush, the other sectors on a fresh victim install, the requested
         // sector on invalidate.
@@ -186,8 +183,8 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
         assign valid_wren[i]  = vset_oh | vclr_oh;
         assign valid_wdata[i] = vset_oh;
 
-        // Tag from the tag BRAM, valid from the decoupled LUTRAM. Both share the
-        // same look-ahead read / read-first access pattern, so the way_filled
+        // Tag from the tag store, valid from the decoupled store. Both share the
+        // same look-ahead read, so the way_filled
         // bypass corrects the just-filled line for both. A fresh fill REPLACED
         // this way's entry; a refill set its sector in the resident line's vector.
         wire [SEC-1:0] rdata_valid = valid_rdata[i];
@@ -206,7 +203,7 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
             assign dirty_wren[i]  = dset_oh | dclr_oh | {SEC{dclr_all}};
             assign dirty_wdata[i] = dset_oh; // 1 only where setting; 0 on any clear
 
-            // Read-first forwarding for the dirty LUTRAM (same-set, 1 cycle, held
+            // Read-first forwarding for the dirty store (same-set, 1 cycle, held
             // across stall): a dirty update to this set last cycle isn't in the
             // readout when the next request reads the same set. Clear wins over
             // the stale readout; set wins over clear (mutually exclusive ops).
@@ -230,74 +227,71 @@ module VX_cache_tags import VX_gpu_pkg::*; #(
         assign line_present[i] = tag_eq && (| read_valid[i]);
     end
 
-    // Single tag array: one BRAM word holds all ways' tags; per-way write-enable
-    // updates a single way on a fill. Read at line_idx_n (one cycle ahead),
-    // written at line_idx, read-first to match the fill/replay ordering.
-    VX_dp_ram #(
-        .DATAW (NUM_WAYS * `CS_TAG_SEL_BITS),
-        .WRENW (NUM_WAYS),
+    // One bank per way. Read at line_idx_n (one cycle ahead), written at line_idx
+    // by a fill. A read that meets the fill loses the filled way only, and
+    // way_filled replaces that one; the other ways' tags must stay readable.
+    VX_ram #(
+        .DATAW (`CS_TAG_SEL_BITS),
         .SIZE  (`CS_LINES_PER_BANK),
-        .OUT_REG (1),
-        .RDW_MODE ("R")
+        .BANKS (NUM_WAYS)
     ) tag_store (
         .clk   (clk),
         .reset (reset),
-        .read  (~stall),
-        // fill alone: only fills write the tag store, and the fill way select
-        // (one-hot) always names exactly one way, so |line_write == fill --
-        // an identity synthesis cannot prove, leaving the way-select cone on
-        // the array's global enable.
-        .write (fill),
-        .wren  (line_write),
-        .waddr (line_idx),
-        .raddr (line_idx_n),
+        .read  ({NUM_WAYS{valid_n && ~stall}}),
+        .raddr ({NUM_WAYS{line_idx_n}}),
+        `UNUSED_PIN (rd_ready),
+        .rdata (tag_rdata),
+        .write (line_write),
+        .wmask ({NUM_WAYS{1'b1}}),
+        .waddr ({NUM_WAYS{line_idx}}),
         .wdata (line_wdata),
-        .rdata (tag_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
-    // Decoupled per-sector valid store: mirrors the tag BRAM's access pattern
-    // (look-ahead read, read-first) so pipeline alignment is identical, with
-    // per-bit write-enable so a sector refill sets its bit without reading back.
-    VX_dp_ram #(
-        .DATAW    (NUM_WAYS * SEC),
-        .WRENW    (NUM_WAYS * SEC),
-        .SIZE     (`CS_LINES_PER_BANK),
-        .OUT_REG  (1),
-        .LUTRAM   (1),
-        .RDW_MODE ("R")
+    // Decoupled per-sector valid store: read and written with the tags, with a
+    // write enable per bit so a sector refill sets its bit without reading back.
+    // Flip-flops: no SRAM writes single bits, and a read that meets a write needs
+    // the other bits.
+    VX_ram #(
+        .DATAW     (NUM_WAYS * SEC),
+        .SIZE      (`CS_LINES_PER_BANK),
+        .MASKW     (NUM_WAYS * SEC),
+        .COLLISION ("OLD"),
+        .STORE     ("FLOPS")
     ) valid_store (
         .clk   (clk),
         .reset (reset),
-        .read  (~stall),
-        .write (| valid_wren),
-        .wren  (valid_wren),
-        .waddr (line_idx),
+        .read  (valid_n && ~stall),
         .raddr (line_idx_n),
+        `UNUSED_PIN (rd_ready),
+        .rdata (valid_rdata),
+        .write (| valid_wren),
+        .wmask (valid_wren),
+        .waddr (line_idx),
         .wdata (valid_wdata),
-        .rdata (valid_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
-    // Decoupled per-sector dirty store (writeback only). Mirrors the tag store's
-    // access pattern (look-ahead read, read-first) so pipeline alignment is
-    // identical; 1-bit/way/sector LUTRAM keeps it off the tag BRAM write path.
+    // Decoupled per-sector dirty store (writeback only), like the valid store.
     if (WRITEBACK) begin : g_dirty_store
-        VX_dp_ram #(
-            .DATAW    (NUM_WAYS * SEC),
-            .WRENW    (NUM_WAYS * SEC),
-            .SIZE     (`CS_LINES_PER_BANK),
-            .OUT_REG  (1),
-            .LUTRAM   (1),
-            .RDW_MODE ("R")
+        VX_ram #(
+            .DATAW     (NUM_WAYS * SEC),
+            .SIZE      (`CS_LINES_PER_BANK),
+            .MASKW     (NUM_WAYS * SEC),
+            .COLLISION ("OLD"),
+            .STORE     ("FLOPS")
         ) dirty_store (
             .clk   (clk),
             .reset (reset),
-            .read  (~stall),
-            .write (| dirty_wren),
-            .wren  (dirty_wren),
-            .waddr (line_idx),
+            .read  (valid_n && ~stall),
             .raddr (line_idx_n),
+            `UNUSED_PIN (rd_ready),
+            .rdata (dirty_rdata),
+            .write (| dirty_wren),
+            .wmask (dirty_wren),
+            .waddr (line_idx),
             .wdata (dirty_wdata),
-            .rdata (dirty_rdata)
+            `UNUSED_PIN (wr_ready)
         );
     end else begin : g_no_dirty_store
         assign dirty_rdata = '0;

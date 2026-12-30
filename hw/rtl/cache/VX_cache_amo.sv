@@ -587,7 +587,7 @@ module VX_cache_amo import VX_gpu_pkg::*; #(
             .res_invalidate(res_invalidate),
             .res_hart_id   (amo_st1.hart_id),
             .res_line_addr (addr_st1),
-            .res_line_addr_n (res_addr_n),  // look-ahead for the sync-BRAM read (lands at stC)
+            .res_line_addr_n (res_addr_n),  // look-ahead for the synchronous read (lands at stC)
             .res_check     (res_check)
         );
         `UNUSED_VAR (ret_word_unused)

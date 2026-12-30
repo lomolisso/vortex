@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// DXA Descriptor Table — BRAM-based, single read port.
+// DXA Descriptor Table — one RAM, single read port.
 // DCR writes update individual 32-bit words via byte-enable.
 
 `include "VX_define.vh"
@@ -23,6 +23,7 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     VX_dcr_bus_if.slave dcr_bus_if,
 
     // Map entries are RAM indexes COUNT + e, filled one map line at a time.
+    input wire                       read_valid,
     input wire [DXA_DESC_ADDR_W-1:0] read_addr,
     input wire                       fill_valid,
     input wire [DXA_TMAP_IDX_W-1:0]  fill_entry,
@@ -39,7 +40,7 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
     // Offsets within the descriptor DCR window are bounded by NUM_SLOTS*STRIDE;
     // decode the slot/word at that width so the (non-power-of-two) stride
     // divide/modulo stays a few LUTs instead of a 32-bit carry-chain divider
-    // on the BRAM write-enable path.
+    // on the RAM's write-enable path.
     localparam OFF_W     = `CLOG2(NUM_SLOTS * STRIDE);
 
     // ---- DCR write logic ----
@@ -62,14 +63,13 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
         assign dcr_wdata[j*32 +: 32] = dcr_bus_if.req_data.data;
     end
 
-    // ---- BRAM storage ----
+    // ---- Storage ----
     wire [ENTRY_W-1:0] entry_rdata;
     `UNUSED_VAR (entry_rdata)
 
-    // OUT_REG=1 gives the RAM a registered read port, which lets the wide
-    // (ENTRY_W × NUM_SLOTS) descriptor store infer true BRAM instead of
-    // distributed LUTRAM. The 1-cycle read latency is absorbed by the fetch
-    // register in VX_dxa_core.
+    // The entry read for a request stays out until the next one is read. A map entry
+    // is read after its last fill, and descriptors are written between launches, so a
+    // read never meets a write of its entry.
     // DCR writes keep the write port; a fill is held while one is presented.
     assign fill_ready = ~dcr_write;
     wire                       ram_write = dcr_write || fill_valid;
@@ -78,22 +78,22 @@ module VX_dxa_desc_table import VX_gpu_pkg::*, VX_dxa_pkg::*; (
                                          : DXA_DESC_ADDR_W'(NUM_SLOTS + 32'(fill_entry));
     wire [ENTRY_W-1:0]         ram_wdata = dcr_write ? dcr_wdata : fill_wdata;
 
-    VX_dp_ram #(
-        .DATAW    (ENTRY_W),
-        .SIZE     (DXA_DESC_ENTRIES),
-        .WRENW    (STRIDE),
-        .OUT_REG  (1),
-        .RDW_MODE ("W")
+    VX_ram #(
+        .DATAW (ENTRY_W),
+        .SIZE  (DXA_DESC_ENTRIES),
+        .MASKW (STRIDE)
     ) desc_store (
         .clk   (clk),
         .reset (reset),
-        .read  (1'b1),
-        .write (ram_write),
-        .wren  (ram_wren),
+        .read  (read_valid),
         .raddr (read_addr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (entry_rdata),
+        .write (ram_write),
+        .wmask (ram_wren),
         .waddr (ram_waddr),
         .wdata (ram_wdata),
-        .rdata (entry_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     assign read_w22 = entry_rdata[DXA_TMAP_W_STRIDE_HI*32 +: 32];

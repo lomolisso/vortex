@@ -228,38 +228,43 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     wire                  store_phase_wdata = gbar_rsp_apply ? ~gbar_pending_phase_r[gbar_bus_if.rsp_data.id] : phase_n;
     wire                  store_phase_write = req_valid || gbar_rsp_apply;
 
-    VX_dp_ram #(
-        .DATAW    (BAR_STATEW),
-        .SIZE     (1 << BAR_ADDR_BITS),
-        .RDW_MODE ("W"),
-        .OUT_REG  (1)
+    VX_ram #(
+        .DATAW     (BAR_STATEW),
+        .SIZE      (1 << BAR_ADDR_BITS),
+        .COLLISION ("NEW")
     ) barrier_state_store (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
-        .write (store_state_write),
-        .wren  (1'b1),
         .raddr (store_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (store_state_rdata),
+        .write (store_state_write),
+        .wmask (1'b1),
         .waddr (store_waddr),
         .wdata (store_state_wdata),
-        .rdata (store_state_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
-    VX_dp_ram #(
-        .DATAW    (1),
-        .SIZE     (1 << BAR_ADDR_BITS),
-        .RDW_MODE ("W"),
-        .RADDR_REG(1)
+    // Flip-flops: a warp takes the phase in the cycle it asks for it.
+    // is_phase_rdw_hazard covers the write.
+    VX_ram #(
+        .DATAW   (1),
+        .SIZE    (1 << BAR_ADDR_BITS),
+        .LATENCY (0),
+        .STORE   ("FLOPS")
     ) barrier_phase_store (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
-        .write (store_phase_write),
-        .wren  (1'b1),
         .raddr (store_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (store_phase_rdata),
+        .write (store_phase_write),
+        .wmask (1'b1),
         .waddr (store_phase_waddr),
         .wdata (store_phase_wdata),
-        .rdata (store_phase_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // Store reset handling

@@ -27,7 +27,7 @@
 //
 // The associative state (valid/vpn/control) is held in flip-flops — an all-entry
 // parallel compare cannot come from an addressable RAM. The wide single-read
-// payloads (the fill result and the pooled requester tokens) live in VX_dp_ram
+// payloads (the fill result and the pooled requester tokens) live in a RAM
 // with a registered read at every size: the drain selection is computed one
 // cycle ahead from the next-state pending bits and presented as the read
 // address, so the data lands exactly when its entry is selected. One
@@ -158,7 +158,7 @@ module VX_tlb_mshr import VX_tlb_pkg::*; #(
     // Per-entry requester queues, pooled into one shared payload RAM. Entry e
     // owns pool slots [e*QDEPTH, (e+1)*QDEPTH); head/tail/count live in FF. At
     // most one push and one pop per cycle, and within an entry head != tail for
-    // 0 < count < QDEPTH, so the two ports never collide -> a single VX_dp_ram
+    // 0 < count < QDEPTH, so a single RAM with a read and a write port
     // serves the whole pool.
     // ---------------------------------------------------------------------
     `STATIC_ASSERT((QDEPTH >= 2), ("VX_tlb_mshr requires QDEPTH >= 2"))
@@ -313,32 +313,33 @@ module VX_tlb_mshr import VX_tlb_pkg::*; #(
     wire drain_ne = !q_empty[drain_sel_r];
 
     // ---------------------------------------------------------------------
-    // Requester payload pool: one VX_dp_ram shared by all entries, addressed
+    // Requester payload pool: one RAM shared by all entries, addressed
     // {entry, position}. Push writes the tail slot; the read presents the
     // next-cycle head — pre-incremented past a same-cycle pop — so the
     // registered read streams one token per cycle. The count==1 pop+push case
-    // reads the slot written this cycle; the write-first read covers it.
+    // reads the slot written this cycle, and the RAM returns the new word.
     // ---------------------------------------------------------------------
     wire [POOL_AW-1:0] pool_waddr = {alloc_target, tail_r[alloc_target]};
     wire [PW-1:0] pool_rptr_n = head_r[drain_sel_n] + (q_pop[drain_sel_n] ? PW'(1) : PW'(0));
     wire [POOL_AW-1:0] pool_raddr = {drain_sel_n, pool_rptr_n};
     wire [QDATA_W-1:0] pool_rdata;
 
-    VX_dp_ram #(
-        .DATAW    (QDATA_W),
-        .SIZE     (POOL_DEPTH),
-        .OUT_REG  (1),
-        .RDW_MODE ("W")
+    VX_ram #(
+        .DATAW     (QDATA_W),
+        .SIZE      (POOL_DEPTH),
+        .COLLISION ("NEW")
     ) reqpool (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
+        .raddr (pool_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (pool_rdata),
         .write (alloc_fire),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (pool_waddr),
         .wdata (alloc_qdata),
-        .raddr (pool_raddr),
-        .rdata (pool_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // ---------------------------------------------------------------------
@@ -349,21 +350,22 @@ module VX_tlb_mshr import VX_tlb_pkg::*; #(
     wire [PAYLOAD_W-1:0] payload_wdata = {fill_ppn, fill_level, fill_flags};
     wire [PAYLOAD_W-1:0] payload_rdata;
 
-    VX_dp_ram #(
-        .DATAW    (PAYLOAD_W),
-        .SIZE     (MSHR_SIZE),
-        .OUT_REG  (1),
-        .RDW_MODE ("W")
+    VX_ram #(
+        .DATAW     (PAYLOAD_W),
+        .SIZE      (MSHR_SIZE),
+        .COLLISION ("NEW")
     ) payload_store (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
+        .raddr (drain_sel_n),
+        `UNUSED_PIN (rd_ready),
+        .rdata (payload_rdata),
         .write (fill_fire),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (fill_idx),
         .wdata (payload_wdata),
-        .raddr (drain_sel_n),
-        .rdata (payload_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     assign {drain_ppn, drain_level, drain_flags} = payload_rdata;

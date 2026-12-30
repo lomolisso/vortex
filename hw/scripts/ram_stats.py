@@ -32,7 +32,7 @@ AT_CORE = "cluster{gc}-socket{gs}-core{k}"
 CACHE = r"g_cache_wrap\[(?P<n>\d+)\]\.cache_wrap\.g_cache\.cache\.g_banks\[(?P<b>\d+)\]\.bank\."
 L2 = r"\.cluster\.l2cache\.g_cache\.cache\.g_banks\[(?P<b>\d+)\]\.bank\."
 TAGS = r"cache_tags\.tag_store$"
-DATA = r"cache_data\.g_data_slice\[(?P<w>\d+)\]\.data_store$"
+DATA = r"cache_data\.g_data_slice\[(?P<w>\d+)\]\.(?:g_\w+\.)?data_store$"
 RULES = [(re.compile(p), *rest) for p, *rest in [
     (CORE + r"issue\.g_slices\[(?P<i>\d+)\]\.issue_slice\.operands\.g_collectors\[(?P<c>\d+)\]"
      r"\.opc_unit\.g_gpr_rams\[(?P<b>\d+)\]\.gpr_ram$", "register file", AT_CORE + "-operand{i}-opc{c}", "b"),

@@ -140,6 +140,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         .cta_tmask  (cta_tmask),
         .cta_param  (cta_param),
         .cta_init   (cta_init),
+        .csr_rd_valid(sched_csr_if.csr_rd_valid),
         .csr_rd_wid (sched_csr_if.csr_rd_wid),
         .csr_rd_cta_id(sched_csr_if.csr_rd_cta_id),
         .cta_rd_csrs(cta_rd_csrs),

@@ -89,6 +89,7 @@ module VX_cache_repl #(
     input wire clk,
     input wire reset,
     input wire stall,
+    input wire valid_n,     // a request enters the lookup stage
     input wire init,
     input wire lookup_valid,
     input wire lookup_hit,
@@ -96,44 +97,48 @@ module VX_cache_repl #(
     input wire [`CS_WAY_SEL_WIDTH-1:0] lookup_way,
     input wire repl_valid,
     input wire [`CS_LINE_SEL_BITS-1:0] repl_line,
-    input wire [`CS_LINE_SEL_BITS-1:0] repl_line_n, // look-ahead (next) line for sync-BRAM read
+    input wire [`CS_LINE_SEL_BITS-1:0] repl_line_n, // look-ahead (next) line for the synchronous read
     output wire [`CS_WAY_SEL_WIDTH-1:0] repl_way
 );
     localparam WAY_SEL_WIDTH = `CS_WAY_SEL_WIDTH;
     `UNUSED_VAR (reset)
     `UNUSED_VAR (init)
     `UNUSED_VAR (stall)
+    `UNUSED_VAR (valid_n)
 
     if (NUM_WAYS > 1) begin : g_enable
         if (REPL_POLICY == `CS_REPL_PLRU) begin : g_plru
             // Pseudo Least Recently Used replacement policy
             `UNUSED_VAR (repl_line) // read uses repl_line_n (look-ahead)
+            `UNUSED_VAR (repl_valid)
             localparam LRU_WIDTH = `UP(NUM_WAYS-1);
 
             wire [LRU_WIDTH-1:0] plru_rdata;
             wire [LRU_WIDTH-1:0] plru_wdata;
             wire [LRU_WIDTH-1:0] plru_wmask;
 
-            // Look-ahead read advances every non-stalled cycle (same idiom as
-            // the tag store) so the data always tracks the request entering
-            // S0; gating it on repl_valid would leave the victim computed
-            // from the line captured at the previous fill.
-            VX_dp_ram #(
-                .DATAW (LRU_WIDTH),
-                .SIZE  (`CS_LINES_PER_BANK),
-                .WRENW (LRU_WIDTH),
-                .OUT_REG (1),
-                .RDW_MODE ("R")
+            // Read with the tags, for the request that enters S0; gating it on
+            // repl_valid would leave the victim computed from the line captured
+            // at the previous fill.
+            // Flip-flops: no SRAM writes single bits.
+            VX_ram #(
+                .DATAW     (LRU_WIDTH),
+                .SIZE      (`CS_LINES_PER_BANK),
+                .MASKW     (LRU_WIDTH),
+                .COLLISION ("OLD"),
+                .STORE     ("FLOPS")
             ) plru_store (
                 .clk   (clk),
-                .reset (1'b0),
-                .read  (~stall),
-                .write (init || (lookup_valid && lookup_hit)),
-                .wren  (init ? '1 : plru_wmask),
-                .waddr (lookup_line),
+                .reset (reset),
+                .read  (valid_n && ~stall),
                 .raddr (repl_line_n),
+                `UNUSED_PIN (rd_ready),
+                .rdata (plru_rdata),
+                .write (init || (lookup_valid && lookup_hit)),
+                .wmask (init ? '1 : plru_wmask),
+                .waddr (lookup_line),
                 .wdata (init ? '0 : plru_wdata),
-                .rdata (plru_rdata)
+                `UNUSED_PIN (wr_ready)
             );
 
             plru_decoder #(
@@ -161,23 +166,25 @@ module VX_cache_repl #(
             wire [WAY_SEL_WIDTH-1:0] fifo_rdata;
             wire [WAY_SEL_WIDTH-1:0] fifo_wdata = fifo_rdata + 1;
 
-            // Same per-cycle look-ahead as plru_store/tag store; read-first so
-            // the fill's own increment is not bypassed into its victim read.
-            VX_dp_ram #(
-                .DATAW (WAY_SEL_WIDTH),
-                .SIZE  (`CS_LINES_PER_BANK),
-                .OUT_REG (1),
-                .RDW_MODE ("R")
+            // Read with the tags, like plru_store; the old count,
+            // so the fill's own increment is not bypassed into its victim read.
+            VX_ram #(
+                .DATAW     (WAY_SEL_WIDTH),
+                .SIZE      (`CS_LINES_PER_BANK),
+                .COLLISION ("OLD"),
+                .STORE     ("FLOPS")
             ) fifo_store (
                 .clk   (clk),
-                .reset (1'b0),
-                .read  (~stall),
-                .write (init || repl_valid),
-                .wren  (1'b1),
-                .waddr (repl_line),
+                .reset (reset),
+                .read  (valid_n && ~stall),
                 .raddr (repl_line_n),
+                `UNUSED_PIN (rd_ready),
+                .rdata (fifo_rdata),
+                .write (init || repl_valid),
+                .wmask (1'b1),
+                .waddr (repl_line),
                 .wdata (init ? '0 : fifo_wdata),
-                .rdata (fifo_rdata)
+                `UNUSED_PIN (wr_ready)
             );
 
             assign repl_way = fifo_rdata;

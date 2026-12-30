@@ -55,6 +55,9 @@ module VX_cache_top import VX_gpu_pkg::*; #(
     // Bank pipeline depth
     parameter LATENCY               = 2,
 
+    // Replacement policy
+    parameter REPL_POLICY           = `CS_REPL_FIFO,
+
     // core request tag size
     parameter TAG_WIDTH             = 16 + UUID_WIDTH,
 
@@ -181,6 +184,7 @@ module VX_cache_top import VX_gpu_pkg::*; #(
         .MRSQ_SIZE      (MRSQ_SIZE),
         .MREQ_SIZE      (MREQ_SIZE),
         .LATENCY        (LATENCY),
+        .REPL_POLICY    (REPL_POLICY),
         .TAG_WIDTH      (TAG_WIDTH),
         .WRITE_ENABLE   (WRITE_ENABLE),
         .WRITEBACK      (WRITEBACK),

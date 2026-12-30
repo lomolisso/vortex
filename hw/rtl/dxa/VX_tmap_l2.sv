@@ -145,22 +145,23 @@ module VX_tmap_l2 import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire                  tag_write;
     wire [WAYS-1:0]       tag_wren;
 
-    VX_dp_ram #(
-        .DATAW   (WAYS * TAG_W),
-        .SIZE    (SETS),
-        .WRENW   (WAYS),
-        .OUT_REG (1),
-        .RDW_MODE("W")
+    VX_ram #(
+        .DATAW (WAYS * TAG_W),
+        .SIZE  (SETS),
+        .MASKW (WAYS),
+        .PORTS ("1RW")
     ) tag_ram (
         .clk   (clk),
         .reset (reset),
         .read  (state_r == S_TAG),
+        .raddr (cur_set),
+        `UNUSED_PIN (rd_ready),
+        .rdata (tag_rdata),
         .write (tag_write),
-        .wren  (tag_wren),
+        .wmask (tag_wren),
         .waddr (cur_set),
         .wdata ({WAYS{cur_tag}}),
-        .raddr (cur_set),
-        .rdata (tag_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     wire [WAYS-1:0] way_match;
@@ -232,21 +233,22 @@ module VX_tmap_l2 import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign data_raddr = `UP(DATA_B)'({cur_set, hit_way});
     end
 
-    VX_dp_ram #(
-        .DATAW   (SECTOR * 8),
-        .SIZE    (NLINES * SECTORS),
-        .OUT_REG (1),
-        .RDW_MODE("W")
+    VX_ram #(
+        .DATAW (SECTOR * 8),
+        .SIZE  (NLINES * SECTORS),
+        .PORTS ("1RW")
     ) data_ram (
         .clk   (clk),
         .reset (reset),
         .read  (in_cmp && (cur_op_r == TMAP_L2_LOOKUP)),
+        .raddr (data_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (data_rdata),
         .write (fill_now),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (data_waddr),
         .wdata (cur_data_r),
-        .raddr (data_raddr),
-        .rdata (data_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // ---- A lookup's beats: the map's L1 lines from the one holding its first byte ----

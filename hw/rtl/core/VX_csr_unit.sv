@@ -118,6 +118,7 @@ module VX_csr_unit import VX_gpu_pkg::*; #(
         .fpu_csr_if     (fpu_csr_if),
     `endif
 
+        .req_valid      (execute_if.valid),
         .req_fire       (csr_req_fire),
         .req_uuid       (execute_if.data.header.uuid),
         .req_wid        (execute_if.data.header.wid),

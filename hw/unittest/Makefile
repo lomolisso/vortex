@@ -684,7 +684,7 @@ run-cache-mem-bp:
 # Random loads, partial stores, atomics, fences and flushes on a cache against a
 # memory that pushes back in every way; each byte is checked. Write-back shared
 # levels at three latencies, and a write-through level above one that takes no
-# request while its replies wait.
+# request while its replies wait. REPL_POLICY=2 is pseudo least recently used.
 CACHE_RAND_AMO := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE
 CACHE_RAND_SH  := WORD_SIZE=64 LINE_SIZE=128 MSHR_SIZE=16
 define cache_rand_case
@@ -695,6 +695,7 @@ run-cache-rand:
 	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=8 CACHE_SIZE=32768 LATENCY=4,8 1)
 	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=1 CACHE_SIZE=2048 LATENCY=5 NUM_BANKS=2,8 1)
 	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=2 CACHE_SIZE=4096 LATENCY=2,8 1)
+	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=8 CACHE_SIZE=32768 LATENCY=4 REPL_POLICY=2,8 1)
 	$(call cache_rand_case,$(CACHE_RAND_SH) NUM_WAYS=8 CACHE_SIZE=32768 LATENCY=4 AMO_ENABLE=0 IS_LLC=0 WRITEBACK=0,8 1)
 
 # The whole FPU of a core, every operation, both formats and all rounding modes

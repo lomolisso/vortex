@@ -51,6 +51,7 @@ import VX_fpu_pkg::*;
 
     // The request is held for at least one cycle before it fires; that cycle
     // decodes it, and the fire cycle only merges the values that can still move.
+    input wire                          req_valid,
     input wire                          req_fire,
     input wire [UUID_WIDTH-1:0]         req_uuid,
     input wire [NW_WIDTH-1:0]           req_wid,
@@ -127,6 +128,7 @@ import VX_fpu_pkg::*;
     // Decode ////////////////////////////////////////////////////////////////
 
     // Scheduler CSRs read interface
+    assign sched_csr_if.csr_rd_valid  = req_valid;
     assign sched_csr_if.csr_rd_wid    = req_wid;
     assign sched_csr_if.csr_rd_cta_id = req_cta_id;
 

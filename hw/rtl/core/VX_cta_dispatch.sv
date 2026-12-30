@@ -38,6 +38,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     output wire                     cta_init,
 
     // CTA-CSR read-back
+    input wire                      csr_rd_valid,
     input wire [NW_WIDTH-1:0]       csr_rd_wid,
     input wire [NCTA_WIDTH-1:0]     csr_rd_cta_id,
     output cta_csrs_t               cta_rd_csrs,
@@ -106,21 +107,21 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     wire [CS_BITS-1:0]      rem_warps_raddr;
     wire [NW_WIDTH:0]       rem_warps_rdata;
 
-    VX_dp_ram #(
+    VX_ram #(
         .DATAW (NW_WIDTH+1),
-        .SIZE  (NUM_CTA_SLOTS),
-        .RDW_MODE ("R"),
-        .OUT_REG (1)
+        .SIZE  (NUM_CTA_SLOTS)
     ) rem_warps_ram (
         .clk   (clk),
         .reset (reset),
-        .wren  (1'b1),
         .read  (rem_warps_read),
+        .raddr (rem_warps_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (rem_warps_rdata),
         .write (rem_warps_write),
+        .wmask (1'b1),
         .waddr (rem_warps_waddr),
         .wdata (rem_warps_wdata),
-        .raddr (rem_warps_raddr),
-        .rdata (rem_warps_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     reg [NUM_CTA_SLOTS-1:0] slot_valid_r;          // per-slot occupancy mirror
@@ -139,7 +140,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
 
     // Registered retirement signals. The pipeline holds two stages: warp_done_r
     // captures the retirement event, then warp_done_r_dly aligns with the
-    // rem_warps_ram rdata (OUT_REG=1) for cta_done evaluation.
+    // rem_warps_ram's data for cta_done evaluation.
     reg                 warp_done_r;
     reg                 warp_done_r_dly;
     reg [CS_BITS-1:0]   done_slot_r;
@@ -311,10 +312,8 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     //       warp_done_r_dly + done_slot_r_dly. Two-cycle write forwarding
     //       handles back-to-back retirements to the same slot:
     //         _r  covers 1-cycle gap (write set last cycle, still asserted)
-    //         _rr covers 2-cycle gap (write asserted but not yet visible to a
-    //                                  read sampled at the same RAM cycle —
-    //                                  RDW_MODE="R" + OUT_REG=1 gives the read
-    //                                  the pre-write value)
+    //         _rr covers 2-cycle gap (the read met the write in the RAM and
+    //                                  returned unknown data)
     // -------------------------------------------------------------------------
     reg rem_warps_write_r;
     reg [CS_BITS-1:0] rem_warps_waddr_r;
@@ -496,7 +495,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
         end else begin
 
             // ---- Register retirement signals (1-stage pipeline aligned with
-            //      rem_warps_ram OUT_REG=1 latency) ---------------------------
+            //      rem_warps_ram's latency) ---------------------------
             warp_done_r     <= warp_done_cta;
             warp_done_r_dly <= warp_done_r;
             if (warp_done) done_slot_r <= done_slot;
@@ -511,8 +510,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
 
             // ---- Warp retirement -------------------------------------------
             // Snapshot _r into _rr so 2-cycle forwarding can cover the
-            // window where the rem_warps_ram read started concurrently with
-            // a pending write (RDW_MODE="R" returns the pre-write value).
+            // window where the rem_warps_ram read met a pending write.
             rem_warps_write_rr <= rem_warps_write_r;
             rem_warps_waddr_rr <= rem_warps_waddr_r;
             rem_warps_wdata_rr <= rem_warps_wdata_r;
@@ -829,7 +827,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     // -------------------------------------------------------------------------
     // Per-CTA context (cta_ctx_ram) and per-warp residue (cta_warp_ram), written
     // at launch and read back via csr_rd_wid / csr_rd_cta_id so CTA CSRs resolve
-    // in one cycle with no divider. BRAM-backed to avoid per-warp full-record flops.
+    // in one cycle with no divider. In a RAM to avoid per-warp full-record flops.
 
     // Per-CTA context.
     wire                  cta_ctx_write;
@@ -838,21 +836,24 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     wire [NCTA_WIDTH-1:0] cta_ctx_raddr;
     cta_ctx_t             cta_ctx_rdata;
 
-    VX_dp_ram #(
+    // Each warp of a CTA writes the same record again, maybe while an earlier one
+    // reads it.
+    VX_ram #(
         .DATAW     ($bits(cta_ctx_t)),
         .SIZE      (NUM_CTA_MAX),
-        .RDW_MODE  ("R"),
-        .OUT_REG   (1)
+        .COLLISION ("NEW")
     ) cta_ctx_ram (
         .clk   (clk),
         .reset (reset),
-        .read  (1'b1),
+        .read  (csr_rd_valid),
+        .raddr (cta_ctx_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (cta_ctx_rdata),
         .write (cta_ctx_write),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (cta_ctx_waddr),
         .wdata (cta_ctx_wdata),
-        .raddr (cta_ctx_raddr),
-        .rdata (cta_ctx_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // Per-warp residue.
@@ -862,21 +863,21 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     wire [NW_WIDTH-1:0] cta_warp_raddr;
     cta_warp_t          cta_warp_rdata;
 
-    VX_dp_ram #(
-        .DATAW     ($bits(cta_warp_t)),
-        .SIZE      (`VX_CFG_NUM_WARPS),
-        .RDW_MODE  ("R"),
-        .OUT_REG   (1)
+    VX_ram #(
+        .DATAW ($bits(cta_warp_t)),
+        .SIZE  (`VX_CFG_NUM_WARPS)
     ) cta_warp_ram (
         .clk   (clk),
         .reset (reset),
-        .read  (1'b1),
+        .read  (csr_rd_valid),
+        .raddr (cta_warp_raddr),
+        `UNUSED_PIN (rd_ready),
+        .rdata (cta_warp_rdata),
         .write (cta_warp_write),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (cta_warp_waddr),
         .wdata (cta_warp_wdata),
-        .raddr (cta_warp_raddr),
-        .rdata (cta_warp_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // Per-lane CTA thread coordinates, expanded divide-free from the warp base

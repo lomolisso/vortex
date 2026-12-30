@@ -332,21 +332,22 @@ module VX_cache_mshr import VX_gpu_pkg::*; #(
         allocate_id, `CS_BANK_TO_FULL_ADDR(allocate_addr, BANK_ID)))
 `endif
 
-    VX_dp_ram #(
-        .DATAW (DATA_WIDTH),
-        .SIZE  (MSHR_SIZE),
-        .OUT_REG (1),
-        .RDW_MODE ("W")
+    VX_ram #(
+        .DATAW     (DATA_WIDTH),
+        .SIZE      (MSHR_SIZE),
+        .COLLISION ("NEW")
     ) mshr_store (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
+        .raddr (dequeue_id_n),
+        `UNUSED_PIN (rd_ready),
+        .rdata (dequeue_data),
         .write (allocate_valid),
-        .wren  (1'b1),
+        .wmask (1'b1),
         .waddr (allocate_id_r),
         .wdata (allocate_data),
-        .raddr (dequeue_id_n),
-        .rdata (dequeue_data)
+        `UNUSED_PIN (wr_ready)
     );
 
     assign fill_addr = addr_table[fill_id];

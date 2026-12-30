@@ -189,22 +189,27 @@ module VX_tlb_l2 import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     end
     wire [WAY_ENTRY_W-1:0] fill_entry = {fill_tag, install_entry.ppn, install_entry.flags};
 
-    VX_dp_ram #(
-        .DATAW   (ROW_W),
-        .SIZE    (NUM_SETS),
-        .WRENW   (NUM_WAYS),
-        .OUT_REG (0),
-        .LUTRAM  (1)
+    // Flip-flops, read in the cycle of the compare. A lookup that meets a fill sees
+    // the old row, as it sees the old valid bits.
+    VX_ram #(
+        .DATAW     (ROW_W),
+        .SIZE      (NUM_SETS),
+        .MASKW     (NUM_WAYS),
+        .LATENCY   (0),
+        .COLLISION ("OLD"),
+        .STORE     ("FLOPS")
     ) set_ram (
         .clk   (clk),
         .reset (reset),
         .read  (1'b1),
+        .raddr (t_set),
+        `UNUSED_PIN (rd_ready),
+        .rdata (row_rdata),
         .write (set_fill),
-        .wren  (wr_wren),
+        .wmask (wr_wren),
         .waddr (fill_set),
         .wdata ({NUM_WAYS{fill_entry}}),
-        .raddr (t_set),
-        .rdata (row_rdata)
+        `UNUSED_PIN (wr_ready)
     );
 
     // Way compare.

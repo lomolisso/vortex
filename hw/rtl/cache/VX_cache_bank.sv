@@ -570,6 +570,7 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
         .clk          (clk),
         .reset        (reset),
         .stall        (pipe_stall),
+        .valid_n      (sel_req.req.valid),
         .init         (do_init_st0),
         .lookup_valid (do_lookup_st1 && ~pipe_stall),
         .lookup_hit   (st1.lk.is_hit),
@@ -595,6 +596,7 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
         .clk         (clk),
         .reset       (reset),
         .stall       (pipe_stall),
+        .valid_n     (sel_req.req.valid),
         .init        (do_init_st0),
         .flush       (do_flush_st0 && ~pipe_stall),
         .fill        (do_fill_st0 && ~st0.req.is_passthru_fill && ~pipe_stall),
@@ -978,7 +980,7 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
         // entering the commit stage (stC) next cycle, so a registered consumer
         // lands at stC. stC = st1 delayed by PIPE_EX; one stage earlier is
         // st0 (PIPE_EX=0) or st1 delayed by PIPE_EX-1 (PIPE_EX>0). The address
-        // feeds the reservation cache's sync-BRAM read, the chain-stall match
+        // feeds the reservation cache's synchronous read, the chain-stall match
         // and the writeback-queue matches; the byteen feeds the byte-offset
         // encoder.
         wire [`CS_LINE_ADDR_WIDTH-1:0] amo_res_addr_n;

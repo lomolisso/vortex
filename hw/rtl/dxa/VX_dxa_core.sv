@@ -62,6 +62,7 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .clk        (clk),
         .reset      (reset),
         .dcr_bus_if (dcr_bus_if),
+        .read_valid (tm_present),
         .read_addr  (desc_read_addr),
         .fill_valid (tm_fill_valid),
         .fill_entry (tm_fill_entry),

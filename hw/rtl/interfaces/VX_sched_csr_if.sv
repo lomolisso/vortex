@@ -23,6 +23,7 @@ interface VX_sched_csr_if import VX_gpu_pkg::*; ();
     // Read port: slave sends wid + cta_id, master returns selected mscratch
     // and cta_csrs. csr_rd_cta_id must carry the executing instruction's
     // cta_id so the scheduler can index its per-CTA table directly.
+    logic                           csr_rd_valid;
     logic [NW_WIDTH-1:0]            csr_rd_wid;
     logic [NCTA_WIDTH-1:0]          csr_rd_cta_id;
     logic [`VX_CFG_MEM_ADDR_WIDTH-1:0] mscratch;
@@ -69,6 +70,7 @@ interface VX_sched_csr_if import VX_gpu_pkg::*; ();
     `ifdef VX_CFG_VM_ENABLE
         input csr_satp,
     `endif
+        input  csr_rd_valid,
         input  csr_rd_wid,
         input  csr_rd_cta_id,
         input  csr_wr_valid,
@@ -94,6 +96,7 @@ interface VX_sched_csr_if import VX_gpu_pkg::*; ();
     `ifdef VX_CFG_VM_ENABLE
         output csr_satp,
     `endif
+        output csr_rd_valid,
         output csr_rd_wid,
         output csr_rd_cta_id,
         output csr_wr_valid,
