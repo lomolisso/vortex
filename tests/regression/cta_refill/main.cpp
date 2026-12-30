@@ -1,6 +1,8 @@
-// cta_refill: when blocks start and end, from thread 0's first and last clock
-// reads (the H100 method: %globaltimer read first and last), with the SM and
-// slot each block ran on.
+// cta_refill: when blocks start and end, with the SM and slot each block ran on.
+// -R takes times on one SM: thread 0's first and last clock reads (the H100 method:
+// %globaltimer read first and last). -H and -M compare blocks on different SMs, whose
+// clocks do not agree, and take the order from one global counter: thread 0's first
+// and last action is to draw the next event number.
 //
 //   -H       one GPC never blocks another: n clusters of K = the SMs of a GPC
 //            (up to the largest cluster), each block a whole SM; cluster 0
@@ -27,7 +29,7 @@
 //   -L I     ALU iterations of cluster 0 (-H, default 4000) or of every block (-M, default 4000)
 //   -S I     ALU iterations of the other clusters (-H) or of every block (-R) (default 16)
 //   -t P,C1,C2  -R: the tails of plain blocks, clusters of 1 and clusters of 2, in cycles (0: not checked)
-//   -v       print every cluster's GPC, SMs and clock window
+//   -v       print every cluster's GPC, SMs and events
 
 #include <vortex2.h>
 #include <VX_types.h>
@@ -110,8 +112,10 @@ struct Rec {
 struct Run {
   uint32_t k = 1, w = 1, n = 1;
   bool cluster = true;  // false: a plain launch, no cluster attribute
+  bool order = false;   // the kernel is order_t: t0 and t1 are event numbers
   cta_arg_t arg = {};
   std::vector<Rec> recs;
+  uint32_t events = 0;  // the counter after the launch
 };
 
 // One launch end to end; the records come back in `run.recs`.
@@ -126,6 +130,13 @@ void launch(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel, const Caps& caps,
   CHECK(vx_buffer_create(dev, rec_bytes, VX_MEM_READ_WRITE, &buf));
   CHECK(vx_enqueue_write(q, buf, 0, raw.data(), rec_bytes, 0, nullptr, nullptr));
   CHECK(vx_buffer_address(buf, &run.arg.rec_addr));
+  vx_buffer_h ctr = nullptr;
+  run.events = 0;
+  if (run.order) {
+    CHECK(vx_buffer_create(dev, sizeof(run.events), VX_MEM_READ_WRITE, &ctr));
+    CHECK(vx_enqueue_write(q, ctr, 0, &run.events, sizeof(run.events), 0, nullptr, nullptr));
+    CHECK(vx_buffer_address(ctr, &run.arg.events_addr));
+  }
   run.arg.k = run.k;
 
   vx_launch_info_t li = {};
@@ -149,10 +160,14 @@ void launch(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel, const Caps& caps,
   CHECK(vx_enqueue_launch(q, &li, 0, nullptr, &ev));
   CHECK(vx_enqueue_read(q, raw.data(), buf, 0, rec_bytes, 1, &ev, &rd));
   CHECK(vx_event_wait_value(rd, 1, VX_TIMEOUT_INFINITE));
+  if (run.order)
+    CHECK(vx_enqueue_read(q, &run.events, ctr, 0, sizeof(run.events), 1, &ev, nullptr));
   vx_event_release(rd);
   vx_event_release(ev);
   CHECK(vx_queue_finish(q, VX_TIMEOUT_INFINITE));
   vx_buffer_release(buf);
+  if (run.order)
+    vx_buffer_release(ctr);
 
   run.recs.resize(blocks);
   for (uint32_t b = 0; b < blocks; ++b) {
@@ -181,7 +196,17 @@ int check_placement(const Caps& caps, const Run& run) {
     else if (r.rank != b % run.k)  report(b, "cluster rank", r.rank, b % run.k);
     else if (r.size != run.k)      report(b, "cluster size", r.size, run.k);
     else if (r.smid >= caps.num_cores) report(b, "%smid", r.smid, caps.num_cores - 1);
-    else if (r.t1 < r.t0)          report(b, "last clock read before the first", r.t1, r.t0);
+    else if (r.t1 < r.t0)          report(b, "last clock read or event before the first", r.t1, r.t0);
+  }
+  // every block draws two numbers and no two blocks the same one
+  if (run.order && errors == 0) {
+    std::vector<uint32_t> seen(2 * run.recs.size(), 0);
+    if (run.events != seen.size())
+      report(0, "events of the launch", run.events, seen.size());
+    for (const Rec& r : run.recs)
+      for (uint64_t e : {r.t0, r.t1})
+        if (e >= seen.size() || seen[e]++)
+          report(r.block, "event number out of range or drawn twice", e, seen.size());
   }
   if (errors)
     return errors;
@@ -223,6 +248,7 @@ int run_h4(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel, const Caps& caps) 
   run.k = k;
   run.w = (uint32_t)caps.num_warps;
   run.n = req_n;
+  run.order = true;
   run.arg.work         = short_work;
   run.arg.long_work    = long_work;
   run.arg.long_cluster = 0;
@@ -240,19 +266,19 @@ int run_h4(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel, const Caps& caps) 
       std::printf("h4: cluster %u: GPC %u, SMs", g, w.gpc);
       for (uint32_t r = 0; r < k; ++r)
         std::printf(" %u", run.recs[g * k + r].smid);
-      std::printf(", cycles %llu..%llu\n", (unsigned long long)w.start, (unsigned long long)w.end);
+      std::printf(", events %llu..%llu\n", (unsigned long long)w.start, (unsigned long long)w.end);
     }
     if (g == 0)
       continue;
     if (w.start >= w0.first_end || w.end >= w0.first_end) {
       if (errors < 16)
-        std::printf("*** h4: cluster %u (GPC %u) runs %llu..%llu, not inside cluster 0's run"
-                    " (GPC %u, ends at %llu)\n", g, w.gpc, (unsigned long long)w.start,
+        std::printf("*** h4: cluster %u (GPC %u) runs from event %llu to %llu, not inside cluster 0's run"
+                    " (GPC %u, ends at event %llu)\n", g, w.gpc, (unsigned long long)w.start,
                     (unsigned long long)w.end, w0.gpc, (unsigned long long)w0.first_end);
       ++errors;
     }
   }
-  std::printf("h4: cluster 0 ends at %llu; %s\n", (unsigned long long)w0.first_end,
+  std::printf("h4: cluster 0 ends at event %llu; %s\n", (unsigned long long)w0.first_end,
               errors ? "a short cluster waited for it" : "every short cluster ran beside it");
   return errors;
 }
@@ -333,6 +359,7 @@ int run_m1(vx_device_h dev, vx_queue_h q, vx_kernel_h kernel, const Caps& caps) 
     Run run;
     run.k = k;
     run.w = 1;
+    run.order = true;
     run.arg.long_work    = long_work;
     run.arg.long_cluster = 0;
     run.arg.work         = long_work;
@@ -394,7 +421,7 @@ int main(int argc, char** argv) {
   vx_module_h mod = nullptr;
   CHECK(vx_module_load_file(dev, kernel_file, &mod));
   vx_kernel_h kernel = nullptr;
-  CHECK(vx_module_get_kernel(mod, "cta_t", &kernel));
+  CHECK(vx_module_get_kernel(mod, (mode == 'R') ? "cta_t" : "order_t", &kernel));
 
   const int errors = (mode == 'H') ? run_h4(dev, q, kernel, caps)
                    : (mode == 'R') ? run_refill(dev, q, kernel, caps)

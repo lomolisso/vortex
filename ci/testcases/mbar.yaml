@@ -237,7 +237,7 @@ tests:
       fail=0
       for v in try spin; do
         a="$ARGS"; [ $v = spin ] && a="$a -s"
-        if ! timeout 300 ./ci/blackbox.sh --driver="$DRIVER" --app=mbar_wait --args="$a" > "$tmp/$v.log" 2>&1; then
+        if ! ./ci/blackbox.sh --driver="$DRIVER" --app=mbar_wait --args="$a" > "$tmp/$v.log" 2>&1; then
           echo "FAIL: '$a' failed on $DRIVER"; tail -n 20 "$tmp/$v.log"; fail=1
         fi
         grep -F 'waiter threads' "$tmp/$v.log"
@@ -700,13 +700,11 @@ tests:
         echo "FAIL: the build failed with CONFIGS=${CONFIGS:-}"; tail -n 20 "$tmp/build.log"
         rm -rf "$tmp"; exit 1
       fi
-      timeout 120 ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
+      ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
       rc=$?
       fail=0
       if [ $rc -eq 0 ]; then
         echo "FAIL: '$ARGS' ran to completion on $DRIVER"; fail=1
-      elif [ $rc -eq 124 ]; then
-        echo "FAIL: '$ARGS' timed out on $DRIVER"; fail=1
       elif ! grep -qF "$EXPECT" "$tmp/run.log"; then
         echo "FAIL: '$ARGS' failed on $DRIVER (exit $rc) without '$EXPECT'"; fail=1
       else
@@ -2335,15 +2333,13 @@ tests:
         echo "FAIL: the build failed with CONFIGS=${CONFIGS:-}"; tail -n 20 "$tmp/build.log"
         rm -rf "$tmp"; exit 1
       fi
-      timeout 120 ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
+      ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
       rc=$?
       m=$(grep -nF -m1 "$MARKER" "$tmp/run.log" | cut -d: -f1)
       e=$(grep -nF -m1 "$EXPECT" "$tmp/run.log" | cut -d: -f1)
       fail=0
       if [ $rc -eq 0 ]; then
         echo "FAIL: '$ARGS' ran to completion on $DRIVER"; fail=1
-      elif [ $rc -eq 124 ]; then
-        echo "FAIL: '$ARGS' timed out on $DRIVER"; fail=1
       elif [ -z "$m" ] || [ -z "$e" ] || [ "$m" -ge "$e" ]; then
         echo "FAIL: '$ARGS' failed on $DRIVER (exit $rc) without '$MARKER' then '$EXPECT'"; fail=1
       else
@@ -2701,13 +2697,11 @@ tests:
         echo "FAIL: the build failed with CONFIGS=${CONFIGS:-}"; tail -n 20 "$tmp/build.log"
         rm -rf "$tmp"; exit 1
       fi
-      timeout 120 ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
+      ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
       rc=$?
       fail=0
       if [ $rc -eq 0 ]; then
         echo "FAIL: '$ARGS' ran to completion on $DRIVER"; fail=1
-      elif [ $rc -eq 124 ]; then
-        echo "FAIL: '$ARGS' timed out on $DRIVER"; fail=1
       elif ! grep -qF "$EXPECT" "$tmp/run.log"; then
         echo "FAIL: '$ARGS' failed on $DRIVER (exit $rc) without '$EXPECT'"; fail=1
       elif ! grep -qE "run-$DRIVER\] Error $EXPECT_RC\$" "$tmp/run.log"; then

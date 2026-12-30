@@ -20,12 +20,14 @@
 // on a flip, the time limit, an insert and a flip back to back on one bank,
 // flips on other banks in the same cycle, every warp waiting on one object and
 // on many, a retire racing a flip, a retire with no entry, two lanes of one warp
-// inserting in one cycle and one after the other. Then random try_wait
+// inserting in one cycle and one after the other, a partial warp, and one
+// try_wait against the completing arrive in every order. Then random try_wait
 // lifecycles against the model, cycle by cycle, and the insert-after-retire
 // assert in a child process.
 
 #include "mbar_waiters.h"
 #include "lsu_unit.h"
+#include <algorithm>
 #include <array>
 #include <cinttypes>
 #include <cstdarg>
@@ -44,6 +46,7 @@
 using namespace vortex;
 
 constexpr uint32_t NUM_WARPS   = VX_CFG_NUM_WARPS;
+constexpr uint32_t NUM_THREADS = VX_CFG_NUM_THREADS;
 constexpr uint32_t NUM_BANKS   = VX_CFG_LMEM_NUM_BANKS;
 constexpr uint32_t NUM_RETIRES = VX_CFG_NUM_LSU_BLOCKS;
 constexpr uint32_t SUSPEND     = VX_CFG_MBAR_SUSPEND_CYCLES;
@@ -66,6 +69,7 @@ struct Evt {
   bool     flip  = false;
   uint32_t wid   = 0;
   uint32_t row   = 0;
+  uint32_t lanes = 0;  // an insert's waiting lanes
 };
 
 struct Ret {
@@ -77,12 +81,12 @@ struct Inputs {
   std::array<Evt, NUM_BANKS>   evt{};
   std::array<Ret, NUM_RETIRES> ret{};
 
-  Inputs& insert(uint32_t bank, uint32_t wid, uint32_t row) {
-    evt.at(bank) = {true, false, wid, row};
+  Inputs& insert(uint32_t bank, uint32_t wid, uint32_t row, uint32_t lanes = NUM_THREADS) {
+    evt.at(bank) = {true, false, wid, row, lanes};
     return *this;
   }
   Inputs& flip(uint32_t bank, uint32_t row) {
-    evt.at(bank) = {true, true, 0, row};
+    evt.at(bank) = {true, true, 0, row, 0};
     return *this;
   }
   Inputs& retire(uint32_t wid) {
@@ -93,6 +97,7 @@ struct Inputs {
 
 ///////////////////////////////////////////////////////////////////////////////
 // Reference model of the table: inserts in bank order, flips, retires, timers.
+// A retire releases a warp with fewer waiting lanes than threads at once.
 
 class Model {
 public:
@@ -103,6 +108,7 @@ public:
     uint32_t bank    = 0;
     uint32_t row     = 0;
     uint32_t timer   = 0;
+    uint32_t lanes   = 0;
   };
 
   // The warps released in this cycle; timeouts are the ones the time limit released.
@@ -117,6 +123,7 @@ public:
         x.valid = true;
         x.bank = b;
         x.row = e.row;
+        x.lanes += e.lanes;
       }
     }
     for (uint32_t b = 0; b < NUM_BANKS; ++b) {
@@ -138,7 +145,7 @@ public:
       Entry& x = entries_.at(r.wid);
       if (!x.valid) {
         rel |= 1u << r.wid;
-      } else if (x.woke) {
+      } else if (x.woke || x.lanes < NUM_THREADS) {
         rel |= 1u << r.wid;
         x = Entry{};
       } else {
@@ -188,7 +195,7 @@ private:
 class Bench {
 public:
   Bench()
-    : table_(MbarWaiterTable::Create("mbar_waiters", NUM_BANKS, NUM_RETIRES, SUSPEND, false)) {
+    : table_(MbarWaiterTable::Create("mbar_waiters", NUM_BANKS, NUM_RETIRES, SUSPEND)) {
     SimPlatform::instance().reset();
   }
 
@@ -197,7 +204,7 @@ public:
     for (uint32_t b = 0; b < NUM_BANKS; ++b) {
       const Evt& e = in.evt[b];
       if (e.valid) {
-        table_->BankEvtIn.at(b).send(MbarBankEvt{e.flip, e.wid, e.row}, 0);
+        table_->BankEvtIn.at(b).send(MbarBankEvt{e.flip, e.wid, e.row, e.lanes}, 0);
       }
     }
     for (uint32_t i = 0; i < NUM_RETIRES; ++i) {
@@ -282,6 +289,49 @@ public:
       tb_.fail(strf("%s: entries left at the end", name));
     }
     std::printf("  %-44s %s\n", name, (tb_.failures() == before) ? "ok" : "FAILED");
+    ++count_;
+  }
+
+  // One try_wait of warp 0 and the completing arrive, in every order. The warp's
+  // lanes read the object in two groups; a group that reads after the flip sees the
+  // phase complete and does not wait. The warp is released when both its retire and
+  // the flip have happened, never by the time limit.
+  void orders() {
+    constexpr uint32_t A = 3, ROW = 9;
+    const uint32_t first = (NUM_THREADS + 1) / 2, second = NUM_THREADS - first;
+    uint32_t before = tb_.failures(), n = 0;
+    uint64_t timeouts = tb_.timeouts();
+    for (uint32_t bank = 0; bank < NUM_BANKS; ++bank) {
+      for (uint32_t b = A + 1; b <= A + 3; ++b) {
+        for (uint32_t ret = b; ret <= b + 4; ++ret) {
+          for (uint32_t f = 0; f <= ret + 6; ++f) {
+            if (f == A || f == b)
+              continue;  // a bank takes one op per cycle
+            const uint32_t rel = std::max(ret, f);
+            for (uint32_t c = 0; c <= rel + 2; ++c) {
+              Inputs in;
+              if (c == A && f > A)
+                in.insert(bank, 0, ROW, first);
+              if (c == b && f > b && second != 0)
+                in.insert(bank, 0, ROW, second);
+              if (c == f)
+                in.flip(bank, ROW);
+              if (c == ret)
+                in.retire(0);
+              const Mask got = tb_.cycle(in);
+              const Mask want = (c == ((f < b) ? ret : rel) + 1) ? 1 : 0;
+              if (got != want)
+                tb_.fail(strf("orders: bank %u, lanes read at %u and %u, retire at %u, flip at %u: unlock mask 0x%x "
+                              "at %u, expected 0x%x", bank, A, b, ret, f, got, c, want));
+            }
+            ++n;
+          }
+        }
+      }
+    }
+    if (tb_.timeouts() != timeouts || !tb_.model().empty())
+      tb_.fail("orders: a wait ended by the time limit or was left over");
+    std::printf("  every order of wait and arrive (%u)%*s %s\n", n, 7, "", (tb_.failures() == before) ? "ok" : "FAILED");
     ++count_;
   }
 
@@ -406,15 +456,15 @@ static void directed(Directed& d) {
   // Every lane read the phase complete: no entry, released at the retire.
   d.run("retire with no entry", {{3, Inputs().retire(W1)}}, {{4, bit(W1)}}, 6);
 
-  // Two lanes of warp 0 insert in one cycle on two banks: the higher bank's
+  // The lanes of warp 0 insert in one cycle on two banks: the higher bank's
   // object is the one waited on.
-  if (NUM_BANKS >= 2) {
+  if (NUM_BANKS >= 2 && NUM_THREADS >= 2) {
     d.run("two inserts in one cycle, lower bank flips",
-          {{0, Inputs().insert(0, 0, 4).insert(1, 0, 5)}, {1, Inputs().retire(0)},
+          {{0, Inputs().insert(0, 0, 4, 1).insert(1, 0, 5, NUM_THREADS - 1)}, {1, Inputs().retire(0)},
            {3, Inputs().flip(0, 4)}},
           {{1 + S + 1, bit(0)}}, S + 5);
     d.run("two inserts in one cycle, higher bank flips",
-          {{0, Inputs().insert(0, 0, 4).insert(1, 0, 5)}, {1, Inputs().retire(0)},
+          {{0, Inputs().insert(0, 0, 4, 1).insert(1, 0, 5, NUM_THREADS - 1)}, {1, Inputs().retire(0)},
            {3, Inputs().flip(1, 5)}},
           {{4, bit(0)}}, 6);
   }
@@ -435,6 +485,18 @@ static void directed(Directed& d) {
         {{0, Inputs().insert(0, 0, 3)}, {1, Inputs().flip(0, 3)}, {9, Inputs().retire(0)}},
         {{10, bit(0)}}, 12);
 
+  // A partial warp is not suspended: its retire releases it, and a later flip or
+  // the next try_wait of the warp sees nothing of it.
+  if (NUM_THREADS >= 2) {
+    d.run("a partial warp returns at its retire",
+          {{0, Inputs().insert(0, 0, 3, NUM_THREADS - 1)}, {2, Inputs().retire(0)}, {4, Inputs().flip(0, 3)},
+           {5, Inputs().insert(0, 0, 3, 1)}, {6, Inputs().insert(B1, 0, 3, NUM_THREADS - 1)}, {7, Inputs().retire(0)},
+           {9, Inputs().flip(B1, 3)}},
+          {{3, bit(0)}, {10, bit(0)}}, 12);
+  }
+
+  d.orders();
+
   // Released warps start over: a second try_wait of the same warp.
   d.run("second try_wait of a warp",
         {{0, Inputs().insert(0, 0, 3)}, {1, Inputs().retire(0)}, {2, Inputs().flip(0, 3)},
@@ -448,14 +510,15 @@ static void directed(Directed& d) {
 // warp is suspended until its unlock comes back, then idles and starts over.
 // Flips land on a small set of objects so many of them wake waiters.
 
-static void random_run(Bench& tb, uint32_t seed, uint32_t cycles) {
+static void random_run(Bench& tb, uint32_t seed, uint32_t cycles, bool partial) {
   std::mt19937 rng(seed);
   auto below = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
 
   enum class St { IDLE, READING, SUSPENDED };
   struct Warp {
     St       st = St::IDLE;
-    uint32_t lanes = 0;
+    uint32_t lanes = 0;    // lane groups still to read
+    uint32_t threads = 0;  // their lanes, with `partial`
     uint64_t retired_at = 0;
     uint32_t wait = 0;
   };
@@ -478,6 +541,7 @@ static void random_run(Bench& tb, uint32_t seed, uint32_t cycles) {
         } else if (!draining && below(4) == 0) {
           x.st = St::READING;
           x.lanes = 1 + below(4);
+          x.threads = NUM_THREADS;
         }
       } else if (x.st == St::READING) {
         if (x.lanes != 0) {
@@ -485,8 +549,15 @@ static void random_run(Bench& tb, uint32_t seed, uint32_t cycles) {
           if (!busy[b] && below(2) == 0) {
             busy[b] = true;
             --x.lanes;
+            uint32_t group = NUM_THREADS;
+            if (partial) {
+              group = (x.lanes == 0) ? x.threads : below(x.threads + 1);
+              x.threads -= group;
+              if (group == 0)
+                continue;
+            }
             if (below(3) != 0) {
-              in.insert(b, w, below(ROWS));
+              in.insert(b, w, below(ROWS), group);
               ++inserts;
             }
           }
@@ -529,9 +600,9 @@ static void random_run(Bench& tb, uint32_t seed, uint32_t cycles) {
       tb.fail(strf("random: warp %u never released", w));
     }
   }
-  std::printf("  random seed=%u: %" PRIu64 " cycles, %" PRIu64 " retires, %" PRIu64 " inserts, %" PRIu64
+  std::printf("  random%s seed=%u: %" PRIu64 " cycles, %" PRIu64 " retires, %" PRIu64 " inserts, %" PRIu64
               " flips, %" PRIu64 " released before the limit %s\n",
-              seed, tb.now() - start, retires, inserts, flips, wakes, (tb.failures() == before) ? "ok" : "FAILED");
+              partial ? ", lanes counted," : "", seed, tb.now() - start, retires, inserts, flips, wakes, (tb.failures() == before) ? "ok" : "FAILED");
 }
 
 // An insert for a retired warp must abort the run with the shared text.
@@ -602,7 +673,8 @@ int main(int argc, char** argv) {
                 NUM_WARPS + 2 * NUM_WARPS / NUM_BANKS + 8);
   }
   for (uint32_t s = 0; s < 3; ++s) {
-    random_run(tb, seed * 7919u + s, cycles);
+    random_run(tb, seed * 7919u + s, cycles, false);
+    random_run(tb, seed * 7919u + s, cycles, true);
   }
   // A shorter limit times the entry out before the second insert.
   if (SUSPEND >= 2) {
