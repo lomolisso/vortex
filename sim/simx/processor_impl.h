@@ -69,6 +69,9 @@ public:
 
   bool any_running() const;
 
+  // A launch's work, without what the fabric still carries.
+  bool launch_running() const;
+
   class Core* get_first_core() const;
 
   // Drain dirty data from caches (write-back path) all the way to DRAM.
@@ -95,6 +98,7 @@ private:
   AdmitUnit::Ptr admit_;
   std::vector<Partition::Ptr> partitions_;
   std::vector<Cluster::Ptr> clusters_;
+  mutable uint32_t last_running_ = 0;
   Memory::Ptr memsim_;
 #ifdef VX_CFG_VM_ENABLE
   uint64_t    mmu_satp_ = 0;    // assembled from the two DCR halves

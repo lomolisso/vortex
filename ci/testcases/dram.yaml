@@ -50,7 +50,9 @@ tests:
     shape: {l2cache: true}
     args: "chase"
 
-  # Read, write and 1:1 streams over 2 MiB, twice the L2, so write-backs reach DRAM.
+  # Read, write and 1:1 streams over 2,097,152 lines (128 MiB), far beyond the L2,
+  # so write-backs reach DRAM. Shorter streams fill the queues less: at -n 128 the
+  # rates are up to 5 % off.
   - id: stream-rd-h16
     app: dram_bench
     drivers: [simx]

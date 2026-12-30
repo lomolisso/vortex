@@ -34,6 +34,8 @@ Dispatcher::Dispatcher(const SimContext& ctx, const char* name, Core* core, uint
 Dispatcher::~Dispatcher() {}
 
 void Dispatcher::on_reset() {
+  asleep_ = false;
+  this->tick_wake();
   batch_idx_ = 0;
   for (auto& bp : block_pids_) {
     bp = 0;
@@ -70,6 +72,13 @@ bool Dispatcher::is_issued(const instr_trace_t* trace, uint32_t pid) const {
 }
 
 void Dispatcher::on_tick() {
+  const uint64_t now = SimPlatform::instance().cycles();
+  if (asleep_) {
+    // The batch selection rotates every cycle without input: catch up.
+    batch_idx_ = (batch_idx_ + (now - slept_at_ - 1)) % num_blocks_;
+    asleep_ = false;
+  }
+
   // process inputs
   uint32_t block_sent = 0;
   for (uint32_t b = 0; b < block_size_; ++b) {
@@ -159,5 +168,12 @@ void Dispatcher::on_tick() {
     for (auto& bp : block_pids_) {
       bp = 0;
     }
+    for (auto& input : Inputs) {
+      if (input.size() != 0)
+        return;
+    }
+    slept_at_ = now;
+    asleep_ = true;
+    this->tick_sleep();
   }
 };

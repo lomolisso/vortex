@@ -130,8 +130,11 @@ void Operands::on_reset() {
 }
 
 void Operands::on_tick() {
-  if (VX_CFG_NUM_OPCS < 2)
-    return; // pass-thru
+  // pass-thru with a single collector: the input is bound to it
+  if (VX_CFG_NUM_OPCS < 2 || Input.size() == 0) {
+    this->tick_sleep();
+    return;
+  }
 
   // process requests
   if (Input.empty())

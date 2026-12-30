@@ -97,6 +97,10 @@ void OpcUnit::on_tick() {
     release_cycle_ = cur_cycle + 1 + stalls;
     Input.pop();
   }
+
+  if (cur_trace_ == nullptr && Input.size() == 0) {
+    this->tick_sleep();
+  }
 }
 
 void OpcUnit::read_src(RegDataVec& out,

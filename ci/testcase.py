@@ -252,20 +252,25 @@ def load_all(testcases_dir=TESTCASES_DIR):
     return cases
 
 
+def _case_env(env_extra):
+    """The caller's environment plus the case's. THREADS is the core count the run may use: SimX keeps to it."""
+    env = dict(os.environ)
+    if env.get("THREADS"):
+        env.setdefault("SIMX_THREADS", env["THREADS"])
+    env.update(env_extra or {})
+    return env
+
+
 def execute(argv, env_extra=None, cwd=None):
     """Run argv with CONFIGS et al. merged into the environment; return exit code."""
-    env = dict(os.environ)
-    if env_extra:
-        env.update(env_extra)
+    env = _case_env(env_extra)
     return subprocess.run(argv, env=env, cwd=cwd).returncode
 
 
 def execute_capture(argv, env_extra=None, cwd=None):
     """Like execute(), but also return the combined stdout/stderr text. Output
     is still echoed line-by-line so CI logs keep the full run."""
-    env = dict(os.environ)
-    if env_extra:
-        env.update(env_extra)
+    env = _case_env(env_extra)
     proc = subprocess.Popen(argv, env=env, cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace")
     lines = []

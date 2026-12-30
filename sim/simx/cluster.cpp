@@ -427,9 +427,14 @@ public:
   }
 
   bool running() const {
-    for (auto& socket : sockets_) {
-      if (socket->running())
+    // The host asks every cycle, and an idle socket is slow to tell (its state
+    // lives in another thread's cache): ask the last one found running first.
+    uint32_t n = sockets_.size();
+    for (uint32_t i = 0, s = last_running_; i < n; ++i, s = (s + 1 == n) ? 0 : s + 1) {
+      if (sockets_[s]->running()) {
+        last_running_ = s;
         return true;
+      }
     }
     if (cta_gang_->busy() || (launch_ && launch_->busy())) {
       return true;
@@ -728,6 +733,7 @@ private:
   Cluster*                    simobject_;
   std::vector<Cpc::Ptr>       cpcs_;
   std::vector<Socket::Ptr>    sockets_;
+  mutable uint32_t            last_running_ = 0;
   std::vector<core_barrier_t> gbarriers_;
   Cache::Ptr                  l2cache_;
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE

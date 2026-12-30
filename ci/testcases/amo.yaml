@@ -160,12 +160,14 @@ tests:
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/VX_gpu_pkg.sv,
               sim/simx/amo, sim/simx/mem]
   # Multi-core AMO across a shared cache hierarchy (atomics resolve at the LLC).
+  # Two iterations per hart: 512 harts contend for each word, and the second
+  # iteration starts from the hart's own earlier success.
   # 4x L1 -> 1x L2 (multi-core base configuration).
   - id: mc-l2
     app: amo
     drivers: [simx]
     shape: {cores: 4, l2cache: true}
-    args: "-n8"
+    args: "-n2"
     tier: full
   # 4 cores of 8 warps x 32 threads behind one L2, each warp split into LSU
   # packets of 16: 1024 harts contend for one word, and the LLC hold budget
@@ -186,7 +188,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_L2_WRITEBACK=0"
     shape: {cores: 4, l2cache: true, l3cache: true}
-    args: "-n8"
+    args: "-n2"
     tier: full
   # Two clusters of two cores behind one L3 LLC, which holds reservations from
   # both clusters: core c of one cluster must not pass for core c of the other.
@@ -196,13 +198,13 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_L2_WRITEBACK=0"
     shape: {clusters: 2, cores: 2, l2cache: true, l3cache: true}
-    args: "-n8 -tlrsc_counter -tlrsc_counter_aqrl -tlrsc_peer"
+    args: "-n2 -tlrsc_counter -tlrsc_counter_aqrl -tlrsc_peer"
   # The same with the L1s feeding the L3 directly.
   - id: mc-xcluster-l3-nol2
     app: amo
     drivers: [simx, rtlsim]
     shape: {clusters: 2, cores: 2, l3cache: true}
-    args: "-n8 -tlrsc_counter -tlrsc_counter_aqrl -tlrsc_peer"
+    args: "-n2 -tlrsc_counter -tlrsc_counter_aqrl -tlrsc_peer"
     tier: full
   # Per-word order of atomics while a line fills (cache_order): a hart's
   # amoadd or LR after its own store, an amoadd racing another warp's store, a

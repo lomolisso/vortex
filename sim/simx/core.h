@@ -244,7 +244,7 @@ public:
 
   std::shared_ptr<SfuUnit> sfu_unit();
 
-  PoolAllocator<instr_trace_t, 64>& trace_pool();
+  TracePool& trace_pool();
 
   // Pipeline flush for the given warp on async-trap entry. Drains the
   // warp's ibuffer (returning traces to the pool), resets the matching

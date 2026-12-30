@@ -25,6 +25,8 @@ SimX runs its execution domains (one per GPC in the H100 organization, one
 per socket otherwise, plus the uncore) on several host threads. The default is
 serial below 16 SMs and one thread per GPC, at most 8, from 16 SMs on;
 `SIMX_MT` in the build sets another count.
+In the environment, `SIMX_THREADS=n` caps the default at run time: set it to the cores the
+run may use. The test runner takes it from `THREADS`.
 Cycle results are bit-identical for every thread count, so multi-threading
 is safe for any correctness or performance investigation.
 

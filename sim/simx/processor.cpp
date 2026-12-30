@@ -17,6 +17,7 @@
 #include "scheduler.h"
 #include <VX_types.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <execinfo.h>
 
@@ -39,7 +40,14 @@ ProcessorImpl::ProcessorImpl()
   : clusters_(VX_CFG_NUM_CLUSTERS)
 {
   SimPlatform::instance().initialize();
-  SimPlatform::instance().set_num_workers(SIMX_NUM_WORKERS);
+  uint32_t workers = SIMX_NUM_WORKERS;
+#ifndef SIMX_MT
+  // More threads than cores spin on each other in the cycle barrier.
+  if (const char* limit = std::getenv("SIMX_THREADS")) {
+    workers = std::min<uint32_t>(workers, std::max(1, std::atoi(limit)));
+  }
+#endif
+  SimPlatform::instance().set_num_workers(workers);
   SimPlatform::instance().set_quantum(SIMX_QUANTUM_CYCLES);
 
   static_assert(VX_CFG_NUM_SMS <= MAX_NUM_CORES, "NUM_SMS must be at most MAX_NUM_CORES");
@@ -337,18 +345,9 @@ int ProcessorImpl::run() {
   this->forward_delegated_launch();
 
   bool done;
-  int exitcode = 0;
   do {
     SimPlatform::instance().tick();
-    bool any_running = kmu_->running();
-    any_running = any_running || admit_->busy();
-    for (auto cluster : clusters_) {
-      if (cluster->running()) {
-        any_running = true;
-      } else {
-        exitcode |= cluster->get_exitcode();
-      }
-    }
+    bool any_running = this->launch_running();
 #ifdef VX_CFG_VM_ENABLE
     // A walk in flight holds no channel packet while it waits on memory,
     // so quiescence must ask the device walker directly.
@@ -369,6 +368,12 @@ int ProcessorImpl::run() {
     perf_mem_latency_ += perf_mem_pending_reads_;
   } while (!done);
 
+  int exitcode = 0;
+  for (auto& cluster : clusters_) {
+    if (!cluster->running()) {
+      exitcode |= cluster->get_exitcode();
+    }
+  }
   return exitcode;
 }
 
@@ -508,12 +513,21 @@ Core* ProcessorImpl::get_first_core() const {
   return clusters_.at(0)->get_core(0);
 }
 
-bool ProcessorImpl::any_running() const {
-  for (auto& cluster : clusters_) {
-    if (cluster->running()) return true;
+bool ProcessorImpl::launch_running() const {
+  if (kmu_->running() || admit_->busy()) return true;
+  // As in Cluster::running(): the last one found running first.
+  uint32_t n = clusters_.size();
+  for (uint32_t i = 0, c = last_running_; i < n; ++i, c = (c + 1 == n) ? 0 : c + 1) {
+    if (clusters_[c]->running()) {
+      last_running_ = c;
+      return true;
+    }
   }
-  if (admit_->busy()) return true;
-  return kmu_->running() || !SimPlatform::instance().idle();
+  return false;
+}
+
+bool ProcessorImpl::any_running() const {
+  return this->launch_running() || !SimPlatform::instance().idle();
 }
 
 ProcessorImpl::PerfStats ProcessorImpl::perf_stats() const {

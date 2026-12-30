@@ -41,6 +41,8 @@ private:
 	uint32_t block_size_;
 	uint32_t num_lanes_;
 	uint32_t num_blocks_;
+	uint64_t slept_at_ = 0;
+	bool asleep_ = false;
 	uint32_t num_packets_;
 	uint32_t batch_idx_;
 	std::vector<int> block_pids_;

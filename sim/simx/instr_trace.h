@@ -172,4 +172,30 @@ private:
 
 using TraceArbiter = TxArbiter<instr_trace_t*>;
 
+// A core's trace packets, counted: with none alive, no pipeline stage of the
+// core has anything to do. A packet that is dropped without being freed keeps
+// the count up, which costs time but no correctness.
+class TracePool {
+public:
+  instr_trace_t* allocate(std::size_t n) {
+    ++live_;
+    return pool_.allocate(n);
+  }
+
+  void deallocate(instr_trace_t* trace, std::size_t n) {
+    assert(live_ != 0);
+    --live_;
+    pool_.deallocate(trace, n);
+  }
+
+  // A reset drops every packet without freeing it.
+  void reset() { live_ = 0; }
+
+  bool empty() const { return live_ == 0; }
+
+private:
+  PoolAllocator<instr_trace_t, 64> pool_;
+  uint64_t live_ = 0;
+};
+
 }

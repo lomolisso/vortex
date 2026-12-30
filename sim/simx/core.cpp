@@ -399,6 +399,7 @@ public:
     }
 
     pending_instrs_.clear();
+    trace_pool_.reset();
     pending_ifetches_ = 0;
 
     std::fill(ibuf_inflight_.begin(), ibuf_inflight_.end(), 0);
@@ -413,11 +414,13 @@ public:
 
   void tick() {
     this->smem_cfg_send();
-    this->commit();
-    this->execute();
-    this->issue();
-    this->decode();
-    this->fetch();
+    if (!trace_pool_.empty()) {
+      this->commit();
+      this->execute();
+      this->issue();
+      this->decode();
+      this->fetch();
+    }
     this->schedule();
 
     // mcycle stands still while the core has no warp, as in the RTL: the write-back
@@ -1139,7 +1142,7 @@ public:
 
 #endif
 
-  PoolAllocator<instr_trace_t, 64>& trace_pool() { return trace_pool_; }
+  TracePool& trace_pool() { return trace_pool_; }
 
 private:
   Core* simobject_;
@@ -1185,7 +1188,7 @@ private:
 
   std::vector<uint32_t> ibuf_inflight_;
 
-  PoolAllocator<instr_trace_t, 64> trace_pool_;
+  TracePool trace_pool_;
 
 #ifdef VX_CFG_EXT_C_ENABLE
   // Per-core RVC fetch SimObject (per-warp halfword buffer + refetch
@@ -1436,7 +1439,7 @@ SimChannel<TlbRsp>& Core::tlb_fill_in(uint32_t which) {
 
 #endif
 
-PoolAllocator<instr_trace_t, 64>& Core::trace_pool() {
+TracePool& Core::trace_pool() {
   return impl_->trace_pool();
 }
 

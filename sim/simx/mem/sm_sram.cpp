@@ -812,6 +812,28 @@ public:
     bw_prev_ = bw;
   }
 
+  // Nothing queued, staged or on its way here: the next tick changes no state.
+  bool idle() const {
+    if (stg_valid_ || cpa_valid_ || ack_valid_ || mrg_valid_ || lsu_fin_.v || mbq_fin_.v
+     || amo_rsp_v_[0] || amo_rsp_v_[1] || !cap_push_.empty() || !mbq_.empty() || !mrq_.empty()
+     || !rspq_[0].empty() || !rspq_[1].empty())
+      return false;
+    for (uint32_t bk = 0; bk < BANKS; ++bk) {
+      if (creg_[bk].v || wb_cur_[bk].v || bw_prev_[bk].be != 0)
+        return false;
+    }
+    auto none = [](const auto& chs) {
+      for (const auto& ch : chs) {
+        if (ch.size() != 0)
+          return false;
+      }
+      return true;
+    };
+    const auto* so = simobject_;
+    return so->CfgIn.size() == 0 && so->GlReqIn.size() == 0 && none(so->LsuReqIn) && none(so->CpaReqIn)
+        && none(so->RowRdIn) && none(so->WrIn) && none(so->AmoIn);
+  }
+
   const PerfStats& perf_stats() const { return perf_stats_; }
 
   void read(void* data, uint64_t addr, uint32_t size) const {
@@ -1258,6 +1280,8 @@ void SmSram::on_reset() {
 
 void SmSram::on_tick() {
   impl_->tick();
+  if (impl_->idle())
+    this->tick_sleep();
 }
 
 const SmSram::PerfStats& SmSram::perf_stats() const {
@@ -1365,6 +1389,30 @@ public:
 
   void dxa_free(uint32_t free) {
     dxa_free_ = free;
+  }
+
+  // Nothing queued or on its way here: the next tick changes no state.
+  bool idle() const {
+    if (!dxa_wr_.empty() || finals_done_ != 0 || !ds_q_.empty())
+      return false;
+    for (const auto& g : rd_grp_) {
+      if (!g.empty())
+        return false;
+    }
+    const auto& ap = simobject_->ArrayPorts;
+    for (const auto& ch : ap.RowRspIn) {
+      if (ch.size() != 0)
+        return false;
+    }
+    for (const auto& ch : ap.AmoRspIn) {
+      if (ch.size() != 0)
+        return false;
+    }
+    for (const auto& ch : simobject_->Inputs) {
+      if (ch.size() != 0)
+        return false;
+    }
+    return ap.DsmemBusyIn.size() == 0;
   }
 
   const PerfStats& perf_stats() const {
@@ -1649,6 +1697,8 @@ void LocalMem::on_reset() {
 
 void LocalMem::on_tick() {
   impl_->tick();
+  if (impl_->idle())
+    this->tick_sleep();
 }
 
 const LocalMem::PerfStats& LocalMem::perf_stats() const {

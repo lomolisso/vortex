@@ -111,14 +111,14 @@ Buf alloc(uint64_t size, uint64_t align) {
   return b;
 }
 
-void upload(const Buf& b, const std::vector<uint64_t>& data) {
-  RT_CHECK(vx_enqueue_write(queue, b.h, b.addr - b.base, data.data(), data.size() * 8, 0, nullptr, nullptr));
+void upload(const Buf& b, const std::vector<uint64_t>& data, uint64_t offset = 0) {
+  RT_CHECK(vx_enqueue_write(queue, b.h, b.addr - b.base + offset, data.data(), data.size() * 8, 0, nullptr, nullptr));
 }
 
-std::vector<uint64_t> download(const Buf& b, uint64_t bytes, vx_event_h after) {
+std::vector<uint64_t> download(const Buf& b, uint64_t bytes, vx_event_h after, uint64_t offset = 0) {
   std::vector<uint64_t> v((bytes + 7) / 8);
   vx_event_h ev = nullptr;
-  RT_CHECK(vx_enqueue_read(queue, v.data(), b.h, b.addr - b.base, bytes, after ? 1 : 0, after ? &after : nullptr, &ev));
+  RT_CHECK(vx_enqueue_read(queue, v.data(), b.h, b.addr - b.base + offset, bytes, after ? 1 : 0, after ? &after : nullptr, &ev));
   RT_CHECK(vx_event_wait_value(ev, 1, VX_TIMEOUT_INFINITE));
   vx_event_release(ev);
   return v;
@@ -313,17 +313,23 @@ int run_lines(kernel_arg_t& arg, bool is_stream) {
   }
   arg.phases = phases;
   // region of the one-channel placement, then the every-channel one
-  uint64_t bytes = ((lines << LG_CH) << LG_SEL) + (lines << LG_SEL);
-  Buf b = alloc(bytes, SEL << LG_CH);
-  std::vector<uint64_t> data(bytes / 8);
-  for (uint64_t k = 0; k < data.size(); ++k)
-    data[k] = b.addr + 8 * k;
-  upload(b, data);
+  const uint64_t one_bytes = (lines << LG_CH) << LG_SEL, all_bytes = lines << LG_SEL;
+  Buf b = alloc(one_bytes + all_bytes, SEL << LG_CH);
+  // only the regions the phases touch hold data: the one-channel region is the channel count times larger
+  const uint64_t first = (phases & (1u << PLACE_ONE)) ? 0 : one_bytes;
+  const uint64_t bytes = ((phases & (1u << PLACE_ALL)) ? one_bytes + all_bytes : one_bytes) - first;
+  {
+    std::vector<uint64_t> data(bytes / 8);
+    for (uint64_t k = 0; k < data.size(); ++k)
+      data[k] = b.addr + first + 8 * k;
+    upload(b, data, first);
+    RT_CHECK(vx_queue_finish(queue, VX_TIMEOUT_INFINITE));
+  }
   Buf out = alloc(8 * T * LINES_OUT_WORDS, 64);
   arg.buf_addr = b.addr;
   arg.out_addr = out.addr;
   auto ev = launch(arg, grid, block, 0);
-  auto mem = download(b, bytes, ev);
+  auto mem = download(b, bytes, ev, first);
   auto res = download(out, 8 * T * LINES_OUT_WORDS, nullptr);
   vx_event_release(ev);
 
@@ -339,7 +345,7 @@ int run_lines(kernel_arg_t& arg, bool is_stream) {
       if (!(phases & (1u << pl))) continue;
       for (uint32_t i = 0; i < n; ++i) {
         uint64_t a = addr_of(pl, uint64_t(i) * T + t);
-        uint64_t w = (a - b.addr) / 8;
+        uint64_t w = (a - b.addr - first) / 8;
         uint32_t nst = 0;
         if (is_stream) {
           uint32_t slot = i % 8;

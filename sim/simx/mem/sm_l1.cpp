@@ -317,6 +317,27 @@ public:
         && !(hf_sent_ && !hf_done_);
   }
 
+  // Nothing queued, in flight or on its way here, and none of the tables' own
+  // walks running (tag clear, tag updates, ageing of the protected slots): the
+  // next tick changes no state.
+  bool idle() const {
+    if (in_valid_ || t2_valid_ || fin_c_valid_ || fin_r_valid_ || !rq_.empty() || a_valid_ || m_valid_.any()
+     || fl_valid_ || !eg_.empty() || alq_n_ != 0 || fn_valid_ || amo_out_ != 0 || rs_valid_
+     || gl_off_ || fill_off_ || hf_req_ || inval_r_ || last_wen_ || y_cnt_ > cfg_.l1_protect)
+      return false;
+    for (const auto& q : tq_) {
+      if (!q.empty())
+        return false;
+    }
+    const auto* so = simobject_;
+    for (const auto& in : so->LsuReqIn) {
+      if (in.size() != 0)
+        return false;
+    }
+    return so->CfgIn.size() == 0 && so->GlRspIn.size() == 0 && so->WfRetiredIn.size() == 0
+        && so->FillDoneIn.size() == 0 && so->MemRspIn.size() == 0;
+  }
+
   void flush_begin() {
     hf_req_ = true;
     hf_sent_ = false;
@@ -1876,6 +1897,8 @@ void SmL1::on_reset() {
 
 void SmL1::on_tick() {
   impl_->tick();
+  if (impl_->idle())
+    this->tick_sleep();
 }
 
 const SmL1::PerfStats& SmL1::perf_stats() const {
@@ -1888,6 +1911,7 @@ bool SmL1::busy() const {
 
 void SmL1::flush_begin() {
   impl_->flush_begin();
+  this->tick_wake();
 }
 
 bool SmL1::flush_done() const {
