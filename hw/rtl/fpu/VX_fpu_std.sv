@@ -269,6 +269,8 @@ module VX_fpu_std import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
 
     if (1) begin : g_fdivsqrt
 
+        `STATIC_ASSERT(`VX_CFG_FSQRT_PE_RATIO == `VX_CFG_FDIV_PE_RATIO, ("divide and square root share their units: one PE ratio for both"))
+
         wire is_sqrt = per_core_op[FPU_DIVSQRT][0];
 
         wire [NUM_LANES-1:0] mask_out;

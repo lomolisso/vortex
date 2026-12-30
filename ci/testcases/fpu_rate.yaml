@@ -1,0 +1,22 @@
+# Divide and square root run on one unit per eight lanes: four issue slices with 32
+# lanes each start one operation every 8 cycles, 16 results per SM and cycle. The
+# test measures the interval (2 % check), the overlap of the warps' windows and
+# compares every result with the host's. 32 warps and an 8-entry tag store keep the
+# units busy: with the default 2 entries the tag store sets the interval.
+category: fpu_rate
+defaults:
+  xlen: [64]
+  tier: full
+  via: blackbox
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=32 -DVX_CFG_FPU_QUEUE_SIZE=8"
+  touches: [hw/rtl/fpu, hw/dpi/dpi_float.cpp, sim/simx/fpu_unit.cpp, sim/simx/fpu_unit.h, VX_config.toml]
+tests:
+- id: fpu_rate-1
+  app: fpu_rate
+  args: "-p 8"
+  drivers: [simx, rtlsim]
+- id: fpu_rate-std
+  app: fpu_rate
+  args: "-p 8"
+  drivers: [rtlsim]
+  configs+: "-DVX_CFG_FPU_TYPE_STD"

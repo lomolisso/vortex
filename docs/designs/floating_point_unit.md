@@ -32,7 +32,9 @@ front end:
 4. A response arbiter merges the four cores' results; the front end restores
    the header from the tag, accumulates the exception flags, and commits.
 
-The cores run independently, so a long divide does not block an add. Results
+The cores run independently: an add starts while a divide is in the iterator.
+It waits only while the divide's lanes are still entering (§5), because the
+request stays at the shared input until then. Results
 leave in completion order — the tag, not the order, identifies the
 instruction.
 
@@ -151,10 +153,15 @@ lanes share `NUM_PES` processing elements, with
 NUM_PES = max(1, NUM_LANES / VX_CFG_<core>_PE_RATIO)
 ```
 
-At a ratio of 1 — the default for every core — each lane has its own unit and
-a request takes one pass. A higher ratio trades latency for area: the
-serializer feeds the lanes through the units in groups and reassembles the
-result. The per-request fields that every lane shares — operation, `fmt`,
+At a ratio of 1 each lane has its own unit and a request takes one pass. A
+higher ratio trades rate for area: the serializer feeds the lanes through the
+units in groups, one group per cycle, and reassembles the result, which
+follows the last group by the unit's latency.
+
+FMA, CVT and NCP run at a ratio of 1. Divide and square root run at
+`min(8, NUM_LANES)`: 4 units for a 32-lane request, which starts every 8th
+cycle. With four issue slices that is 16 results per SM and cycle. The DPI
+backend and SimX keep the same groups. The per-request fields that every lane shares — operation, `fmt`,
 `frm` — travel once, beside the lanes.
 
 The units are **fixed-latency pipelines with a clock enable**, not
@@ -379,7 +386,9 @@ cores and is conformant.
 | `VX_CFG_NUM_FPU_BLOCKS` | issue width | request paths |
 | `VX_CFG_NUM_FPU_LANES` | SIMD width | lanes per request |
 | `VX_CFG_FPU_QUEUE_SIZE` | `2 × SIMD_WIDTH / NUM_FPU_LANES` | tag-store depth |
-| `VX_CFG_F{MA,DIV,SQRT,CVT,NCP}_PE_RATIO` | 1 | lanes per processing element |
+| `VX_CFG_F{MA,CVT,NCP}_PE_RATIO` | 1 | lanes per processing element |
+| `VX_CFG_FDIV_PE_RATIO` | `min(8, NUM_FPU_LANES)` | the same for divide |
+| `VX_CFG_FSQRT_PE_RATIO` | `VX_CFG_FDIV_PE_RATIO` | the same for square root; STD needs them equal |
 | `VX_CFG_FNCP_LATENCY` | 2 | |
 | `VX_CFG_FCVT_LATENCY` | 5 | plus one at `XLEN = 64` |
 
@@ -412,6 +421,9 @@ plus a fixed 2 cycles for the front end:
 | CVT | `VX_CFG_FCVT_LATENCY` + 2 |
 | NCP | 2 + 2 |
 
+A divide or square root stays at the block's input for one cycle per group of
+lanes (§5) and its latency counts from the last group.
+
 Its output capacity is the tag-store depth plus one result-skid entry, which
 bounds the operations in flight the same way the RTL's tag store does.
 
@@ -423,6 +435,7 @@ bounds the operations in flight the same way the RTL's tag store does.
 |---|---|---|
 | leaf units | `hw/unittest/{fma,fdiv,fsqrt,fcvt,fdivsqrt}_unit`, run by `make -C hw/unittest run-fpu` | bit-exact result and flags against soft-float, over every RISC-V rounding mode, in the default and the area-reduced configurations |
 | FPU RTL end to end | `riscv` category, `isa-32f-dsp`: `rtlsim` rebuilt with the DSP backend, running `rv32uf` | the soft cores under the full pipeline, F32 |
+| divide and square-root rate | `fpu_rate`, SimX and `rtlsim` with DPI and STD | cycles between the starts of two warps' operations in one slice, results bit for bit |
 | ISA conformance | `riscv` category, every other lane: `rv32uf`, `rv64uf`, `rv64ud` | decode, the front end and writeback — arithmetic comes from the DPI model |
 | STD backend on hardware | `config2` category, `dogfood` with `-DVX_CFG_FPU_TYPE_STD` on `xrt` | the soft cores on the FPGA |
 | timing and area | the `core` device under test in `fpga_gate` / `asic_gate` | the FPU as integrated |

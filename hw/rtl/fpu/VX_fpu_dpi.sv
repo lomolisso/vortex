@@ -199,13 +199,34 @@ module VX_fpu_dpi import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
 
     end
 
+    // Lanes per divide or square-root unit: a request stays at the input until its
+    // last group of lanes enters, and its result follows that group by the unit's
+    // latency, as in VX_pe_serializer. The two never overlap at the input.
+    localparam DIV_BEATS   = NUM_LANES / `UP(NUM_LANES / `VX_CFG_FDIV_PE_RATIO);
+    localparam SQRT_BEATS  = NUM_LANES / `UP(NUM_LANES / `VX_CFG_FSQRT_PE_RATIO);
+    localparam BEATS_WIDTH = `CLOG2(NUM_LANES) + 1;
+
+    reg [BEATS_WIDTH-1:0] divsqrt_beat;
+    wire divsqrt_valid = valid_in && (core_select == FPU_DIVSQRT);
+    wire divsqrt_enter = divsqrt_valid && (is_div ? (div_ready_out || ~div_valid_out)
+                                                  : (sqrt_ready_out || ~sqrt_valid_out));
+    wire divsqrt_last  = (divsqrt_beat == (is_div ? BEATS_WIDTH'(DIV_BEATS - 1) : BEATS_WIDTH'(SQRT_BEATS - 1)));
+
+    always @(posedge clk) begin
+        if (reset) begin
+            divsqrt_beat <= '0;
+        end else if (divsqrt_enter) begin
+            divsqrt_beat <= divsqrt_last ? '0 : (divsqrt_beat + BEATS_WIDTH'(1));
+        end
+    end
+
     if (1) begin : g_fdiv
 
         reg [NUM_LANES-1:0][`VX_CFG_XLEN-1:0] result_fdiv_r;
         reg [NUM_LANES-1:0][63:0] result_fdiv;
         fflags_t [NUM_LANES-1:0] fflags_fdiv;
 
-        wire fdiv_valid = (valid_in && core_select == FPU_DIVSQRT) && is_div;
+        wire fdiv_valid = divsqrt_valid && is_div && divsqrt_last;
         wire fdiv_ready = div_ready_out || ~div_valid_out;
         wire fdiv_fire  = fdiv_valid && fdiv_ready;
 
@@ -232,7 +253,7 @@ module VX_fpu_dpi import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         );
 
         assign div_has_fflags = 1;
-        assign div_ready_in = fdiv_ready;
+        assign div_ready_in = fdiv_ready && divsqrt_last;
 
     end
 
@@ -242,7 +263,7 @@ module VX_fpu_dpi import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         reg [NUM_LANES-1:0][63:0] result_fsqrt;
         fflags_t [NUM_LANES-1:0] fflags_fsqrt;
 
-        wire fsqrt_valid = (valid_in && core_select == FPU_DIVSQRT) && ~is_div;
+        wire fsqrt_valid = divsqrt_valid && ~is_div && divsqrt_last;
         wire fsqrt_ready = sqrt_ready_out || ~sqrt_valid_out;
         wire fsqrt_fire  = fsqrt_valid && fsqrt_ready;
 
@@ -269,7 +290,7 @@ module VX_fpu_dpi import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         );
 
         assign sqrt_has_fflags = 1;
-        assign sqrt_ready_in = fsqrt_ready;
+        assign sqrt_ready_in = fsqrt_ready && divsqrt_last;
 
     end
 

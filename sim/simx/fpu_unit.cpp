@@ -77,6 +77,17 @@ uint32_t FpuUnit::latency_of(const instr_trace_t* trace) const {
 	}
 }
 
+uint32_t FpuUnit::beats_of(const instr_trace_t* trace) const {
+	const uint32_t lanes = VX_CFG_NUM_FPU_LANES;
+	uint32_t ratio = 1;
+	switch (std::get<FpuType>(trace->op_type)) {
+	case FpuType::FDIV:  ratio = VX_CFG_FDIV_PE_RATIO; break;
+	case FpuType::FSQRT: ratio = VX_CFG_FSQRT_PE_RATIO; break;
+	default: break;
+	}
+	return lanes / std::max<uint32_t>(lanes / ratio, 1);
+}
+
 void FpuUnit::execute(instr_trace_t* trace) {
 	auto& emu = core_->csr_unit();           // CSR/FCSR helpers
 	// Use trace->tmask captured at issue, not the live warp.tmask; divergent
@@ -374,6 +385,14 @@ void FpuUnit::execute(instr_trace_t* trace) {
 	DT(3, this->name() << " execute: op=" << fpu_type << ", " << *trace);
 }
 
+void FpuUnit::on_reset() {
+  // The clock restarts with every launch: an exit cycle of the previous one
+  // would hold its tag slot until the new clock passes it.
+  for (auto& inflight : inflight_)
+    inflight.clear();
+  beats_done_.fill(0);
+}
+
 void FpuUnit::on_tick() {
   bool idle = true;
   auto cur_cycle = SimPlatform::instance().cycles();
@@ -394,6 +413,13 @@ void FpuUnit::on_tick() {
       // pipelines are deeper.
       if (!output.full() && inflight.size() < VX_CFG_FPU_QUEUE_SIZE) {
         auto trace = input.peek();
+        // Fewer units than lanes: the operation holds the input until its last
+        // group of lanes enters, and its result follows that group.
+        if (++beats_done_.at(b) < this->beats_of(trace)) {
+          idle = false;
+          continue;
+        }
+        beats_done_.at(b) = 0;
         this->execute(trace);
         uint32_t delay = this->latency_of(trace);
         output.send(trace, delay);

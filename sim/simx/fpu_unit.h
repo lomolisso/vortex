@@ -24,6 +24,7 @@ public:
   FpuUnit(const SimContext& ctx, const char* name, Core*);
 
 protected:
+  void on_reset() override;
   void on_tick() override;
 
 private:
@@ -32,12 +33,18 @@ private:
 
   uint32_t latency_of(const instr_trace_t* trace) const;
 
+  // Cycles an operation stays at the block's input while its lanes enter the units.
+  uint32_t beats_of(const instr_trace_t* trace) const;
+
   // Result-exit cycles of operations inside the arithmetic pipelines: an
   // operation holds a tag slot from acceptance until its result leaves the
   // datapath, so at most VX_CFG_FPU_QUEUE_SIZE operations overlap however
   // deep the pipelines are. Results exit out of order across the different
   // pipelines, so slots free by exit time, not acceptance order.
   std::array<std::vector<uint64_t>, VX_CFG_NUM_FPU_BLOCKS> inflight_;
+
+  // Lane groups of the operation at each block's input that have entered already.
+  std::array<uint32_t, VX_CFG_NUM_FPU_BLOCKS> beats_done_ = {};
 };
 
 }
