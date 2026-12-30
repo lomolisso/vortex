@@ -306,12 +306,12 @@ int main(int argc, char** argv) {
               "%llu bytes of local memory; %u bytes of shared memory per block\n",
               n, m, kTopK, vec, pattern.c_str(), reps, (unsigned long long)num_cores, (unsigned long long)nw,
               (unsigned long long)nt, (unsigned long long)lmem_cap, smem);
-  const uint64_t need = VX_ISA_EXT_DLMEM | VX_ISA_STD_A | VX_ISA_EXT_L2CACHE;
+  const uint64_t need = VX_ISA_EXT_DLMEM | VX_ISA_STD_A;
   const char* bad_dev = nullptr;
-  if ((isa & need) != need)
-    bad_dev = "the device needs DLMEM, the A extension and an L2";
-  else if (nw * nt != (uint64_t)kBlockThreads)
-    bad_dev = "a block is 1024 threads: the device needs NUM_WARPS x NUM_THREADS = 1024";
+  if ((isa & need) != need || (isa & (VX_ISA_EXT_L2CACHE | VX_ISA_EXT_L3CACHE)) == 0)
+    bad_dev = "the device needs DLMEM, the A extension and a shared cache (L2 or L3)";
+  else if (nt != 32 || nw * nt < (uint64_t)kBlockThreads)
+    bad_dev = "a block is 1024 threads of 32-thread warps";
   else if (num_cores < (uint64_t)kSplits || max_cluster < (uint64_t)kSplits)
     bad_dev = "the device needs 8 cores and a cluster of 8";
   else if (smem > lmem_cap)

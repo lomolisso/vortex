@@ -70,11 +70,13 @@ static inline int calc_percent(uint64_t part, uint64_t total) {
   return (total == 0) ? 0 : (int)std::lround(safe_div((double)part, (double)total) * 100.0);
 }
 
-static inline int calc_ratio(uint64_t misses, uint64_t accesses) {
-  if (accesses == 0)
-    return 0;
-  double miss_rate = safe_div((double)misses, (double)accesses);
-  return (int)std::lround((1.0 - miss_rate) * 100.0);
+// Atomics count as writes on access and as reads on a miss in SimX, and as reads
+// both times in the RTL, so a one-sided rate can have more misses than accesses:
+// it prints n/a. The rate over reads and writes together has no such mismatch.
+static inline std::string hit_rate(uint64_t misses, uint64_t accesses) {
+  if (misses > accesses)
+    return "n/a";
+  return std::to_string(calc_percent(accesses - misses, accesses)) + "%";
 }
 
 static inline int calc_utility(uint64_t useful, uint64_t stalls) {
@@ -483,8 +485,8 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_ICACHE_READS, rep_core, &r), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_ICACHE_MISS_R, rep_core, &m), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_ICACHE_MSHR_ST, rep_core, &st), { return err; });
-        perf_print_core(stream, rep_core, "icache: reads=%" PRIu64 ", miss=%" PRIu64 " (hit=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
-                        r, m, calc_ratio(m, r), st, calc_utility(m, st));
+        perf_print_core(stream, rep_core, "icache: reads=%" PRIu64 ", miss=%" PRIu64 " (hit=%s), mshr_st=%" PRIu64 " (utility=%d%%)",
+                        r, m, hit_rate(m, r).c_str(), st, calc_utility(m, st));
       }
     } else {
       perf_print(stream, "icache: disabled");
@@ -506,8 +508,8 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_DCACHE_EVICTS, rep_core, &ev), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_DCACHE_BANK_ST, rep_core, &bst), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_DCACHE_MSHR_ST, rep_core, &mst), { return err; });
-        perf_print_core(stream, rep_core, "dcache: reqs=%" PRIu64 ", miss_r=%" PRIu64 " (hit=%d%%), miss_w=%" PRIu64 " (hit=%d%%), evicts=%" PRIu64 ", bank_st=%" PRIu64 " (utility=%d%%)",
-                        r + w, mr, calc_ratio(mr, r), mw, calc_ratio(mw, w), ev, bst, calc_utility(r + w, bst));
+        perf_print_core(stream, rep_core, "dcache: reqs=%" PRIu64 " (hit=%s), miss_r=%" PRIu64 " (hit=%s), miss_w=%" PRIu64 " (hit=%s), evicts=%" PRIu64 ", bank_st=%" PRIu64 " (utility=%d%%)",
+                        r + w, hit_rate(mr + mw, r + w).c_str(), mr, hit_rate(mr, r).c_str(), mw, hit_rate(mw, w).c_str(), ev, bst, calc_utility(r + w, bst));
       }
     } else {
       perf_print(stream, "dcache: disabled");
@@ -529,8 +531,8 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_L2CACHE_EVICTS, rep_core, &ev), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_L2CACHE_BANK_ST, rep_core, &bst), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_L2CACHE_MSHR_ST, rep_core, &mst), { return err; });
-        perf_print_core(stream, rep_core, "l2cache: reqs=%" PRIu64 ", miss_r=%" PRIu64 " (hit=%d%%), miss_w=%" PRIu64 " (hit=%d%%), evicts=%" PRIu64,
-                        r + w, mr, calc_ratio(mr, r), mw, calc_ratio(mw, w), ev);
+        perf_print_core(stream, rep_core, "l2cache: reqs=%" PRIu64 " (hit=%s), miss_r=%" PRIu64 " (hit=%s), miss_w=%" PRIu64 " (hit=%s), evicts=%" PRIu64,
+                        r + w, hit_rate(mr + mw, r + w).c_str(), mr, hit_rate(mr, r).c_str(), mw, hit_rate(mw, w).c_str(), ev);
       }
     } else {
       perf_print(stream, "l2cache: disabled");
@@ -547,8 +549,8 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
       CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_L3CACHE_EVICTS, 0, &ev), { return err; });
       CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_L3CACHE_BANK_ST, 0, &bst), { return err; });
       CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_L3CACHE_MSHR_ST, 0, &mst), { return err; });
-      perf_print(stream, "l3cache: reqs=%" PRIu64 ", miss_r=%" PRIu64 " (hit=%d%%), miss_w=%" PRIu64 " (hit=%d%%), evicts=%" PRIu64,
-                 r + w, mr, calc_ratio(mr, r), mw, calc_ratio(mw, w), ev);
+      perf_print(stream, "l3cache: reqs=%" PRIu64 " (hit=%s), miss_r=%" PRIu64 " (hit=%s), miss_w=%" PRIu64 " (hit=%s), evicts=%" PRIu64,
+                 r + w, hit_rate(mr + mw, r + w).c_str(), mr, hit_rate(mr, r).c_str(), mw, hit_rate(mw, w).c_str(), ev);
     } else {
       perf_print(stream, "l3cache: disabled");
     }
@@ -581,8 +583,8 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_TLB_EVICTS,  core_id, &evicts), { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_PTW_WALKS,   core_id, &walks),  { return err; });
         CHECK_ERR(vx_device_mpm_query(hdevice, mpm_class, VX_CSR_MPM_PTW_LATENCY, core_id, &lat),    { return err; });
-        perf_print_core(stream, core_id, "vm: tlb_reads=%" PRIu64 ", hit=%d%%, evicts=%" PRIu64 ", ptw_walks=%" PRIu64 ", ptw_avg_lat=%.2f",
-                        reads, calc_percent(hits, reads), evicts, walks, safe_div((double)lat, (double)walks));
+        perf_print_core(stream, core_id, "vm: tlb_reads=%" PRIu64 ", hit=%s, evicts=%" PRIu64 ", ptw_walks=%" PRIu64 ", ptw_avg_lat=%.2f",
+                        reads, (hits > reads) ? "n/a" : hit_rate(reads - hits, reads).c_str(), evicts, walks, safe_div((double)lat, (double)walks));
       }
     }
     // Global off-chip memory.
@@ -676,17 +678,17 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
 
       double avg_lat = safe_div((double)lat, (double)reads);
       perf_print_core(stream, core_id,
-        "tex: reads=%" PRIu64 ", avg_lat=%.1f cyc, stalls=%" PRIu64 "; tcache: reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%d%%), bank_st=%" PRIu64 " (utility=%d%%)",
-        reads, avg_lat, st, r, mr, calc_ratio(mr, r), bst, calc_utility(r, bst));
+        "tex: reads=%" PRIu64 ", avg_lat=%.1f cyc, stalls=%" PRIu64 "; tcache: reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%s), bank_st=%" PRIu64 " (utility=%d%%)",
+        reads, avg_lat, st, r, mr, hit_rate(mr, r).c_str(), bst, calc_utility(r, bst));
       tot_reads += reads; tot_lat += lat; tot_st += st;
       tcache_tot.reads += r; tcache_tot.miss_r += mr; tcache_tot.bank_st += bst; tcache_tot.mshr_st += mst;
     }
     double tot_avg_lat = safe_div((double)tot_lat, (double)tot_reads);
     perf_print(stream,
       "tex: total_reads=%" PRIu64 ", avg_lat=%.1f cyc, total_stalls=%" PRIu64
-      "; tcache: total_reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%d%%), bank_st=%" PRIu64 " (utility=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
+      "; tcache: total_reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%s), bank_st=%" PRIu64 " (utility=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
       tot_reads, tot_avg_lat, tot_st,
-      tcache_tot.reads, tcache_tot.miss_r, calc_ratio(tcache_tot.miss_r, tcache_tot.reads),
+      tcache_tot.reads, tcache_tot.miss_r, hit_rate(tcache_tot.miss_r, tcache_tot.reads).c_str(),
       tcache_tot.bank_st, calc_utility(tcache_tot.reads, tcache_tot.bank_st),
       tcache_tot.mshr_st, calc_utility(tcache_tot.miss_r, tcache_tot.mshr_st));
   } break;
@@ -711,17 +713,17 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
 
       double avg_lat = safe_div((double)lat, (double)reads);
       perf_print_core(stream, core_id,
-        "raster: reads=%" PRIu64 ", avg_lat=%.1f cyc, stalls=%" PRIu64 "; rcache: reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%d%%), bank_st=%" PRIu64 " (utility=%d%%)",
-        reads, avg_lat, st, r, mr, calc_ratio(mr, r), bst, calc_utility(r, bst));
+        "raster: reads=%" PRIu64 ", avg_lat=%.1f cyc, stalls=%" PRIu64 "; rcache: reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%s), bank_st=%" PRIu64 " (utility=%d%%)",
+        reads, avg_lat, st, r, mr, hit_rate(mr, r).c_str(), bst, calc_utility(r, bst));
       tot_reads += reads; tot_lat += lat; tot_st += st;
       rcache_tot.reads += r; rcache_tot.miss_r += mr; rcache_tot.bank_st += bst; rcache_tot.mshr_st += mst;
     }
     double tot_avg_lat = safe_div((double)tot_lat, (double)tot_reads);
     perf_print(stream,
       "raster: total_reads=%" PRIu64 ", avg_lat=%.1f cyc, total_stalls=%" PRIu64
-      "; rcache: total_reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%d%%), bank_st=%" PRIu64 " (utility=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
+      "; rcache: total_reqs=%" PRIu64 ", miss=%" PRIu64 " (hit=%s), bank_st=%" PRIu64 " (utility=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
       tot_reads, tot_avg_lat, tot_st,
-      rcache_tot.reads, rcache_tot.miss_r, calc_ratio(rcache_tot.miss_r, rcache_tot.reads),
+      rcache_tot.reads, rcache_tot.miss_r, hit_rate(rcache_tot.miss_r, rcache_tot.reads).c_str(),
       rcache_tot.bank_st, calc_utility(rcache_tot.reads, rcache_tot.bank_st),
       rcache_tot.mshr_st, calc_utility(rcache_tot.miss_r, rcache_tot.mshr_st));
   } break;
@@ -750,9 +752,9 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
       double avg_lat = safe_div((double)lat, (double)reads);
       perf_print_core(stream, core_id,
         "om: reads=%" PRIu64 ", writes=%" PRIu64 ", avg_lat=%.1f cyc, stalls=%" PRIu64
-        "; ocache: reqs=%" PRIu64 ", miss_r=%" PRIu64 " (hit=%d%%), miss_w=%" PRIu64 " (hit=%d%%), bank_st=%" PRIu64 " (utility=%d%%)",
+        "; ocache: reqs=%" PRIu64 " (hit=%s), miss_r=%" PRIu64 " (hit=%s), miss_w=%" PRIu64 " (hit=%s), bank_st=%" PRIu64 " (utility=%d%%)",
         reads, writes, avg_lat, st,
-        r + w, mr, calc_ratio(mr, r), mw, calc_ratio(mw, w), bst, calc_utility(r + w, bst));
+        r + w, hit_rate(mr + mw, r + w).c_str(), mr, hit_rate(mr, r).c_str(), mw, hit_rate(mw, w).c_str(), bst, calc_utility(r + w, bst));
       tot_reads += reads; tot_writes += writes; tot_lat += lat; tot_st += st;
       ocache_tot.reads += r; ocache_tot.writes += w;
       ocache_tot.miss_r += mr; ocache_tot.miss_w += mw;
@@ -761,11 +763,12 @@ extern "C" vx_result_t vx_device_dump_perf(vx_device_h hdevice, FILE *stream) {
     double tot_avg_lat = safe_div((double)tot_lat, (double)tot_reads);
     perf_print(stream,
       "om: total_reads=%" PRIu64 ", total_writes=%" PRIu64 ", avg_lat=%.1f cyc, total_stalls=%" PRIu64
-      "; ocache: total_reqs=%" PRIu64 ", miss_r=%" PRIu64 " (hit=%d%%), miss_w=%" PRIu64 " (hit=%d%%), bank_st=%" PRIu64 " (utility=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
+      "; ocache: total_reqs=%" PRIu64 " (hit=%s), miss_r=%" PRIu64 " (hit=%s), miss_w=%" PRIu64 " (hit=%s), bank_st=%" PRIu64 " (utility=%d%%), mshr_st=%" PRIu64 " (utility=%d%%)",
       tot_reads, tot_writes, tot_avg_lat, tot_st,
       ocache_tot.reads + ocache_tot.writes,
-      ocache_tot.miss_r, calc_ratio(ocache_tot.miss_r, ocache_tot.reads),
-      ocache_tot.miss_w, calc_ratio(ocache_tot.miss_w, ocache_tot.writes),
+      hit_rate(ocache_tot.miss_r + ocache_tot.miss_w, ocache_tot.reads + ocache_tot.writes).c_str(),
+      ocache_tot.miss_r, hit_rate(ocache_tot.miss_r, ocache_tot.reads).c_str(),
+      ocache_tot.miss_w, hit_rate(ocache_tot.miss_w, ocache_tot.writes).c_str(),
       ocache_tot.bank_st, calc_utility(ocache_tot.reads + ocache_tot.writes, ocache_tot.bank_st),
       ocache_tot.mshr_st, calc_utility(ocache_tot.miss_r + ocache_tot.miss_w, ocache_tot.mshr_st));
   } break;

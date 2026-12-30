@@ -79,7 +79,7 @@ constexpr double kMaxDiff = 1e-3;
 
 static_assert(kShapeK % kBlockK == 0, "K is a multiple of 128");
 static_assert(kShapeN % 64 == 0, "N is a multiple of the 64-column store box");
-static_assert(kNumGroups >= 1 && kNumSMs == 2, "one cluster of 2 blocks");
+static_assert(kNumGroups >= 1 && kNumSMs >= 2 && kNumSMs % 2 == 0, "whole clusters of 2 blocks");
 
 vx_device_h dev = nullptr;
 vx_queue_h q = nullptr;
@@ -458,14 +458,14 @@ int main(int argc, char** argv) {
               rows_per_group, kNumGroups, M, N, K, kNumSMs, reps, (unsigned long long)seed0,
               negatives ? ", negative controls" : "", (unsigned long long)num_cores, (unsigned long long)nw,
               (unsigned long long)nt, (unsigned long long)lmem_cap, smem);
-  const uint64_t need = VX_ISA_EXT_DLMEM | VX_ISA_STD_A | VX_ISA_EXT_DXA | VX_ISA_EXT_L2CACHE;
+  const uint64_t need = VX_ISA_EXT_DLMEM | VX_ISA_STD_A | VX_ISA_EXT_DXA;
   const char* bad_dev = nullptr;
-  if ((isa & need) != need)
-    bad_dev = "the device needs DLMEM, the A extension, the DXA and an L2";
+  if ((isa & need) != need || (isa & (VX_ISA_EXT_L2CACHE | VX_ISA_EXT_L3CACHE)) == 0)
+    bad_dev = "the device needs DLMEM, the A extension, the DXA and a shared cache (L2 or L3)";
   else if (nt != 32 || nw * nt < kNumThreads)
     bad_dev = "a block is 896 threads of 32-thread warps";
   else if (num_cores < kNumSMs || max_cluster < kNumTMAMulticast)
-    bad_dev = "the device needs 2 cores and a cluster of 2";
+    bad_dev = "the device needs a core per block and a cluster of 2";
   else if (smem > lmem_cap)
     bad_dev = "the shared memory exceeds the local memory of a core";
   if (bad_dev) {
@@ -623,9 +623,11 @@ int main(int argc, char** argv) {
         ok = false;
       }
     }
-    if (smid[0] == smid[1]) {
-      std::printf("Error: rep %d: both blocks report core %u\n", rep, smid[0]);
-      ok = false;
+    for (uint32_t c = 0; c < kNumSMs; c += 2) {
+      if (smid[c] == smid[c + 1]) {
+        std::printf("Error: rep %d: blocks %u and %u of one cluster report core %u\n", rep, c, c + 1, smid[c]);
+        ok = false;
+      }
     }
 
     uint32_t mc_got = 0, tiles = 0;

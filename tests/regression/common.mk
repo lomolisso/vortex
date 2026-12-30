@@ -87,6 +87,9 @@ VX_CP  = $(LLVM_PATH)/bin/llvm-objcopy
 
 VX_CFLAGS += -Wall -Wextra -Wfatal-errors -Werror -Wno-unused-command-line-argument
 VX_CFLAGS += -O3 -mcmodel=medany -fno-rtti -fno-exceptions -nostartfiles -nostdlib -fdata-sections -ffunction-sections
+# As in CUDA, math functions set no errno. Otherwise clang calls libm for every
+# fmaf and sqrtf, and the registers around the call go to the stack in global memory.
+VX_CFLAGS += -fno-math-errno
 VX_CFLAGS += -I$(VORTEX_HOME)/sw/kernel/include -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(SW_COMMON_DIR)
 VX_CFLAGS += -DNDEBUG -D__VORTEX__
 VX_CFLAGS += $(CONFIGS)

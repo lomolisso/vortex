@@ -73,7 +73,10 @@ __VX_CUDA_FP_HD double u2d(uint64_t u) { double d; __builtin_memcpy(&d, &u, 8); 
 // f32-returning intrinsic returns this one.
 constexpr uint32_t F32_NAN = 0x7fffffff;
 
-__VX_CUDA_FP_HD float canon_f32(float r) { return (r != r) ? u2f(F32_NAN) : r; }
+// A bit test: without errno, clang folds (r != r) ? NaN : r into r when r is a
+// square root, which leaves RISC-V's 0x7fc00000.
+__VX_CUDA_FP_HD bool is_nan_f32(float f) { return (f2u(f) & 0x7fffffff) > 0x7f800000; }
+__VX_CUDA_FP_HD float canon_f32(float r) { return u2f(is_nan_f32(r) ? F32_NAN : f2u(r)); }
 
 // f64 NaN results, on every target: the NaN the H100 generates for inf - inf.
 // For a NaN input the H100 returns that NaN quieted; its payload is not kept
@@ -83,7 +86,7 @@ constexpr uint64_t F64_NAN = 0xfff8000000000000ull;
 // A bit test: -ffast-math folds x != x to false.
 __VX_CUDA_FP_HD bool is_nan_f64(double d) { return (d2u(d) << 1) > 0xffe0000000000000ull; }
 
-__VX_CUDA_FP_HD double canon_f64(double r) { return is_nan_f64(r) ? u2d(F64_NAN) : r; }
+__VX_CUDA_FP_HD double canon_f64(double r) { return u2d(is_nan_f64(r) ? F64_NAN : d2u(r)); }
 
 struct fmt_f16  { static constexpr int MB = 10, BIAS = 15;  static constexpr uint32_t SIGN = 0x8000, MAXFIN = 0x7bff, INF = 0x7c00, NAN_ = 0x7fff; };
 struct fmt_bf16 { static constexpr int MB = 7,  BIAS = 127; static constexpr uint32_t SIGN = 0x8000, MAXFIN = 0x7f7f, INF = 0x7f80, NAN_ = 0x7fff; };
@@ -573,7 +576,7 @@ __VX_CUDA_FP_HD float rsqrtf(const float x) { return __frsqrt_rn(x); }
 // Within one ulp of e^x over the whole range (CUDA bounds __expf by
 // 2 + floor(|1.173 x|) ulp).
 __VX_CUDA_FP_HD float __expf(const float x) {
-  if (x != x) return vx_cuda_fp::u2f(vx_cuda_fp::F32_NAN);
+  if (vx_cuda_fp::is_nan_f32(x)) return vx_cuda_fp::u2f(vx_cuda_fp::F32_NAN);
   if (x > 89.0f) return vx_cuda_fp::u2f(0x7f800000);
   if (x < -110.0f) return 0.0f;
   const double zh = (double)x * vx_cuda_fp::LOG2E_HI, zl = (double)x * vx_cuda_fp::LOG2E_LO;
@@ -583,7 +586,7 @@ __VX_CUDA_FP_HD float __expf(const float x) {
 
 // ex2.approx.ftz.f32: subnormal inputs and results flush to zero.
 __VX_CUDA_FP_HD float __vx_ex2_approx(const float x) {
-  if (x != x) return vx_cuda_fp::u2f(vx_cuda_fp::F32_NAN);
+  if (vx_cuda_fp::is_nan_f32(x)) return vx_cuda_fp::u2f(vx_cuda_fp::F32_NAN);
   if ((vx_cuda_fp::f2u(x) & 0x7f800000) == 0) return 1.0f;
   if (x >= 128.0f) return vx_cuda_fp::u2f(0x7f800000);
   if (x < -126.0f) return 0.0f;

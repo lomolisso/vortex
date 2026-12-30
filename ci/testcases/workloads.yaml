@@ -1,0 +1,162 @@
+# The ten kernels of the 2D baseline, each checked against a result computed on
+# the host. `-sm32` cases run the size of the studies on 32 SMs with the 16 MB
+# L2 (2/1/4/2/2 as partitions/GPCs/CPCs/TPCs/SMs): 19 to 64 MB of data where
+# memory is the point. The others run a small size on the smallest shape the
+# kernel fits: 2/1/1/1/2 (2 SMs per GPC) unless its clusters need more SMs in a
+# GPC, 4 for the decoder, 8 for the top-k.
+category: workloads
+defaults:
+  xlen: [64]
+  tier: nightly
+  configs: "-DVX_CFG_H100_ORG_ENABLE -DVX_CFG_L3_ENABLE -DVX_CFG_NUM_WARPS=64 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_EXT_DLMEM_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_MBAR_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
+  touches: [sim/simx, sim/common, sw/kernel, sw/runtime, sw/common, VX_config.toml, VX_types.toml,
+            tests/regression/common.mk]
+tests:
+  - id: matmul
+    app: tk_bf16_gemm
+    drivers: [simx]
+    configs+: &sm4_t "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=1 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=2097152 -DVX_CFG_NUM_BARRIERS=16 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS"
+    touches: &matmul_t [tests/regression/tk_bf16_gemm, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-m 128 -n 256 -k 128 -g 1"
+  # The -target sizes once overfilled the tensor-map unit's queue in SimX; the
+  # smaller ones beside them did not.
+  - id: matmul-target
+    app: tk_bf16_gemm
+    drivers: [simx]
+    configs+: *sm4_t
+    touches: *matmul_t
+    args: "-m 128 -n 512 -k 640 -g 1"
+  - id: matmul-sm32
+    app: tk_bf16_gemm
+    drivers: [simx]
+    configs+: &sm32_t "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=2 -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=16777216 -DVX_CFG_NUM_BARRIERS=16 -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_WGMMA_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DVX_CFG_TCU_H100_ENABLE -DWGMMA_SS"
+    touches: *matmul_t
+    args: "-m 128 -n 8192 -k 1024"
+  - id: deepgemm
+    app: deepgemm_fp8_1d2d
+    drivers: [simx]
+    configs+: *sm4_t
+    touches: &deepgemm_t [tests/regression/deepgemm_fp8_1d2d, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    env: {DG_SHAPE_N: "384", DG_SHAPE_K: "1024", DG_NUM_GROUPS: "2", DG_NUM_SMS: "4"}
+    args: "-m 256 -N"
+  - id: deepgemm-sm32
+    app: deepgemm_fp8_1d2d
+    drivers: [simx]
+    configs+: *sm32_t
+    touches: *deepgemm_t
+    env: {DG_SHAPE_N: "1536", DG_SHAPE_K: "2048", DG_NUM_GROUPS: "8", DG_NUM_SMS: "32"}
+    args: "-m 128 -r 1"
+  - id: flashattention3
+    app: fa3_fwd
+    drivers: [simx]
+    configs+: *sm4_t
+    touches: &flashattention3_t [tests/regression/fa3_fwd, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-a 1 -l 512"
+  - id: flashattention3-sm32
+    app: fa3_fwd
+    drivers: [simx]
+    configs+: *sm32_t
+    touches: *flashattention3_t
+    args: "-b 10 -a 8 -l 256"
+  - id: decoder
+    app: cf_decoder
+    drivers: [simx]
+    configs+: &gpc4 "-DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=1 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=2097152"
+    touches: &decoder_t [tests/regression/cf_decoder, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    env: {CF_LLAMA_HEADS: "4"}
+    args: "-k llama -s 250 -r 1"
+  - id: decoder-sm32
+    app: cf_decoder
+    drivers: [simx]
+    configs+: &sm32 "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=2 -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=16777216"
+    touches: *decoder_t
+    env: {CF_LLAMA_HEADS: "8"}
+    args: "-k llama -s 4096 -r 1"
+  - id: credit
+    app: credit_reduction
+    drivers: [simx]
+    configs+: &sm4 "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=1 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=1 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=2097152"
+    touches: &credit_t [tests/regression/credit_reduction, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-k lars -c 4096 -n 3 -p 2"
+  - id: credit-sm32
+    app: credit_reduction
+    drivers: [simx]
+    configs+: *sm32
+    touches: *credit_t
+    args: "-k lars -c 65536 -n 32 -p 8 -r 1"
+  - id: topk
+    app: hpcops_topk
+    drivers: [simx]
+    configs+: &gpc8 "-DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_PARTITION=1 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=2097152"
+    touches: &topk_t [tests/regression/hpcops_topk, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-n 32770 -r 1"
+  - id: topk-sm32
+    app: hpcops_topk
+    drivers: [simx]
+    configs+: *sm32
+    touches: *topk_t
+    args: "-n 244650 -m 8 -r 1"
+  - id: lbm
+    app: fluidx3d
+    drivers: [simx]
+    configs+: *sm4
+    touches: &lbm_t [tests/regression/fluidx3d, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    env: {LBM_NX: "64", LBM_NY: "8", LBM_NZ: "8"}
+    args: "-s 2"
+  - id: lbm-target
+    app: fluidx3d
+    drivers: [simx]
+    configs+: *sm4
+    touches: *lbm_t
+    env: {LBM_NX: "64", LBM_NY: "16", LBM_NZ: "16"}
+    args: "-s 2"
+  - id: lbm-sm32
+    app: fluidx3d
+    drivers: [simx]
+    configs+: *sm32
+    touches: *lbm_t
+    env: {LBM_NX: "64", LBM_NY: "64", LBM_NZ: "96"}
+    args: "-s 1"
+  # Equal stack offsets of all threads fall on one L2 bank and one DRAM channel
+  # while both are plain address bits: the before/after case of the address hash.
+  - id: lbm-opencl-sm32
+    app: opencl/lbm
+    drivers: [simx]
+    configs+: *sm32
+    touches: [tests/opencl/lbm, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+  - id: bfs
+    app: rodinia_bfs
+    drivers: [simx]
+    configs+: *sm4
+    touches: &bfs_t [tests/regression/rodinia_bfs, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-n 16384"
+  - id: bfs-sm32
+    app: rodinia_bfs
+    drivers: [simx]
+    configs+: *sm32
+    touches: *bfs_t
+    args: "-n 524288"
+  - id: fft
+    app: fft_transpose
+    drivers: [simx]
+    configs+: *sm4
+    touches: &fft_t [tests/regression/fft_transpose, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-r 64 -c 512"
+  - id: fft-sm32
+    app: fft_transpose
+    drivers: [simx]
+    configs+: *sm32
+    touches: *fft_t
+    args: "-r 1024 -c 1024"
+  - id: gups
+    app: gups
+    drivers: [simx]
+    configs+: *sm4
+    touches: &gups_t [tests/regression/gups, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common]
+    args: "-t 16 -b 16 -u 8"
+  - id: gups-sm32
+    app: gups
+    drivers: [simx]
+    configs+: *sm32
+    touches: *gups_t
+    args: "-t 23 -b 64 -u 16"
