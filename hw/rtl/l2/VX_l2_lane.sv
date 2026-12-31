@@ -42,8 +42,8 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     output wire [L2_FENCEW-1:0]     mark_id,
     output wire                     fence_ready,
 
-    // a flush: first no look enters, then all ways are emptied
-    input  wire                     flush_start,
+    // a flush: first no look enters, then all ways are emptied, unless no line
+    // came since that was done last
     input  wire                     flush_stop,
     input  wire                     flush_walk,
     output wire                     drained,        // no line has a miss
@@ -183,10 +183,10 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
                  && ~(| (again_info.smask & bank_full))
                  && (~again_info.data || slot_valid[again_info.out]);
 
-    reg [L2_SETW+L2_WAYW:0] walk_r;
-    wire walk_end = walk_r[L2_SETW+L2_WAYW];
+    reg [L2_SETW+L2_WAYW-1:0] walk_r;
+    reg filled_r;       // a way may hold a line
     `STATIC_ASSERT(`IS_POW2(L2_SETS) && `IS_POW2(L2_WAYS), ("invalid parameter"))
-    wire walk_go = flush_walk && ~walk_end && look_ready && ~no_line && ~(| bank_full)
+    wire walk_go = flush_walk && filled_r && look_ready && ~no_line && ~(| bank_full)
                 && ~fill_go && ~again_go;
 
     // How many ways a miss holds in the set of each head was seen a cycle ago;
@@ -259,12 +259,16 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
         if (walk_go) begin
             walk_r <= walk_r + 1;
         end
-        if (flush_start) begin
-            walk_r <= '0;
+        // No look is in the pipe while a flush walks, so none can miss then.
+        if (out_miss) begin
+            filled_r <= 1'b1;
+        end else if (walk_go && (& walk_r)) begin
+            filled_r <= 1'b0;
         end
         if (reset) begin
-            side_r <= 1'b0;
-            walk_r <= '0;
+            side_r   <= 1'b0;
+            walk_r   <= '0;
+            filled_r <= 1'b0;
         end
     end
 
@@ -287,7 +291,7 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
         end
     end
 
-    wire                      out_valid, out_go, out_wait, out_new, out_evict, ent_freed;
+    wire                      out_valid, out_go, out_wait, out_new, out_miss, out_evict, ent_freed;
     l2_kind_e                 out_kind;
     wire [L2_SETW-1:0]        out_set;
     wire [L2_WAYW-1:0]        out_way;
@@ -332,6 +336,7 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
         .out_addr   (out_addr),
         `UNUSED_PIN (out_home),
         .out_new    (out_new),
+        .out_miss   (out_miss),
         .out_evict  (out_evict),
         .out_dirty  (out_dirty),
         .evict_addr (victim_addr),
@@ -765,6 +770,6 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     end
 
     assign drained = (ents_r == '0);
-    assign walked  = walk_end && (lines_r == '0);
+    assign walked  = ~filled_r && (lines_r == '0);
 
 endmodule

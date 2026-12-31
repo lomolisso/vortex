@@ -455,8 +455,6 @@ bool L2Slice::fence(uint32_t i) {
     if (flush_ == IDLE && flush_next_ == IDLE) {
       flush_next_ = DRAIN;
       flush_owner_ = i;
-      for (auto& l : lanes_)
-        l.walk = 0;
     }
     return false;
   }
@@ -482,9 +480,8 @@ bool L2Slice::fence(uint32_t i) {
 // A look counts as an entry until it is known to need none, and a walk as a
 // line, so these counts cover the pipe too.
 void L2Slice::flush() {
-  uint32_t all = config_.sets * config_.ways;
   bool drained = std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane& l) { return l.now.ents == 0; });
-  bool walked  = std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane& l) { return l.walk == all && l.now.lines == 0; });
+  bool walked  = std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane& l) { return !l.filled && l.now.lines == 0; });
   flush_next_ = (flush_ == DRAIN && drained) ? WALKING : (flush_ == WALKING && walked && unacked_ == 0) ? FLUSHED : flush_;
   if (flush_next_ == WALKING) {
     for (auto& lane : lanes_)
@@ -548,7 +545,7 @@ bool L2Slice::admit_again(Lane& lane) {
 }
 
 bool L2Slice::admit_walk(Lane& lane, bool ready) {
-  if (flush_ != WALKING || lane.walk == config_.sets * config_.ways || !ready || lane.now.lines >= int(config_.lines))
+  if (flush_ != WALKING || !lane.filled || !ready || lane.now.lines >= int(config_.lines))
     return false;
   for (uint32_t s = 0; s < SECTORS; ++s) {
     if (lane.now.bank[s] >= int(config_.bank_queue))
@@ -558,7 +555,10 @@ bool L2Slice::admit_walk(Lane& lane, bool ready) {
   op.look.kind = L2Decide::WALK;
   op.look.set  = lane.walk / config_.ways;
   op.look.way  = lane.walk % config_.ways;
-  ++lane.walk;
+  if (++lane.walk == config_.sets * config_.ways) {
+    lane.walk = 0;
+    lane.filled = false;
+  }
   ++lane.next.lines;
   for (auto& n : lane.next.bank)
     ++n;
@@ -807,6 +807,7 @@ void L2Slice::decide(uint32_t l) {
       lane.line_new = true;
     }
     lane.tag_new = r.miss;
+    lane.filled |= r.miss;
 
     bool fill = (kind == L2Decide::FILL);
     bool acts = fill || (r.go && (op.look.store || op.reply == WITH_DATA));

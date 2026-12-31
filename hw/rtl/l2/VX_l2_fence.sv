@@ -42,7 +42,6 @@ module VX_l2_fence import VX_noc_pkg::*, VX_l2_pkg::*; #(
     input  wire [N-1:0]                 coherent,       // copies elsewhere are gone
     input  wire [L2_IOS-1:0]            io_busy,
 
-    output wire                         flush_start,
     output wire                         flush_stop,
     output wire                         flush_walk,
     input  wire [N-1:0]                 drained,
@@ -191,7 +190,6 @@ module VX_l2_fence import VX_noc_pkg::*, VX_l2_pkg::*; #(
         end
     end
 
-    assign flush_start = (flush == IDLE) && (| starts);
     assign flush_stop  = (flush == DRAIN) || (flush == WALKING);
     assign flush_walk  = (flush == WALKING);
     `UNUSED_VAR (self)

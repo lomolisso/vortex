@@ -71,6 +71,7 @@ module VX_l2_decide import VX_noc_pkg::*, VX_l2_pkg::*; #(
     output wire [NOC_ADDR_WIDTH-1:0] out_addr,   // of a look
     output wire [HOMEW-1:0]          out_home,
     output wire                      out_new,    // takes an entry
+    output wire                      out_miss,   // puts its line into a way
     output wire                      out_evict,
     output wire [NOC_SECTORS-1:0]    out_dirty,
 
@@ -592,6 +593,7 @@ module VX_l2_decide import VX_noc_pkg::*, VX_l2_pkg::*; #(
     assign out_addr  = d2.addr;
     assign out_home  = d2.home;
     assign out_new   = enters;
+    assign out_miss  = miss;
     assign out_evict = (miss && (| victim_dirty)) || (walk && (| dirty));
     assign out_dirty = walk ? dirty : victim_dirty;
 

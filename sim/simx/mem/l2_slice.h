@@ -175,6 +175,7 @@ private:
     uint32_t tags_new = 0;              // tags that wait for their write
     bool     tag_new = false, tag_used = false, tag_gap = false;
     uint32_t walk = 0;
+    bool     filled = false;            // a way may hold a line: a flush has to walk
     Books    now, next, back;           // back: booked in vain
     bool idle() const;
   };

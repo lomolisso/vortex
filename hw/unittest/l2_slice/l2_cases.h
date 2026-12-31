@@ -696,6 +696,77 @@ inline void run_next_program(Slice& s, Report& rep, uint64_t seed) {
   flush_and_compare(s, b, {});
 }
 
+// A flush walks over the ways only if a line came in since the last one did.
+inline void run_flush_again(Slice& s, Report& rep, uint64_t seed) {
+  Bench b(s, rep, seed);
+  Lines lines(s, seed);
+  auto flush = [&](const std::string& what, bool nothing) {
+    rep.where = "flush " + what;
+    Counts before = b.count;
+    bool ok = flush_and_compare(s, b, {});
+    Counts c = b.count - before;
+    // One that finds nothing goes through the queues and the tag pipe only.
+    if (nothing)
+      rep.check(c.cycles <= 64 && c.mem_wr == 0, "took " + std::to_string(c.cycles) + " cycles and wrote " + std::to_string(c.mem_wr) + " bytes");
+    std::printf("flush %-42s %6llu cycles, %llu bytes written\n", what.c_str(), (unsigned long long)c.cycles, (unsigned long long)c.mem_wr);
+    return ok;
+  };
+  auto one = [&](uint32_t op, uint64_t line, uint32_t bytes, bool no_keep) {
+    ListGen g(s);
+    auto& p = g.add(XBAR, op, line, 1);
+    p.a.hdr.hint = no_keep;
+    if (bytes)
+      p.a.mask = byte_mask(1, BYTES_RUN, 0, bytes - 1);
+    return b.run(g);
+  };
+  if (!flush("after reset", true))
+    return;
+
+  struct First { const char* name; uint32_t op, bytes; bool no_keep; };
+  for (auto& f : std::vector<First>{{"a read", RD, 0, false}, {"a read that is not kept", RD, 0, true}, {"a store of a sector", WR, 0, false},
+                                    {"a store of a word", WR, 4, false}, {"a store that is not kept", WR, 0, true}, {"an atomic", AT, 4, false}}) {
+    uint64_t line = lines.fresh();
+    std::string name = f.name;
+    if (!one(f.op, line, f.bytes, f.no_keep) || !flush("after " + name, false) || !flush("right behind", true) || !flush("and once more", true))
+      return;
+    b.host_write(line);
+    rep.where = "after a flush of " + name;
+    if (!one(RD, line, 0, false) || !flush("after its line was read again", false))
+      return;
+  }
+
+  // More lines than fit, so that every way is in use.
+  ListGen all(s);
+  auto many = lines.some(2 * s.sets() * s.ways());
+  for (uint32_t n = 0; n < many.size(); ++n)
+    all.add(n % 2, (n % 3) ? WR : RD, many[n], 1u << (n % 4));
+  if (!b.run(all) || !flush("of a full slice", false) || !flush("right behind it", true))
+    return;
+  ListGen reads(s);
+  for (uint32_t n = many.size() - 64; n < many.size(); ++n) {
+    b.host_write(many[n]);
+    reads.add(XBAR, RD, many[n], 15);
+  }
+  rep.where = "after the flush of a full slice";
+  if (!b.run(reads) || !flush("after a few reads", false))
+    return;
+
+  // The first misses come straight behind a flush, and from the other side at
+  // any time of it.
+  for (uint32_t n = 0; n < 8; ++n) {
+    ListGen g(s);
+    for (uint32_t i = 0; i < n; ++i)
+      g.add(XBAR, WR, lines.fresh(), 1);
+    g.add(XBAR, FLUSH, 0, 0);
+    g.add(XBAR, WR, lines.fresh(), 1);
+    for (uint32_t i = 0; i < 40 * (n / 4); ++i)
+      g.add(LINK, WR, lines.fresh(), 1);
+    rep.where = "stores behind a flush";
+    if (!b.run(g) || !flush("after stores straight behind one", false) || !flush("right behind that", true))
+      return;
+  }
+}
+
 // A read waits for one sector while another of its sectors is there: what
 // comes later to the one that is there has to wait behind it.
 inline void run_behind_waiting(Slice& s, Report& rep, uint64_t seed) {
@@ -1457,6 +1528,7 @@ inline void run_all(Slice& s, Report& rep, uint64_t seed) {
   run_latency(s, rep);
   run_locks(s, rep, seed);
   run_next_program(s, rep, seed);
+  run_flush_again(s, rep, seed);
   run_blocked_link(s, rep, seed);
   run_behind_waiting(s, rep, seed);
   run_behind_store(s, rep, seed);

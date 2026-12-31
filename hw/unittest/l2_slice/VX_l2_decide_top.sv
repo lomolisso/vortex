@@ -76,6 +76,7 @@ module VX_l2_decide_top import VX_noc_pkg::*, VX_l2_pkg::*; #(
     ) decide (
         .in_kind  (l2_kind_e'(in_kind)),
         .cand_set (cand_set_r),
+        `UNUSED_PIN (out_miss),
         `UNUSED_PIN (tag_reads),
         `UNUSED_PIN (tag_writes),
         .*

@@ -209,7 +209,7 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
 
     wire [N-1:0]                  mark_valid, coherent, drained, walked;
     wire [N-1:0][L2_FENCEW-1:0]   mark_id;
-    wire                          flush_start, flush_stop, flush_walk, all_acked;
+    wire                          flush_stop, flush_walk, all_acked;
     wire [1:0][L2_FENCES-1:0]     fence_answer_valid, fence_answer_taken;
     l2_answer_t [L2_FENCES-1:0]   fence_answer;
 
@@ -230,7 +230,6 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
         .pass_id      (mark_id),
         .coherent     (coherent),
         .io_busy      (io_busy),
-        .flush_start  (flush_start),
         .flush_stop   (flush_stop),
         .flush_walk   (flush_walk),
         .drained      (drained),
@@ -277,7 +276,6 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
             .mark_valid    (mark_valid[l]),
             .mark_id       (mark_id[l]),
             .fence_ready   (coherent[l]),
-            .flush_start   (flush_start),
             .flush_stop    (flush_stop),
             .flush_walk    (flush_walk),
             .drained       (drained[l]),
