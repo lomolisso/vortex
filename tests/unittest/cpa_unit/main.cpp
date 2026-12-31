@@ -17,10 +17,11 @@
 // cycle) and a sink ticking after it records its write requests, unlocks and
 // the registered status the slice sees.
 //
-// Timing: a response's lanes land in its cycle T and leave as one write
-// packet at T+1, the lowest (slot, pid) first; an ack in cycle T makes its
-// FIFO entry poppable at T+1, the head pops one entry per cycle, and the slot
-// frees in the status the slice sees at T+1; the FIFO full (8 entries), the
+// Timing: a response's lanes land in its cycle T, are chosen and read from the
+// slot memories at T+1, the lowest (slot, pid) first, and leave as one write
+// packet at T+2; an ack in cycle T completes its slot at T+1, whose FIFO entry
+// is poppable at T+2, the head pops one entry per cycle, and the slot frees in
+// the status the slice sees at T+2; the FIFO full (8 entries), the
 // group boundaries full (8) and the pending arrive show the same way; a
 // wait_group satisfied in cycle T unlocks its warp at T+1 in the scheduler,
 // one warp a cycle, lowest first; an arrive leaves only after the head passed
@@ -250,7 +251,7 @@ uint32_t all_lanes() { return (L >= 32) ? ~0u : ((1u << L) - 1); }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-// A response lands in its cycle and leaves at +1; landed lanes go lowest
+// A response lands in its cycle and leaves at +2; landed lanes go lowest
 // (slot, pid) first, one packet a cycle, the zero fill in the packet.
 void test_write_timing() {
   Rig& r = rig("wt");
@@ -264,7 +265,7 @@ void test_write_timing() {
   auto& q = r.sink->reqs;
   CHECK(q.size() == 3);
   if (q.size() != 3) return;
-  // The unit offers slot 3 lane 0 from cycle 6 and holds it; at 8 the port
+  // The unit offers slot 3 lane 0 from cycle 7 and holds it; at 8 the port
   // takes it; slot 1 (lower) goes next although it landed later.
   CHECK(q[0].first == 8 && q[0].second.tag == 3 && lane_mask(q[0].second) == 0x1);
   CHECK(q[1].first == 9 && q[1].second.tag == 1 && lane_mask(q[1].second) == 0x1);
@@ -279,22 +280,22 @@ void test_write_timing() {
     uint8_t want = (k < 5) ? uint8_t(0x10 + 0 + k) : 0;
     CHECK((*w.data.at(0))[off + k] == want);
   }
-  std::printf("write timing: land at T, write at T+1, lowest slot first, zero fill in the packet\n");
+  std::printf("write timing: land at T, write at T+2, lowest slot first, zero fill in the packet\n");
 }
 
-// Without back-pressure: a response landing in T is written at T+1.
+// Without back-pressure: a response landing in T is written at T+2.
 void test_write_latency() {
   Rig& r = rig("wl");
   r.at(1, [&] { r.drv->IssueOut.send(copy(0, 0, 4, all_lanes() & 0x5), 0); });
   r.at(4, [&] { r.drv->RspOut.send(rsp(0, 0, all_lanes() & 0x5), 0); });
   r.run(8);
   CHECK(r.sink->reqs.size() == 1);
-  CHECK(r.req_cycle(0) == 5);
-  std::printf("write latency: 1 cycle\n");
+  CHECK(r.req_cycle(0) == 6);
+  std::printf("write latency: 2 cycles\n");
 }
 
 // Acks out of order: the head waits for its own entry, then pops one entry a
-// cycle; each slot frees in the status at ack+1.
+// cycle; each slot frees in the status at ack+2.
 void test_ooo_acks() {
   Rig& r = rig("ooo");
   r.at(1, [&] { r.drv->IssueOut.send(copy(1, 0, 8, 0x1), 0); });
@@ -307,17 +308,17 @@ void test_ooo_acks() {
   auto st = [&](uint64_t c) { return r.sink->status_at(c); };
   CHECK(st(2).free_slots == free_but({0}));
   CHECK(st(3).free_slots == free_but({0, 1}));
-  CHECK(st(11).free_slots.test(1) && !st(10).free_slots.test(1));  // slot 1 free at ack+1
-  CHECK(st(15).free_slots.test(0) && !st(14).free_slots.test(0));
-  // Entry 0 pops at 15, entry 1 at 16: the boundary at 2 is passed at 16, the
-  // wait is satisfied at 17 on the registered head, pulses at 18 and the
-  // scheduler takes it at 19.
+  CHECK(st(12).free_slots.test(1) && !st(11).free_slots.test(1));  // slot 1 free at ack+2
+  CHECK(st(16).free_slots.test(0) && !st(15).free_slots.test(0));
+  // Entry 0 pops at 16, entry 1 at 17: the boundary at 2 is passed at 17, the
+  // wait is satisfied at 18 on the registered head, pulses at 19 and the
+  // scheduler takes it at 20.
   CHECK(r.sink->unlocks.size() == 1);
   if (!r.sink->unlocks.empty()) {
     CHECK(r.sink->unlocks[0].second == 1);
-    CHECK(r.sink->unlocks[0].first == 19);
+    CHECK(r.sink->unlocks[0].first == 20);
   }
-  std::printf("out-of-order acks: in-order pops, slot free at ack+1, the wait's unlock 3 cycles after the pop\n");
+  std::printf("out-of-order acks: in-order pops, slot free at ack+2, the wait's unlock 3 cycles after the pop\n");
 }
 
 // The FIFO (8 entries) or the slots fill, and 8 boundaries beyond the head,
@@ -351,14 +352,14 @@ void test_full_flags() {
   r.run(30);
   auto st = [&](uint64_t c) { return r.sink->status_at(c); };
   CHECK(!st(1 + CpaUnit::GROUPS).groups_full.test(3) && st(2 + CpaUnit::GROUPS).groups_full.test(3));
-  // The pop at 21 drops every boundary; the status clears at 22.
-  CHECK(st(21).groups_full.test(3) && !st(22).groups_full.test(3));
+  // The pop at 22 drops every boundary; the status clears at 23.
+  CHECK(st(22).groups_full.test(3) && !st(23).groups_full.test(3));
   CHECK(r.sink->unlocks.size() == 3);
   if (r.sink->unlocks.size() == 3) {
     CHECK(r.sink->unlocks[0].first == 15 && r.sink->unlocks[0].second == 2);
     CHECK(r.sink->unlocks[1].first == 16 && r.sink->unlocks[1].second == 1);
-    // Satisfied at 22 on the registered head.
-    CHECK(r.sink->unlocks[2].first == 24 && r.sink->unlocks[2].second == 3);
+    // Satisfied at 23 on the registered head.
+    CHECK(r.sink->unlocks[2].first == 25 && r.sink->unlocks[2].second == 3);
   }
   std::printf("full flags: FIFO, slots and boundaries full at +1; waits unlock at satisfied+2\n");
 }
@@ -377,9 +378,9 @@ void test_unlock_order() {
   r.run(20);
   CHECK(r.sink->unlocks.size() == 2);
   if (r.sink->unlocks.size() == 2) {
-    // Both entries pop at 11, both waits are satisfied at 12.
-    CHECK(r.sink->unlocks[0].first == 14 && r.sink->unlocks[0].second == 1);
-    CHECK(r.sink->unlocks[1].first == 15 && r.sink->unlocks[1].second == 3);
+    // Both entries pop at 12, both waits are satisfied at 13.
+    CHECK(r.sink->unlocks[0].first == 15 && r.sink->unlocks[0].second == 1);
+    CHECK(r.sink->unlocks[1].first == 16 && r.sink->unlocks[1].second == 3);
   }
   std::printf("unlock order: one warp a cycle, lowest first\n");
 }
@@ -396,13 +397,13 @@ void test_arrive_after_data() {
   r.at(9, [&] { r.drv->AckOut.send(ack(0, 0x1), 0); });
   r.run(20);
   auto& q = r.sink->reqs;
-  // Warp 2's arrive has no copy before it: it goes at 4. The write at 6;
-  // warp 1's arrive after the pop at 10, at 11.
+  // Warp 2's arrive has no copy before it: it is chosen at 4 and goes at 5.
+  // The write at 7; warp 1's arrive after the pop at 11, at 13.
   CHECK(q.size() == 3);
   if (q.size() == 3) {
-    CHECK(q[0].first == 4 && q[0].second.op == MemOp::MBAR_ARRIVE && q[0].second.tag == CpaUnit::ARRIVE_TAG);
-    CHECK(q[1].first == 6 && q[1].second.op == MemOp::ST);
-    CHECK(q[2].first == 11 && q[2].second.op == MemOp::MBAR_COMPLETE_TX);
+    CHECK(q[0].first == 5 && q[0].second.op == MemOp::MBAR_ARRIVE && q[0].second.tag == CpaUnit::ARRIVE_TAG);
+    CHECK(q[1].first == 7 && q[1].second.op == MemOp::ST);
+    CHECK(q[2].first == 13 && q[2].second.op == MemOp::MBAR_COMPLETE_TX);
     CHECK(lane_mask(q[2].second) == (all_lanes() & 0x3) && q[2].second.addrs.at(0) == mbar);
     uint64_t v = 0;
     std::memcpy(&v, q[2].second.data.at(0)->data() + (mbar % BLK), 8);
@@ -410,8 +411,8 @@ void test_arrive_after_data() {
   }
   auto st = [&](uint64_t c) { return r.sink->status_at(c); };
   CHECK(!st(2).arrive_pending.test(1) && st(3).arrive_pending.test(1));
-  CHECK(st(11).arrive_pending.test(1) && !st(12).arrive_pending.test(1));
-  CHECK(st(4).arrive_pending.test(2) && !st(5).arrive_pending.test(2));
+  CHECK(st(13).arrive_pending.test(1) && !st(14).arrive_pending.test(1));
+  CHECK(st(5).arrive_pending.test(2) && !st(6).arrive_pending.test(2));
   std::printf("arrive: after the head passes its tail, behind landed data, pending until sent\n");
 }
 
@@ -507,10 +508,10 @@ void test_pids() {
   auto& q = r.sink->reqs;
   CHECK(q.size() == 2);
   if (q.size() == 2) {
-    CHECK(q[0].first == 4 && q[0].second.addrs.at(0) == LMEM + 0x100);
-    CHECK(q[1].first == 5 && q[1].second.addrs.at(0) == LMEM + 0x100 + L * 8);
+    CHECK(q[0].first == 5 && q[0].second.addrs.at(0) == LMEM + 0x100);
+    CHECK(q[1].first == 6 && q[1].second.addrs.at(0) == LMEM + 0x100 + L * 8);
   }
-  CHECK(!r.sink->status_at(9).free_slots.test(2) && r.sink->status_at(10).free_slots.test(2));
+  CHECK(!r.sink->status_at(10).free_slots.test(2) && r.sink->status_at(11).free_slots.test(2));
 
   // A uop issued as two packets: the first takes the slot and the FIFO entry,
   // the second fills them; acks of the first packet's lanes alone leave the
@@ -532,11 +533,11 @@ void test_pids() {
   m.at(16, [&] { m.drv->AckOut.send(ack(3, all_lanes()), 0); });
   m.run(26);
   CHECK(m.sink->status_at(3).free_slots == free_but({3}));
-  CHECK(!m.sink->status_at(16).free_slots.test(3) && m.sink->status_at(17).free_slots.test(3));
+  CHECK(!m.sink->status_at(17).free_slots.test(3) && m.sink->status_at(18).free_slots.test(3));
   CHECK(m.sink->unlocks.size() == 1);
   if (!m.sink->unlocks.empty()) {
-    // the entry pops at 17, the wait is satisfied at 18 and reaches the scheduler at 20
-    CHECK(m.sink->unlocks[0].first == 20 && m.sink->unlocks[0].second == 1);
+    // the entry pops at 18, the wait is satisfied at 19 and reaches the scheduler at 21
+    CHECK(m.sink->unlocks[0].first == 21 && m.sink->unlocks[0].second == 1);
   }
   std::printf("pids: per packet, lowest pid first; the slot frees with its last lane; a uop's packets share one slot and entry\n");
 }

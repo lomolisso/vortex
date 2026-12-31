@@ -18,10 +18,12 @@
 
 // cp.async completion for the warps of one LSU block.
 //
-// A copy uop takes a slot at its first packet; the slot keeps each lane's
-// destination and src-size, lands the lane's global data when its response
-// arrives (always accepted, so the shared LSU response path never waits on
-// the local memory), and counts the lane writes not yet acknowledged. Per
+// A copy uop takes a slot at its first packet. One memory keeps each lane's
+// destination and src-size, another the lane's global data, written when its
+// response arrives (always accepted, so the shared LSU response path never
+// waits on the local memory); the slot counts the lane writes not yet
+// acknowledged. Both memories have one read and one write port; they are read
+// when lanes leave, which is also where the zero fill above the src-size is. Per
 // warp, the uops form an in-order FIFO of CPA_DEPTH entries; the head pops one
 // completed entry per cycle. commit_group records the FIFO tail as a group
 // boundary (CPA_GROUPS per warp); wait_group N releases its warp once at most
@@ -38,8 +40,15 @@
 // goes first because a warp holds at most one, while its copies can keep the
 // writer busy for as long as it issues them.
 //
-// A store ack at T makes its entry poppable at T+1; a satisfied wait at T
-// pulses the unlock at T+1, one warp per cycle, lowest first. A warp is idle
+// A request takes two cycles: it is chosen on the registered landed lanes and
+// reads the memories, then stands on the port with their output. Lanes landing
+// at T are presented at T+2 at the earliest; the port still gets one a cycle.
+//
+// A store ack at T updates its slot's count; the registered count completes
+// the slot at T+1, so that the count's adder and the search for its FIFO entry
+// are in different cycles; the entry pops and the slot is free at T+2. A
+// satisfied wait at T pulses the unlock at T+1, one warp per cycle, lowest
+// first. A warp is idle
 // when its FIFO is empty, it has no arrive pending and no arrive of the unit
 // is still in the local memory: only then may it exit.
 //
@@ -102,6 +111,8 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
     localparam TAG_ID_W = LSU_TAG_WIDTH - UUID_WIDTH;
     localparam SLOTS    = CPA_SLOTS;
     localparam LMEM_AW  = LMEM_LOG - 3;
+    localparam ROW_W    = SLOT_W + PID_BITS;
+    localparam AROW_W   = NW_WIDTH + PID_BITS;
     localparam [TAG_ID_W-1:0] ARRIVE_TAG = '1;
 
     `STATIC_ASSERT (SLOTS < (1 << TAG_ID_W), ("cp.async slots must leave the arrive tag free"))
@@ -122,9 +133,6 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
     reg [ENT_W-1:0]              slot_ent_r   [SLOTS];
     reg [CNT_W-1:0]              slot_cnt_r   [SLOTS];
 
-    reg [LMEM_LOG-1:0]           tbl_addr_r   [SLOTS][NUM_PIDS][NUM_LANES];
-    reg [3:0]                    tbl_ss_r     [SLOTS][NUM_PIDS][NUM_LANES];
-    reg [63:0]                   tbl_data_r   [SLOTS][NUM_PIDS][NUM_LANES];
     reg [NUM_LANES-1:0]          tbl_landed_r [SLOTS][NUM_PIDS];
 
     reg [SEQ_W-1:0]              head_r       [NW];
@@ -142,7 +150,6 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
     reg [NW-1:0]                 arr_valid_r, arr_closed_r, arr_noinc_r, arr_rdy_r;
     reg [SEQ_W-1:0]              arr_tail_r   [NW];
     reg [NUM_PIDS-1:0][NUM_LANES-1:0] arr_mask_r [NW];
-    reg [LMEM_AW-1:0]            arr_addr_r   [NW][NUM_PIDS][NUM_LANES];
 
     reg                          unlock_valid_r;
     reg [NW_WIDTH-1:0]           unlock_wid_r;
@@ -213,7 +220,7 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
     wire [LCNT_W-1:0] iss_lanes = lane_count(iss_tmask);
 
     // ---------------------------------------------------------------------
-    // Local-memory requests: landed data first, then arrives
+    // Local-memory requests, first stage: choose one, an arrive before landed data
 
     wire [SLOTS*NUM_PIDS-1:0] landed_any;
     for (genvar s = 0; s < SLOTS; ++s) begin : g_landed_s
@@ -259,51 +266,123 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
         `UNUSED_PIN (valid_out)
     );
 
-    // The adapter takes a packet's lanes as their outputs free up, so a request
-    // stays as presented until it is taken.
-    reg                 hold_r, hold_arr_r;
-    reg [SLOT_W-1:0]    hold_slot_r;
-    reg [PID_W-1:0]     hold_pid_r;
-    reg [NW_WIDTH-1:0]  hold_wid_r;
-    reg [NUM_LANES-1:0] hold_mask_r;
+    // Second stage: the request on the port, stable until taken. The adapter
+    // takes a packet's lanes as their outputs free up.
+    reg                  req_valid_r, req_arrive_r;
+    reg                  req_first_r, req_last_r; // first cycle on the port; the arrive's last packet
+    reg                  req_noinc_r, req_size8_r;
+    reg [SLOT_W-1:0]     req_slot_r;
+    reg [NW_WIDTH-1:0]   req_wid_r;
+    reg [NUM_LANES-1:0]  req_mask_r;
 
-    wire send_arrive = hold_r ? hold_arr_r : f_ar_valid;
-    wire [SLOT_W-1:0]   wr_slot = hold_r ? hold_slot_r : f_wr_slot;
-    wire [PID_W-1:0]    wr_pid  = hold_r ? hold_pid_r : f_wr_pid;
-    wire [NW_WIDTH-1:0] ar_wid  = hold_r ? hold_wid_r : f_ar_wid;
-    wire [PID_W-1:0]    ar_pid  = hold_r ? hold_pid_r : f_ar_pid;
-    wire [NUM_LANES-1:0] wr_mask = hold_r ? hold_mask_r : tbl_landed_r[f_wr_slot][f_wr_pid];
+    wire load    = ~req_valid_r || lmem_if.req_ready;
+    wire wr_load = load && f_wr_valid && ~f_ar_valid;
+    wire ar_load = load && f_ar_valid;
+    wire [NUM_LANES-1:0] f_wr_mask = tbl_landed_r[f_wr_slot][f_wr_pid];
+    wire [NUM_LANES-1:0] f_ar_mask = arr_mask_r[f_ar_wid][f_ar_pid];
+    wire f_ar_last = (arr_mask_r[f_ar_wid] == ((NUM_PIDS*NUM_LANES)'(f_ar_mask) << (f_ar_pid * NUM_LANES)));
+
+    // A row is read after its issue wrote it, so these never meet a write.
+    wire [NUM_LANES-1:0][LMEM_LOG-1:0] q_dst;
+    wire [NUM_LANES-1:0][3:0]          q_ss;
+    VX_ram #(
+        .DATAW (NUM_LANES * (LMEM_LOG + 4)),
+        .SIZE  (1 << ROW_W)
+    ) dst_ram (
+        .clk   (clk),
+        .reset (reset),
+        .read  (wr_load),
+        .raddr (ROW_W'(f_wr_sp)),
+        `UNUSED_PIN (rd_ready),
+        .rdata ({q_ss, q_dst}),
+        .write (copy_fire),
+        .wmask (1'b1),
+        .waddr (ROW_W'({cur_slot, iss_pid} >> (PID_W - PID_BITS))),
+        .wdata ({iss_ss, iss_addr}),
+        `UNUSED_PIN (wr_ready)
+    );
+
+    wire [NUM_LANES-1:0][LMEM_AW-1:0] iss_mbar, q_mbar;
+    for (genvar j = 0; j < NUM_LANES; ++j) begin : g_iss_mbar
+        assign iss_mbar[j] = iss_addr[j][LMEM_LOG-1:3];
+    end
+    VX_ram #(
+        .DATAW (NUM_LANES * LMEM_AW),
+        .SIZE  (1 << AROW_W)
+    ) mbar_ram (
+        .clk   (clk),
+        .reset (reset),
+        .read  (ar_load),
+        .raddr (AROW_W'({f_ar_wid, f_ar_pid} >> (PID_W - PID_BITS))),
+        `UNUSED_PIN (rd_ready),
+        .rdata (q_mbar),
+        .write (iss_fire && is_arrive),
+        .wmask (1'b1),
+        .waddr (AROW_W'({iss_wid, iss_pid} >> (PID_W - PID_BITS))),
+        .wdata (iss_mbar),
+        `UNUSED_PIN (wr_ready)
+    );
+
+    // A bank per lane: other lanes of a packet can land while its first ones
+    // are read, but a lane lands once and is read after that.
+    wire [NUM_LANES-1:0]            land, take;
+    wire [NUM_LANES-1:0][ROW_W-1:0] land_row, take_row;
+    wire [NUM_LANES-1:0][63:0]      land_data, q_data;
+    for (genvar j = 0; j < NUM_LANES; ++j) begin : g_data_ports
+        assign land[j]      = rsp_valid && rsp_mask[j];
+        assign land_row[j]  = ROW_W'({rsp_slot, rsp_pid} >> (PID_W - PID_BITS));
+        assign land_data[j] = rsp_data[j] >> {rsp_align[j], 3'b000};
+        assign take[j]      = wr_load && f_wr_mask[j];
+        assign take_row[j]  = ROW_W'(f_wr_sp);
+    end
+    VX_ram #(
+        .DATAW (64),
+        .SIZE  (1 << ROW_W),
+        .BANKS (NUM_LANES)
+    ) data_ram (
+        .clk   (clk),
+        .reset (reset),
+        .read  (take),
+        .raddr (take_row),
+        `UNUSED_PIN (rd_ready),
+        .rdata (q_data),
+        .write (land),
+        .wmask ({NUM_LANES{1'b1}}),
+        .waddr (land_row),
+        .wdata (land_data),
+        `UNUSED_PIN (wr_ready)
+    );
 
     mem_bus_attr_t arr_attr;
     always @(*) begin
         arr_attr = '0;
         arr_attr.amo.amo_valid = 1'b1;
-        arr_attr.amo.amo_op    = arr_noinc_r[ar_wid] ? AMO_OP_MBAR_ARRIVE : AMO_OP_MBAR_COMPLETE_TX;
+        arr_attr.amo.amo_op    = req_noinc_r ? AMO_OP_MBAR_ARRIVE : AMO_OP_MBAR_COMPLETE_TX;
     end
 
-    wire wr_size8 = slot_size8_r[wr_slot];
     for (genvar j = 0; j < NUM_LANES; ++j) begin : g_req
-        wire [LMEM_LOG-1:0] dst = tbl_addr_r[wr_slot][wr_pid][j];
-        wire [63:0] wdata = (~wr_size8 && dst[2]) ? {tbl_data_r[wr_slot][wr_pid][j][31:0], 32'h0}
-                                                  : tbl_data_r[wr_slot][wr_pid][j];
-        wire [7:0] wbe = wr_size8 ? 8'hff : (dst[2] ? 8'hf0 : 8'h0f);
-        `UNUSED_VAR (dst[1:0])
-        assign lmem_if.req_data.addr[j]   = send_arrive ? LSU_ADDR_WIDTH'(arr_addr_r[ar_wid][ar_pid][j])
-                                                        : LSU_ADDR_WIDTH'(dst[LMEM_LOG-1:3]);
-        assign lmem_if.req_data.data[j]   = send_arrive ? 64'd1 : wdata;
-        assign lmem_if.req_data.byteen[j] = send_arrive ? 8'hff : wbe;
-        assign lmem_if.req_data.user[j]   = send_arrive ? MEM_ATTR_WIDTH'(arr_attr) : '0;
+        // A lane's bytes at and above its src-size are written as zeros.
+        wire [7:0][7:0] bytes;
+        for (genvar b = 0; b < 8; ++b) begin : g_bytes
+            assign bytes[b] = (4'(b) < q_ss[j]) ? q_data[j][b * 8 +: 8] : 8'h0;
+        end
+        wire high = ~req_size8_r && q_dst[j][2];
+        wire [63:0] wdata = high ? {bytes[3:0], 32'h0} : bytes;
+        wire [7:0] wbe = req_size8_r ? 8'hff : (high ? 8'hf0 : 8'h0f);
+        `UNUSED_VAR (q_dst[j][1:0])
+        assign lmem_if.req_data.addr[j]   = req_arrive_r ? LSU_ADDR_WIDTH'(q_mbar[j])
+                                                         : LSU_ADDR_WIDTH'(q_dst[j][LMEM_LOG-1:3]);
+        assign lmem_if.req_data.data[j]   = req_arrive_r ? 64'd1 : wdata;
+        assign lmem_if.req_data.byteen[j] = req_arrive_r ? 8'hff : wbe;
+        assign lmem_if.req_data.user[j]   = req_arrive_r ? MEM_ATTR_WIDTH'(arr_attr) : '0;
     end
-    assign lmem_if.req_valid          = hold_r || f_wr_valid || f_ar_valid;
-    assign lmem_if.req_data.rw        = ~send_arrive;
-    assign lmem_if.req_data.mask      = send_arrive ? arr_mask_r[ar_wid][ar_pid] : wr_mask;
-    assign lmem_if.req_data.tag.value = send_arrive ? ARRIVE_TAG : TAG_ID_W'(wr_slot);
+    assign lmem_if.req_valid          = req_valid_r;
+    assign lmem_if.req_data.rw        = ~req_arrive_r;
+    assign lmem_if.req_data.mask      = req_mask_r;
+    assign lmem_if.req_data.tag.value = req_arrive_r ? ARRIVE_TAG : TAG_ID_W'(req_slot_r);
     assign lmem_if.req_data.tag.uuid  = '0;
 
-    wire req_fire = lmem_if.req_valid && lmem_if.req_ready;
-    wire wr_fire  = req_fire && ~send_arrive;
-    wire ar_fire  = req_fire && send_arrive;
-    wire ar_present = lmem_if.req_valid && send_arrive && ~hold_r;
+    wire ar_present = req_valid_r && req_arrive_r && req_first_r;
 
     // Store acks; arrive responses are dropped.
     assign lmem_if.rsp_ready = 1'b1;
@@ -317,7 +396,12 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
     // ---------------------------------------------------------------------
     // Slot counts and completions
 
-    reg [SLOTS-1:0]  slot_valid_n, slot_closed_n, slot_done;
+    wire [SLOTS-1:0] slot_done;
+    for (genvar s = 0; s < SLOTS; ++s) begin : g_slot_done
+        assign slot_done[s] = slot_valid_r[s] && slot_closed_r[s] && (slot_cnt_r[s] == '0);
+    end
+
+    reg [SLOTS-1:0]  slot_valid_n, slot_closed_n;
     reg [CNT_W-1:0]  slot_cnt_n [SLOTS];
     always @(*) begin
         for (integer s = 0; s < SLOTS; ++s) begin
@@ -329,7 +413,6 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
             slot_cnt_n[s]    = ((is_iss && iss_sop) ? '0 : slot_cnt_r[s])
                              + (is_iss ? CNT_W'(iss_lanes) : '0)
                              - (is_ack ? CNT_W'(ack_lanes) : '0);
-            slot_done[s]     = slot_valid_n[s] && slot_closed_n[s] && (slot_cnt_n[s] == '0);
         end
     end
 
@@ -383,7 +466,7 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
             arr_rdy_r      <= '0;
             arr_inflight_r <= '0;
             unlock_valid_r <= 1'b0;
-            hold_r         <= 1'b0;
+            req_valid_r    <= 1'b0;
             for (integer w = 0; w < NW; ++w) begin
                 head_r[w]     <= '0;
                 tail_r[w]     <= '0;
@@ -427,8 +510,8 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
                 for (integer p = 0; p < NUM_PIDS; ++p) begin
                     logic [NUM_LANES-1:0] l;
                     l = tbl_landed_r[s][p];
-                    if (wr_fire && (wr_slot == SLOT_W'(s)) && (wr_pid == PID_W'(p))) begin
-                        l = l & ~wr_mask;
+                    if (wr_load && (f_wr_slot == SLOT_W'(s)) && (f_wr_pid == PID_W'(p))) begin
+                        l = '0;
                     end
                     if (rsp_valid && (rsp_slot == SLOT_W'(s)) && (rsp_pid == PID_W'(p))) begin
                         l = l | rsp_mask;
@@ -442,7 +525,9 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
                 bsize_r[iss_wid] <= pend_cnt[iss_wid] + (GRP_W+1)'(1);
             end
 
-            hold_r <= lmem_if.req_valid && ~lmem_if.req_ready;
+            if (load) begin
+                req_valid_r <= f_wr_valid || f_ar_valid;
+            end
 
             // waits
             waiting_r      <= waiting_n;
@@ -465,19 +550,21 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
             // Counted when first presented: the adapter can send a lane, and
             // its answer come back, before it takes the packet's last lane.
             arr_inflight_r <= arr_inflight_r
-                            + (ar_present ? AFL_W'(lane_count(lmem_if.req_data.mask)) : '0)
+                            + (ar_present ? AFL_W'(lane_count(req_mask_r)) : '0)
                             - (arr_ack ? AFL_W'(ack_lanes) : '0);
-            if (ar_fire) begin
-                if (arr_mask_r[ar_wid] == ((NUM_PIDS*NUM_LANES)'(arr_mask_r[ar_wid][ar_pid]) << (ar_pid * NUM_LANES))) begin
-                    arr_valid_r[ar_wid]  <= 1'b0;
-                    arr_closed_r[ar_wid] <= 1'b0;
-                end
+            if (ar_load && f_ar_last) begin
+                arr_rdy_r[f_ar_wid] <= 1'b0;
+            end
+            // Pending until its lanes are counted, so that its warp is never idle in between.
+            if (ar_present && req_last_r) begin
+                arr_valid_r[req_wid_r]  <= 1'b0;
+                arr_closed_r[req_wid_r] <= 1'b0;
             end
             for (integer w = 0; w < NW; ++w) begin
                 logic [NUM_PIDS-1:0][NUM_LANES-1:0] m;
                 m = arr_mask_r[w];
-                if (ar_fire && (ar_wid == NW_WIDTH'(w))) begin
-                    m[ar_pid] = '0;
+                if (ar_load && (f_ar_wid == NW_WIDTH'(w))) begin
+                    m[f_ar_pid] = '0;
                 end
                 if (iss_fire && is_arrive && (iss_wid == NW_WIDTH'(w))) begin
                     if (iss_sop) begin
@@ -494,25 +581,6 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
             slot_ent_r[cur_slot]   <= tail_r[iss_wid][ENT_W-1:0];
             slot_size8_r[cur_slot] <= iss_size8;
         end
-        if (copy_fire) begin
-            for (integer j = 0; j < NUM_LANES; ++j) begin
-                tbl_addr_r[cur_slot][iss_pid][j] <= iss_addr[j];
-                tbl_ss_r[cur_slot][iss_pid][j]   <= iss_ss[j];
-            end
-        end
-        // A lane's bytes at and above its src-size are written as zeros.
-        if (rsp_valid) begin
-            for (integer j = 0; j < NUM_LANES; ++j) begin
-                if (rsp_mask[j]) begin
-                    logic [63:0] v, keep;
-                    logic [3:0]  ss;
-                    v    = rsp_data[j] >> {rsp_align[j], 3'b000};
-                    ss   = tbl_ss_r[rsp_slot][rsp_pid][j];
-                    keep = (ss >= 4'd8) ? '1 : ~(64'(-1) << {ss[2:0], 3'b000});
-                    tbl_data_r[rsp_slot][rsp_pid][j] <= v & keep;
-                end
-            end
-        end
         if (iss_fire && is_commit && iss_eop) begin
             // after the drop: at bhead + (bsize - pending) + pending
             bnd_r[iss_wid][GRP_W'(bhead_r[iss_wid] + GRP_W'(bsize_r[iss_wid]))] <= tail_r[iss_wid];
@@ -525,16 +593,18 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
                 arr_tail_r[iss_wid]  <= tail_r[iss_wid];
                 arr_noinc_r[iss_wid] <= iss_noinc;
             end
-            for (integer j = 0; j < NUM_LANES; ++j) begin
-                arr_addr_r[iss_wid][iss_pid][j] <= iss_addr[j][LMEM_LOG-1:3];
-            end
         end
         unlock_wid_r <= pick_wid;
-        hold_arr_r   <= send_arrive;
-        hold_slot_r  <= wr_slot;
-        hold_pid_r   <= send_arrive ? ar_pid : wr_pid;
-        hold_wid_r   <= ar_wid;
-        hold_mask_r  <= wr_mask;
+        req_first_r  <= load;
+        if (load) begin
+            req_arrive_r <= f_ar_valid;
+            req_last_r   <= f_ar_last;
+            req_noinc_r  <= arr_noinc_r[f_ar_wid];
+            req_size8_r  <= slot_size8_r[f_wr_slot];
+            req_slot_r   <= f_wr_slot;
+            req_wid_r    <= f_ar_wid;
+            req_mask_r   <= f_ar_valid ? f_ar_mask : f_wr_mask;
+        end
     end
 
     assign unlock_if.valid = unlock_valid_r;
@@ -567,12 +637,12 @@ module VX_cpa_unit import VX_gpu_pkg::*; #(
         if (~reset && rsp_valid) begin
             `TRACE(2, ("%t: %s cpa-land: slot=%0d, pid=%0d, mask=%b\n", $time, INSTANCE_ID, rsp_slot, rsp_pid, rsp_mask))
         end
-        if (~reset && wr_fire) begin
-            `TRACE(2, ("%t: %s cpa-write: slot=%0d, pid=%0d, mask=%b\n", $time, INSTANCE_ID, wr_slot, wr_pid, lmem_if.req_data.mask))
-        end
-        if (~reset && ar_fire) begin
-            `TRACE(2, ("%t: %s cpa-arrive: wid=%0d, pid=%0d, mask=%b, noinc=%b\n", $time, INSTANCE_ID, ar_wid, ar_pid,
-                lmem_if.req_data.mask, arr_noinc_r[ar_wid]))
+        if (~reset && lmem_if.req_valid && lmem_if.req_ready) begin
+            if (req_arrive_r) begin
+                `TRACE(2, ("%t: %s cpa-arrive: wid=%0d, mask=%b, noinc=%b\n", $time, INSTANCE_ID, req_wid_r, req_mask_r, req_noinc_r))
+            end else begin
+                `TRACE(2, ("%t: %s cpa-write: slot=%0d, mask=%b\n", $time, INSTANCE_ID, req_slot_r, req_mask_r))
+            end
         end
         if (~reset && unlock_valid_r) begin
             `TRACE(2, ("%t: %s cpa-unlock: wid=%0d\n", $time, INSTANCE_ID, unlock_wid_r))

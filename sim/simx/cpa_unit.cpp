@@ -109,10 +109,10 @@ void CpaUnit::on_tick() {
     }
   }
 
-  // The head pops one entry a cycle, on the registered counts.
+  // The head pops one entry a cycle, on the registered completion.
   for (uint32_t w = 0; w < num_warps; ++w) {
     auto& wp = warps_[w];
-    if (!wp.fifo.empty() && wp.fifo.front().closed && wp.fifo.front().count == 0) {
+    if (!wp.fifo.empty() && wp.fifo.front().done) {
       wp.fifo.pop_front();
       ++wp.head;
       while (!wp.bounds.empty() && int32_t(wp.bounds.front() - wp.head) <= 0) {
@@ -121,16 +121,23 @@ void CpaUnit::on_tick() {
     }
   }
 
+  // Slots complete on the registered counts, before this cycle's acks.
+  this->complete_slots();
+
   while (!AckIn.empty()) {
     this->ack(AckIn.peek());
     AckIn.pop();
   }
 
-  // One request a cycle: an eligible arrive first, then landed lanes. The
-  // adapter takes a request once all its lanes are out, so the next one is
-  // chosen only when the last has left it.
-  if (ReqOut.size() == 0 && (this->select_arrive(head_r) || this->select_write())) {
+  // The port's register was empty or emptied in the last cycle: the request
+  // chosen then is on the port now.
+  if (held_.valid && ReqOut.size() == 0) {
     this->accept_held();
+  }
+  // Choose one request a cycle: an eligible arrive first, then landed lanes.
+  held_.valid = false;
+  if (!this->select_arrive(head_r)) {
+    this->select_write();
   }
 
   if (has_evt && evt.kind != CpaIssue::WAIT) {
@@ -159,6 +166,22 @@ void CpaUnit::on_tick() {
   idle &= !held_.valid && (arr_inflight_ == 0);
   if (idle) {
     this->tick_sleep();
+  }
+}
+
+// A closed copy without outstanding writes marks its entry and frees its slot.
+void CpaUnit::complete_slots() {
+  for (uint32_t si = 0; si < SLOTS; ++si) {
+    auto& s = slots_[si];
+    if (!s.valid)
+      continue;
+    auto& wp = warps_.at(s.wid);
+    auto& entry = wp.fifo.at(s.seq - wp.head);
+    if (entry.closed && entry.count == 0) {
+      entry.done = true;
+      s.valid = false;
+      DT(2, this->name() << " done: wid=" << s.wid << ", slot=" << si << ", seq=" << s.seq);
+    }
   }
 }
 
@@ -368,10 +391,6 @@ void CpaUnit::ack(const LsuRsp& rsp) {
   const uint32_t n = rsp.mask.count();
   __assert(entry.count >= n, this->name() << ": too many acks for slot " << si);
   entry.count -= n;
-  if (entry.count == 0 && entry.closed) {
-    s.valid = false;
-    DT(2, this->name() << " done: wid=" << s.wid << ", slot=" << si << ", seq=" << s.seq);
-  }
 }
 
 CpaStatus CpaUnit::status() const {

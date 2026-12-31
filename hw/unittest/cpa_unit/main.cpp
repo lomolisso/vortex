@@ -19,8 +19,9 @@
 // not taken must be presented again unchanged: the real adapter takes a
 // packet's lanes as their outputs free up.
 //
-// Directed runs pin the timing: a store ack at T unlocks a satisfied
-// wait_group at T+3 and presents a waiting arrive at T+2; the 9th copy of a
+// Directed runs pin the timing: a store ack at T completes its slot at T+1 and
+// pops at T+2, which unlocks a satisfied wait_group at T+4 and presents a
+// waiting arrive at T+4; the 9th copy of a
 // warp, the 9th pending group, a second arrive and a copy with every slot in
 // use stall at issue until the state that blocks them clears; an arrive
 // whose warp keeps the port busy with later copies (more than 16 of them,
@@ -859,15 +860,15 @@ private:
       this->cycle(std::nullopt, true);
     }
     const WarpState& w = warps_[0];
-    if (w.unlock_cycle != t_ack + 3) {
-      this->fail(strf("timing: ack at %" PRIu64 ", unlock at %" PRIu64 ", expected ack + 3", t_ack, w.unlock_cycle));
+    if (w.unlock_cycle != t_ack + 4) {
+      this->fail(strf("timing: ack at %" PRIu64 ", unlock at %" PRIu64 ", expected ack + 4", t_ack, w.unlock_cycle));
     }
-    if (w.arrives.empty() || w.arrives[0].first_cycle != t_ack + 2) {
-      this->fail(strf("timing: ack at %" PRIu64 ", arrive presented at %" PRIu64 ", expected ack + 2", t_ack,
+    if (w.arrives.empty() || w.arrives[0].first_cycle != t_ack + 4) {
+      this->fail(strf("timing: ack at %" PRIu64 ", arrive presented at %" PRIu64 ", expected ack + 4", t_ack,
                       w.arrives.empty() ? 0 : w.arrives[0].first_cycle));
     }
     this->drain("timing");
-    std::printf("directed timing (ack -> arrive +2, unlock +3): %s\n", (failures_ == before) ? "ok" : "FAILED");
+    std::printf("directed timing (ack -> arrive +4, unlock +4): %s\n", (failures_ == before) ? "ok" : "FAILED");
   }
 
   void directed_fifo_full() {

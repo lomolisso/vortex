@@ -125,6 +125,7 @@ private:
   struct Entry {
     uint32_t count  = 0;          // lane writes issued and not yet acked
     bool     closed = false;      // its last packet issued
+    bool     done   = false;      // completed: the head may pop it
   };
 
   struct Warp {
@@ -147,6 +148,7 @@ private:
   static uint32_t beyond(const Warp& w, uint32_t head);
   bool satisfied(const Warp& w, uint32_t head, uint32_t n) const;
   void apply_issue(const CpaIssue& e, const std::vector<uint32_t>& head_r);
+  void complete_slots();
   bool select_write();
   bool select_arrive(const std::vector<uint32_t>& head_r);
   void accept_held();
@@ -154,8 +156,10 @@ private:
   void ack(const LsuRsp& rsp);
   CpaStatus status() const;
 
-  // The request chosen for the writer port. The adapter takes a packet's
-  // lanes as its outputs free up, so the next is chosen once it has all left.
+  // The request chosen this cycle, whose slot memories are being read. It
+  // moves to the port at the end of the cycle if the port's register is empty
+  // or its request leaves now, which the next cycle knows; else it is dropped
+  // and chosen again on the state of that cycle.
   struct Held {
     bool     valid = false;
     bool     arrive = false;
