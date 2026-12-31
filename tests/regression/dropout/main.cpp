@@ -4,6 +4,7 @@
 #include <vector>
 #include <vortex2.h>
 #include "common.h"
+#include "../guard_band.h"
 
 #define FLOAT_ULP 6
 
@@ -144,11 +145,15 @@ int main(int argc, char *argv[]) {
   kernel_arg.dropout_p = dropout_p;
   kernel_arg.multiplier = 1.0 / (1.0 - dropout_p);
 
+  uint32_t grid_dim[1], block_dim[1];
+  RT_CHECK(vx_device_max_occupancy_grid(device, 1, &num_points, grid_dim, block_dim));
+  GuardBand guard(buf_size, block_dim[0]);
+
   // allocate device memory
   std::cout << "allocate device memory" << std::endl;
   RT_CHECK(vx_buffer_create(device, buf_size, VX_MEM_READ, &src0_buffer));
   RT_CHECK(vx_buffer_address(src0_buffer, &kernel_arg.src0_addr));
-  RT_CHECK(vx_buffer_create(device, buf_size, VX_MEM_WRITE, &dst_buffer));
+  RT_CHECK(vx_buffer_create(device, guard.end(), VX_MEM_WRITE, &dst_buffer));
   RT_CHECK(vx_buffer_address(dst_buffer, &kernel_arg.dst_addr));
 
   std::cout << "dev_src0=0x" << std::hex << kernel_arg.src0_addr << std::endl;
@@ -166,6 +171,7 @@ int main(int argc, char *argv[]) {
   // upload source buffer0
   std::cout << "upload source buffer0" << std::endl;
   RT_CHECK(vx_enqueue_write(queue, src0_buffer, 0, h_src0.data(), buf_size, 0, nullptr, nullptr));
+  RT_CHECK(guard.write(queue, dst_buffer));
 
   // load kernel module
   std::cout << "load kernel module" << std::endl;
@@ -176,8 +182,6 @@ int main(int argc, char *argv[]) {
   std::cout << "start device" << std::endl;
   vx_event_h launch_ev = nullptr, read_ev = nullptr;
   {
-    uint32_t grid_dim[1], block_dim[1];
-    RT_CHECK(vx_device_max_occupancy_grid(device, 1, &num_points, grid_dim, block_dim));
     vx_launch_info_t li = {};
     li.struct_size  = sizeof(li);
     li.kernel       = kernel;
@@ -211,6 +215,7 @@ int main(int argc, char *argv[]) {
       ++errors;
     }
   }
+  RT_CHECK(guard.check(queue, dst_buffer, &errors));
 
   // cleanup
   std::cout << "cleanup" << std::endl;

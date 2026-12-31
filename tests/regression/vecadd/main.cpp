@@ -13,6 +13,7 @@
 
 #include <vortex2.h>
 #include "common.h"
+#include "../guard_band.h"
 
 #include <cmath>
 #include <cstdint>
@@ -60,9 +61,9 @@ int main(int argc, char** argv) {
     std::srand(50);
 
     const uint32_t num_points = size;
-    const uint64_t buf_size   = num_points * sizeof(TYPE);
+    const uint64_t data_size  = num_points * sizeof(TYPE);
     std::cout << "vecadd vortex2: n=" << num_points
-              << " buf=" << buf_size << "B" << std::endl;
+              << " buf=" << data_size << "B" << std::endl;
 
     vx_device_h dev = nullptr;
     CHECK(vx_device_open(0, &dev));
@@ -71,10 +72,18 @@ int main(int argc, char** argv) {
     vx_queue_h q = nullptr;
     CHECK(vx_queue_create(dev, &qi, &q));
 
+    uint32_t grid[1], block[1];
+    CHECK(vx_device_max_occupancy_grid(dev, 1, &num_points, grid, block));
+
+    // The kernel has no check of its index: its cycle count is a reference, and so
+    // are its buffers' addresses. The result holds the last block to its end; the
+    // sources keep their size, and the reads beyond them end in the result.
+    GuardBand guard(uint64_t{grid[0]} * block[0] * sizeof(TYPE), block[0]);
+
     vx_buffer_h src0_buf=nullptr, src1_buf=nullptr, dst_buf=nullptr;
-    CHECK(vx_buffer_create(dev, buf_size, VX_MEM_READ,  &src0_buf));
-    CHECK(vx_buffer_create(dev, buf_size, VX_MEM_READ,  &src1_buf));
-    CHECK(vx_buffer_create(dev, buf_size, VX_MEM_WRITE, &dst_buf));
+    CHECK(vx_buffer_create(dev, data_size, VX_MEM_READ,  &src0_buf));
+    CHECK(vx_buffer_create(dev, data_size, VX_MEM_READ,  &src1_buf));
+    CHECK(vx_buffer_create(dev, guard.end(), VX_MEM_WRITE, &dst_buf));
 
     vx_module_h mod = nullptr;
     vx_kernel_h kern = nullptr;
@@ -93,13 +102,11 @@ int main(int argc, char** argv) {
         h_src1[i] = static_cast<TYPE>(std::rand()) / RAND_MAX;
     }
 
-    // ----- Async chain: 2 writes → launch → read → 1 wait -----
+    // ----- Async chain: 3 writes → launch → read → 1 wait -----
     // The kernel-args block is passed as a host blob — no args device buffer needed.
-    CHECK(vx_enqueue_write(q, src0_buf, 0, h_src0.data(), buf_size, 0,nullptr,nullptr));
-    CHECK(vx_enqueue_write(q, src1_buf, 0, h_src1.data(), buf_size, 0,nullptr,nullptr));
-
-    uint32_t grid[1], block[1];
-    CHECK(vx_device_max_occupancy_grid(dev, 1, &num_points, grid, block));
+    CHECK(vx_enqueue_write(q, src0_buf, 0, h_src0.data(), data_size, 0,nullptr,nullptr));
+    CHECK(vx_enqueue_write(q, src1_buf, 0, h_src1.data(), data_size, 0,nullptr,nullptr));
+    CHECK(guard.write(q, dst_buf));
 
     vx_launch_info_t li{};
     li.struct_size = sizeof(li);
@@ -112,7 +119,7 @@ int main(int argc, char** argv) {
 
     vx_event_h launch_ev=nullptr, read_ev=nullptr;
     CHECK(vx_enqueue_launch(q, &li, 0, nullptr, &launch_ev));
-    CHECK(vx_enqueue_read(q, h_dst.data(), dst_buf, 0, buf_size,
+    CHECK(vx_enqueue_read(q, h_dst.data(), dst_buf, 0, data_size,
                           1, &launch_ev, &read_ev));
     CHECK(vx_event_wait_value(read_ev, 1, VX_TIMEOUT_INFINITE));
 
@@ -125,6 +132,7 @@ int main(int argc, char** argv) {
             ++errors;
         }
     }
+    CHECK(guard.check(q, dst_buf, &errors));
 
     vx_event_release(read_ev);
     vx_event_release(launch_ev);

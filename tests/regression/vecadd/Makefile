@@ -6,6 +6,7 @@ PROJECT := vecadd
 SRC_DIR := $(VORTEX_HOME)/tests/regression/$(PROJECT)
 
 SRCS := $(SRC_DIR)/main.cpp
+HDRS := $(SRC_DIR)/common.h $(SRC_DIR)/../guard_band.h
 
 VX_SRCS := $(SRC_DIR)/kernel.cpp
 

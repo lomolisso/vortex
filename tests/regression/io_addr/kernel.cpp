@@ -42,6 +42,7 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
 	uint32_t* dst_ptr = (uint32_t*)arg->dst_addr;
 
 	uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+	if (gid >= arg->num_points) return; // the last block may be only partly used
 	if (arg->bytes) {
 		uint32_t errors = bytes_of<uint8_t>(arg->io_addr, arg->num_points, gid);
 		errors += bytes_of<uint16_t>(arg->io_addr, arg->num_points, gid) << 4;

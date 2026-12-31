@@ -28,6 +28,12 @@ tests:
     drivers: [simx]
     args: "-t cas-global"
     shape: *s4
+  # Fewer points than one block of the preset has threads (2048).
+  - id: vecadd-4sm
+    app: vecadd
+    drivers: [simx]
+    args: "-n64"
+    shape: *s4
   - id: sgemm-16sm
     app: sgemm
     drivers: [simx]

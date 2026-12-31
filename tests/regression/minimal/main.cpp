@@ -25,6 +25,7 @@
 
 #include <vortex2.h>
 #include "common.h"
+#include "../guard_band.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -74,9 +75,9 @@ int main(int argc, char** argv) {
     parse_args(argc, argv);
 
     const uint32_t num_points = size;
-    const uint64_t buf_size   = num_points * sizeof(uint32_t);
+    const uint64_t data_size  = num_points * sizeof(uint32_t);
     std::cout << "minimal vortex2: n=" << num_points
-              << " buf=" << buf_size << "B" << std::endl;
+              << " buf=" << data_size << "B" << std::endl;
 
     STEP("device_open");
     vx_device_h dev = nullptr;
@@ -87,9 +88,16 @@ int main(int argc, char** argv) {
     vx_queue_h q = nullptr;
     CHECK(vx_queue_create(dev, &qi, &q));
 
+    // The kernel stays one store: the threads of the last block beyond the last
+    // point store too, so the buffer holds the block to its end.
+    uint32_t grid[1], block[1];
+    CHECK(vx_device_max_occupancy_grid(dev, 1, &num_points, grid, block));
+    const uint64_t buf_size = uint64_t(grid[0]) * block[0] * sizeof(uint32_t);
+    GuardBand guard(buf_size, block[0]);
+
     STEP("buffer_create");
     vx_buffer_h dst_buf = nullptr;
-    CHECK(vx_buffer_create(dev, buf_size, VX_MEM_WRITE, &dst_buf));
+    CHECK(vx_buffer_create(dev, guard.end(), VX_MEM_WRITE, &dst_buf));
 
     // Loopback mode stops here: no module, no kernel, no launch. The only
     // things exercised are the CP's host->device and device->host DMA, which
@@ -123,13 +131,11 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> h_dst(num_points, 0xDEADBEEFu);
 
     STEP("write");
-    CHECK(vx_enqueue_write(q, dst_buf, 0, h_src.data(), buf_size, 0, nullptr, nullptr));
+    CHECK(vx_enqueue_write(q, dst_buf, 0, h_src.data(), data_size, 0, nullptr, nullptr));
+    CHECK(guard.write(q, dst_buf));
 
     vx_event_h launch_ev = nullptr, read_ev = nullptr;
     if (!loopback) {
-        uint32_t grid[1], block[1];
-        CHECK(vx_device_max_occupancy_grid(dev, 1, &num_points, grid, block));
-
         vx_launch_info_t li{};
         li.struct_size  = sizeof(li);
         li.kernel       = kern;
@@ -144,7 +150,7 @@ int main(int argc, char** argv) {
     }
 
     STEP("readback");
-    CHECK(vx_enqueue_read(q, h_dst.data(), dst_buf, 0, buf_size,
+    CHECK(vx_enqueue_read(q, h_dst.data(), dst_buf, 0, data_size,
                           launch_ev ? 1 : 0, launch_ev ? &launch_ev : nullptr,
                           &read_ev));
 
@@ -166,6 +172,7 @@ int main(int argc, char** argv) {
             ++errors;
         }
     }
+    CHECK(guard.check(q, dst_buf, &errors));
 
     vx_event_release(read_ev);
     if (launch_ev) vx_event_release(launch_ev);
