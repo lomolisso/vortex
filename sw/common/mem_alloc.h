@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <assert.h>
 #include <stdio.h>
@@ -449,7 +450,8 @@ private:
         *addr = endOfLastPage;
         return true;
       }
-      endOfLastPage = current->addr + current->size;
+      // A reserved page may lie below the base, where nothing may be allocated.
+      endOfLastPage = std::max(endOfLastPage, current->addr + current->size);
       current = current->next;
     }
 
