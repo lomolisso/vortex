@@ -13,6 +13,8 @@
 
 `include "VX_define.vh"
 
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+
 // One LTC: its L2 slices and their memory controller's ports. A slice's request
 // to system memory or I/O leaves on the hub's lane, not on the memory port;
 // today's slice sends everything to memory.
@@ -141,3 +143,5 @@ module VX_ltc import VX_gpu_pkg::*, VX_noc_pkg::*; #(
     `UNUSED_VAR (hub_rsp_data)
 
 endmodule
+
+`endif

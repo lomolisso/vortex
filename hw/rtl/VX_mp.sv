@@ -13,6 +13,8 @@
 
 `include "VX_define.vh"
 
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+
 // One memory partition (MP): the switches between the lanes of the CPCs and its
 // slices, and its LTCs (VX_ltc). The slices' lanes to the hub pass through.
 module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
@@ -210,3 +212,5 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     end
 
 endmodule
+
+`endif

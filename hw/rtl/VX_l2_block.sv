@@ -13,6 +13,8 @@
 
 `include "VX_define.vh"
 
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+
 // One L2 block of a partition: its memory partitions (VX_mp), wired through
 // without a register, so the level adds no cycle.
 module VX_l2_block import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
@@ -141,3 +143,5 @@ module VX_l2_block import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     end
 
 endmodule
+
+`endif
