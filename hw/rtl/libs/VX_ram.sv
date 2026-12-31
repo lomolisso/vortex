@@ -232,6 +232,8 @@ module VX_ram #(
         wire lost = (hit && (COLLISION == "X")) || (ONE_PORT && wr);
         reg [31:0] noise_r;
         wire [DATAW-1:0] differs;
+        wire [MASKW-1:0] mask_q;
+        wire [DATAW-1:0] wd_q, written;
         wire unknown;
         always @(posedge clk) begin
             if (reset) begin
@@ -242,9 +244,8 @@ module VX_ram #(
         end
         if (LATENCY == 0) begin : g_unknown_now
             assign unknown = lost;
-            for (genvar i = 0; i < DATAW; ++i) begin : g_differs
-                assign differs[i] = mask[i / LANEW] && (wd[i] != q_known[i]);
-            end
+            assign mask_q = mask;
+            assign wd_q   = wd;
         end else begin : g_unknown
             reg unknown_r;
             reg [DATAW-1:0] wd_r;
@@ -261,10 +262,14 @@ module VX_ram #(
                 end
             end
             assign unknown = unknown_r;
-            for (genvar i = 0; i < DATAW; ++i) begin : g_differs
-                assign differs[i] = mask_r[i / LANEW] && (wd_r[i] != q[i]);
-            end
+            assign mask_q = mask_r;
+            assign wd_q   = wd_r;
         end
+        // On whole words: with a statement per bit this was most of a model's C++.
+        for (genvar i = 0; i < MASKW; ++i) begin : g_written
+            assign written[i * LANEW +: LANEW] = LANEW'($signed(mask_q[i]));
+        end
+        assign differs = written & (wd_q ^ q);
         if (ONE_PORT) begin : g_q_ended
             reg [DATAW-1:0] seen_r;
             always @(posedge clk) begin
@@ -276,9 +281,8 @@ module VX_ram #(
             `UNUSED_VAR (differs)
             assign q_out = unknown ? ~seen_r : q_known;
         end else begin : g_q_mixed
-            for (genvar i = 0; i < DATAW; ++i) begin : g_bits
-                assign q_out[i] = unknown ? (differs[i] ? noise_r[i % 32] : ~q[i]) : q_known[i];
-            end
+            wire [DATAW-1:0] noise = DATAW'({(DATAW / 32 + 1){noise_r}});
+            assign q_out = unknown ? ((differs & noise) | ~(differs | q)) : q_known;
         end
     `else
         assign q_out = q_known;
