@@ -401,13 +401,13 @@ module VX_l2_decide import VX_noc_pkg::*, VX_l2_pkg::*; #(
 
     // the way to give up: an empty one, else down the tree past the busy ones
     function automatic logic [WAYS-1:0] victim_of(
-        input logic [WAYS-1:0] used, input logic [WAYS-1:0] busy, input logic [WAYS-2:0] older
+        input logic [WAYS-1:0] used, input logic [WAYS-1:0] in_use, input logic [WAYS-2:0] older
     );
         logic [2*WAYS-1:1] shut, on;
         logic up;
         logic [WAYS-1:0] empty;
         shut = '0;
-        shut[2*WAYS-1:WAYS] = busy;
+        shut[2*WAYS-1:WAYS] = in_use;
         for (integer n = WAYS-1; n >= 1; --n) begin
             shut[n] = shut[2*n] && shut[2*n+1];
         end

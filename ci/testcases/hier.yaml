@@ -537,6 +537,33 @@ tests:
     shape: {l2cache: true}
     args: "-n8"
     touches: *xbar4_hash_touches
+  # Two partitions of four SMs: half of all lines have their slice in the other
+  # partition and are reached over the links between the slices.
+  - id: xbar-2part-mix
+    app: mem_mix
+    drivers: [simx, rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
+    shape: {l2cache: true}
+    args: "-n8 -l2"
+    touches: *xbar4_touches
+  # The one hub serves both partitions: bytes, halves, words and messages between
+  # harts through it, and every line of the console, where 64 harts have a ring each.
+  - id: xbar-2part-io_addr
+    app: io_addr
+    drivers: [simx, rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16"
+    shape: {l2cache: true}
+    args: "-b"
+    touches: *xbar4_touches
+  - id: console-lines-2part
+    via: script
+    driver: rtlsim
+    tier: nightly
+    configs+: "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=1 -DVX_CFG_SMS_PER_TPC=1 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16"
+    touches: *console_xbar_touches
+    run: *console_lines_run
   # The hub's requests join the memory path behind the slices: they need their place too.
   - id: xbar-4sm-io_addr-hash
     app: io_addr

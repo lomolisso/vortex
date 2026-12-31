@@ -778,7 +778,6 @@ VX_CFG_NOC_HUB_ROOM   = 16
 
 [[check]]
 NOC_XBAR_L2 = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or ($VX_CFG_L2_ENABLED == 1 and $VX_CFG_L3_ENABLED == 0)", "the crossbars lead to an L2 that is the last level (VX_CFG_L2_ENABLE, no VX_CFG_L3_ENABLE)"]
-NOC_XBAR_ONE_PARTITION = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or $VX_CFG_NUM_PARTITIONS == 1", "the crossbars need the link between partitions, which is not built: VX_CFG_NUM_PARTITIONS must be 1"]
 NOC_XBAR_CLIENTS = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or not ($VX_CFG_VM_ENABLE or $VX_CFG_EXT_RASTER_ENABLE or $VX_CFG_EXT_OM_ENABLE)", "the page walker and the graphics caches have no port on the crossbars"]
 NOC_XBAR_ADAPTER = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or $VX_CFG_NOC_ADAPTER_ENABLED == 1", "the crossbars need VX_CFG_NOC_ADAPTER_ENABLE"]
 NOC_XBAR_LANES = ["expr: is_pow2($VX_CFG_NOC_LANES)", "VX_CFG_NOC_LANES must be a power of two"]
