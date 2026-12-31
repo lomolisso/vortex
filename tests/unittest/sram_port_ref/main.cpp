@@ -26,8 +26,8 @@ void expect(const char* what, uint64_t got, uint64_t want) {
 SramPortCfg default_cfg() {
   SramPortCfg c{};
   c.dsmem_wr_bytes = 64;
-  for (auto& x : c.rd_pri) x = 1;
-  c.rd_pri[RD_LSU] = 0;
+  for (auto& x : c.rd_pri) x = 0;
+  c.rd_pri[RD_TCU] = 1;
   for (auto& x : c.wr_pri) x = 1;
   c.wr_pri[WR_LSU] = 0;
   c.wf_pri_shared = 0;
@@ -35,6 +35,11 @@ SramPortCfg default_cfg() {
   for (auto& x : c.amo_pri) x = 0;
   c.bank_pairs = 16;
   c.amo_wb_delay = 2;
+  c.rd_guard = 15;
+  c.sub_banks = 4;
+  c.sub_select = 0;
+  c.rows = 2048;
+  c.wrq_depth = 3;
   return c;
 }
 
@@ -90,14 +95,109 @@ void l1_rows() {
 void level_rule() {
   uint8_t lvl[4] = {1, 3, 3, 0};
   bool req[4] = {true, true, true, true};
-  uint32_t rr = 0;
-  expect("highest level", level_pick(lvl, req, 4, rr), 1);
-  expect("round robin among equals", level_pick(lvl, req, 4, rr), 2);
-  expect("round robin wraps", level_pick(lvl, req, 4, rr), 1);
+  LevelState st;
+  expect("highest level", level_pick(lvl, req, 4, st), 1);
+  expect("round robin among equals", level_pick(lvl, req, 4, st), 2);
+  expect("round robin wraps", level_pick(lvl, req, 4, st), 1);
   bool req2[4] = {true, false, false, true};
-  expect("next level", level_pick(lvl, req2, 4, rr), 0);
+  expect("next level", level_pick(lvl, req2, 4, st), 0);
   bool none[4] = {false, false, false, false};
-  expect("no request", level_pick(lvl, none, 4, rr), 4);
+  expect("no request", level_pick(lvl, none, 4, st), 4);
+
+  // A grant to the highest level leaves the others' turn where it is.
+  uint8_t top[4] = {1, 0, 0, 0};
+  bool all[4] = {true, true, true, true}, low[4] = {false, true, true, true};
+  LevelState a;
+  uint32_t want = 1;
+  for (int k = 0; k < 12; ++k) {
+    expect("top", level_pick(top, all, 4, a), 0);
+    expect("the others in turn", level_pick(top, low, 4, a), want);
+    want = want % 3 + 1;
+  }
+  // The guard: one grant below after 15 above, only while somebody waits there.
+  LevelState g;
+  bool alone[4] = {true, false, false, false};
+  for (int k = 0; k < 40; ++k)
+    expect("no guard with nobody waiting", level_pick(top, alone, 4, g, 15), 0);
+  want = 1;
+  for (int round = 0; round < 6; ++round) {
+    for (int k = 0; k < 15; ++k)
+      expect("15 above", level_pick(top, all, 4, g, 15), 0);
+    expect("then one below", level_pick(top, all, 4, g, 15), want);
+    want = want % 3 + 1;
+  }
+}
+
+BankRows one(uint32_t bank, uint32_t row) {
+  BankRows r;
+  r.set(bank, row, 0xf);
+  return r;
+}
+
+void sub_banks() {
+  for (uint32_t func : {0u, 1u}) {
+    for (uint32_t subs : {1u, 2u, 4u, 8u}) {
+      vortex::sm_sram_sub::SubBank sb(subs, 2048, func);
+      std::vector<bool> seen(2048);
+      uint32_t bad = 0, run = 0;
+      for (uint32_t row = 0; row < 2048; ++row) {
+        const uint32_t at = sb(row) * sb.rows() + sb.index(row);
+        bad += seen[at];
+        seen[at] = true;
+        uint32_t mask = 0;
+        for (uint32_t k = 0; k < subs; ++k)
+          mask |= 1u << sb(row / subs * subs + k);
+        run += mask != (1u << subs) - 1;
+      }
+      expect("a row has a place of its own", bad, 0);
+      expect("neighbouring rows in different sub-banks", run, 0);
+    }
+  }
+}
+
+void write_queues() {
+  const BankRows none;
+  bool beside = false;
+  {
+    // Writes wait while their memory is read; a full queue writes.
+    WriteQueues q(4, 3, 0, 2048);
+    for (uint32_t k = 0; k < 3; ++k) {
+      expect("read goes first", q.read_ok(one(5, 0)), 1);
+      expect("room", q.write_ok(one(5, 4 * k), none, beside), 1);
+      q.tick(one(5, 0), none, one(5, 4 * k));
+    }
+    expect("full: the read waits", q.read_ok(one(5, 8)), 0);
+    expect("another sub-bank is free", q.read_ok(one(5, 9)), 1);
+    expect("another bank is free", q.read_ok(one(6, 8)), 1);
+    expect("full: no room", q.write_ok(one(5, 12), none, beside), 0);
+    uint32_t n = 0;
+    q.tick(none, none, none, [&](uint32_t b, uint32_t s, uint32_t be) { n += (b == 5 && s == 0 && be == 0xf); });
+    expect("one write a cycle", n, 1);
+    expect("room again", q.write_ok(one(5, 12), none, beside), 1);
+    q.tick(none, none, none);
+    q.tick(none, none, none);
+    expect("empty", q.empty(), 1);
+  }
+  {
+    // A write to a row that waits joins it.
+    WriteQueues q(4, 3, 0, 2048);
+    for (uint32_t k = 0; k < 10; ++k)
+      q.tick(one(0, 0), none, one(0, 4));
+    expect("joined", q.read_ok(one(0, 0)), 1);
+    q.tick(none, none, none);
+    expect("one entry", q.empty(), 1);
+  }
+  {
+    // A write-back takes the last place; the client's write waits beside it.
+    WriteQueues q(4, 3, 0, 2048);
+    q.tick(one(0, 0), none, one(0, 4));
+    q.tick(one(0, 0), none, one(0, 8));
+    beside = false;
+    expect("room for one", q.write_ok(one(0, 12), none, beside), 1);
+    expect("not beside a write-back", q.write_ok(one(0, 12), one(0, 16), beside), 0);
+    expect("and says so", beside, 1);
+    expect("a write-back elsewhere", q.write_ok(one(0, 12), one(0, 17), beside), 1);
+  }
 }
 
 void dsmem_merge() {
@@ -134,14 +234,43 @@ void ports() {
     expect("idle", p.idle(), 1);
   }
   {
-    // equal levels round robin; the LSU waits for all of them
+    // the tensor unit first, the others round robin
     SramPortRef p(c);
+    p.push_wf(WF_SHARED, WF_READ, 1, 1);
     p.push_read(RD_TCU, 2);
     p.push_read(RD_DXA, 2);
     p.push_read(RD_DSMEM, 1);
-    uint32_t want[5] = {RD_TCU, RD_DXA, RD_DSMEM, RD_TCU, RD_DXA};
-    for (uint32_t k = 0; k < 5; ++k)
+    uint32_t want[6] = {RD_TCU, RD_TCU, RD_DXA, RD_DSMEM, RD_LSU, RD_DXA};
+    for (uint32_t k = 0; k < 6; ++k)
       expect("read rr", p.tick().rd, want[k]);
+  }
+  {
+    // a full queue holds the read, which keeps its turn
+    SramPortRef p(c);
+    for (uint32_t k = 0; k < 3; ++k) {
+      p.push_write(WR_DXA, one(3, 4 * k));
+      p.push_read(RD_DXA, one(3, 0));
+    }
+    p.push_read(RD_DSMEM, one(3, 0));
+    p.push_read(RD_DSMEM, one(3, 0));
+    uint32_t want[6] = {RD_DXA, RD_DSMEM, RD_DXA, RD_N, RD_DSMEM, RD_DXA};
+    for (uint32_t k = 0; k < 6; ++k)
+      expect("held read", p.tick().rd, want[k]);
+  }
+  {
+    // an access per cycle on one bank word and a copy into its sub-bank: neither waits for ever
+    SramPortRef p(c);
+    uint32_t w = 0, a = 0, pw = 0, pa = 0;
+    for (uint32_t k = 0; k < 3000; ++k) {
+      for (; pw < w + 3; ++pw) p.push_write(WR_DXA, one(4, 4 * (pw % 100)));
+      for (; pa < a + 3; ++pa) p.push_amo(AMO_DSMEM, 2, 8);
+      auto g = p.tick();
+      w += g.wr == WR_DXA;
+      a += g.rd == RD_AMO;
+    }
+    std::printf("atomics on one word %u, writes into its sub-bank %u of 3000 cycles\n", a, w);
+    expect("atomics", a > 750, 1);
+    expect("writes", w > 750, 1);
   }
   {
     // shared and global alternate at equal levels; a write wavefront takes the write port
@@ -184,9 +313,10 @@ void ports() {
     expect("fill meanwhile", g.wr, WR_L1FILL);
     expect("fill 2", p.tick().wr, WR_L1FILL);
     g = p.tick();
-    expect("write-back first", g.amo_wb, 1);
-    expect("fill held", g.wr, WR_N);
-    expect("fill 3", p.tick().wr, WR_L1FILL);
+    expect("write-back", g.amo_wb, 1);
+    expect("fill 3 beside it", g.wr, WR_L1FILL);
+    for (uint32_t k = 0; k < 3 && !p.idle(); ++k)
+      p.tick();
     expect("idle", p.idle(), 1);
   }
   {
@@ -268,6 +398,8 @@ int main() {
   lds_equivalence();
   l1_rows();
   level_rule();
+  sub_banks();
+  write_queues();
   dsmem_merge();
   ports();
   port_share();

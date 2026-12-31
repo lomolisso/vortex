@@ -227,7 +227,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 0"
@@ -238,7 +238,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 1"
@@ -249,7 +249,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 2"
@@ -260,7 +260,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 3"
@@ -271,7 +271,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 3 -b"
@@ -282,7 +282,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 0"
@@ -293,7 +293,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 1"
@@ -304,7 +304,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 2"
@@ -315,7 +315,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 3"
@@ -327,7 +327,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_setover,
             tests/regression/sm_port]
 - id: l1_setover-h0
@@ -337,7 +337,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_HASH_L1_SET=0"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_setover,
             tests/regression/sm_port]
 - id: l1_sector-wpolicy
@@ -347,7 +347,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 4"
@@ -358,7 +358,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 5"
@@ -369,7 +369,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 6"
@@ -380,7 +380,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 7"
@@ -391,7 +391,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 8"
@@ -402,7 +402,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 8"
@@ -413,7 +413,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
-            sim/simx, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h,
+            sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h,
             tests/regression/l1_sector]
   args: "-m 9"
 - id: smem_l1-refill-rate
@@ -432,7 +432,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 0"
@@ -443,7 +443,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 1"
@@ -454,7 +454,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 2"
@@ -465,7 +465,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 3"
@@ -475,7 +475,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 0"
@@ -485,7 +485,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 1"
@@ -495,7 +495,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 32, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 2"
@@ -505,7 +505,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m 3,2"
@@ -515,7 +515,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-q -m 6,7"
@@ -525,7 +525,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE"
   shape: {cores: 1, warps: 4, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_setover,
             tests/regression/sm_port]
 - id: org-sgemm
@@ -535,7 +535,7 @@ tests:
   configs: ""
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
 - id: org-cache_order
@@ -545,7 +545,7 @@ tests:
   configs: ""
   shape: {cores: 4, threads: 32, l2cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-traw -twar"
@@ -556,7 +556,7 @@ tests:
   configs: "-DVX_CFG_SOCKET_SIZE=1"
   shape: {cores: 2, clusters: 2, threads: 32, l2cache: true, l3cache: true}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_carveout.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
 - id: reject-sm-l1-ways
@@ -661,7 +661,7 @@ tests:
   touches: &carveout_touches
     [VX_config.toml, VX_types.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_kmu.sv, hw/rtl/mem,
      hw/rtl/core, hw/rtl/dlmem, hw/rtl/libs/VX_level_arbiter.sv, sim/simx, sw/common/smem_carveout.h,
-     sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_bank_ref.h, sw/runtime/common, sw/runtime/include/vortex2.h,
+     sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h, sw/runtime/common, sw/runtime/include/vortex2.h,
      tests/regression/carveout]
   args: "-m 0"
 - id: carveout-capacity-rtl
@@ -756,7 +756,7 @@ tests:
   shape: {cores: 1, warps: 32, threads: 32}
   touches: &smem_l1_touches
     [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
-     hw/rtl/libs/VX_level_arbiter.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
+     hw/rtl/libs/VX_level_arbiter.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
      sw/common/smem_carveout.h, tests/regression/smem_bank]
   args: "-m 4"
 # Four issue slots, the H100's four schedulers per SM: at one slot the chase's operand collection adds a cycle
@@ -777,7 +777,7 @@ tests:
   configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2"
   shape: {cores: 2, warps: 16, threads: 32}
   touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem,
-            hw/rtl/dxa, hw/rtl/libs/VX_level_arbiter.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_port_ref.h,
+            hw/rtl/dxa, hw/rtl/libs/VX_level_arbiter.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h, sw/common/sm_port_ref.h,
             tests/regression/sm_port]
   args: "-m 11"
 - id: model_parity-smem-l1-under-miss

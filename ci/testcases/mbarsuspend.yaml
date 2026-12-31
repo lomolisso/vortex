@@ -47,7 +47,7 @@ tests:
     via: script
     driver: simx
     configs+: &sus_sm_configs "-DVX_CFG_L2_ENABLE -DVX_CFG_NUM_THREADS=16"
-    touches: &sus_sm_touches [VX_config.toml, hw/rtl/dlmem/VX_mbar_waiters.sv, hw/rtl/mem/VX_sm_sram.sv,
+    touches: &sus_sm_touches [VX_config.toml, hw/rtl/dlmem/VX_mbar_waiters.sv, hw/rtl/mem/VX_sm_sram,
                               sim/simx/mbar_waiters.cpp, sim/simx/mbar_waiters.h, sim/simx/mem/sm_sram.cpp,
                               sw/kernel/include/vx_mbar.h, tests/regression/mbar_suspend]
     env: {DRIVER: simx}

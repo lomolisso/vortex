@@ -173,8 +173,9 @@ ProcessorImpl::ProcessorImpl()
   static_assert(!VX_CFG_EXT_RASTER_ENABLED, "DLMEM does not support the raster extension");
   static_assert((VX_CFG_DLMEM_MAX_CLUSTER >= 1) && (VX_CFG_DLMEM_MAX_CLUSTER <= VX_CFG_NUM_CORES),
                 "DLMEM_MAX_CLUSTER must be between 1 and the cores of a cluster");
-  // The window stride is the local-memory size, and the RV64 base is only 256 KB aligned.
-  static_assert(VX_CFG_LMEM_LOG_SIZE == 18, "the shared memory is 256 KB per SM: VX_CFG_LMEM_LOG_SIZE must be 18");
+  // The window stride is the size of the SM's array.
+  static_assert((1u << VX_CFG_LMEM_LOG_SIZE) == VX_CFG_SM_SRAM_BYTES,
+                "the shared-memory window follows the SM array: set VX_CFG_SM_SRAM_BYTES, not VX_CFG_LMEM_LOG_SIZE");
   // The window sits above global memory, aligned to its own size (local memory x rank field).
   static_assert(uint64_t(VX_CFG_GLOBAL_MEM_SIZE) <= uint64_t(VX_MEM_DLMEM_BASE_ADDR),
                 "DLMEM requires the DLMEM window above global memory (GLOBAL_MEM_SIZE <= DLMEM_BASE_ADDR)");

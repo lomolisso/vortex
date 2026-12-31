@@ -206,7 +206,13 @@ module VX_sm_sram_top import VX_gpu_pkg::*; #(
         assign lsu_if[b].req_data.data    = in_data[b];
         assign lsu_if[b].req_data.byteen  = in_byteen[b];
         for (genvar i = 0; i < NUM_LANES; ++i) begin : g_user
-            assign lsu_if[b].req_data.user[i] = attr;
+            // Each lane is a hart of its own, as VX_lsu_slice numbers them.
+            mem_bus_attr_t lane_attr;
+            always @(*) begin
+                lane_attr = attr;
+                lane_attr.amo.hart_id = HART_ID_WIDTH'(i);
+            end
+            assign lsu_if[b].req_data.user[i] = lane_attr;
         end
         assign lsu_if[b].req_data.tag     = TAG_WIDTH'(in_tag[b]);
         assign in_ready[b]                = lsu_if[b].req_ready;

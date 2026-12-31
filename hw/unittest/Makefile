@@ -1054,13 +1054,19 @@ endif
 # (mbarrier ops included), a split change taking effect at once; again with
 # non-default priority levels; directed global cases on a full L1 (same
 # old-table index drawn twice, the victim looked up as it is drawn, a
-# store-allocate beside another block's hit on its victim).
+# store-allocate beside another block's hit on its victim). Steady streams of
+# row reads and writes against their design rates, the wait of every client
+# beside a tensor stream; the other sub-bank function; 128- and 64-KB arrays.
+# A memory that reads and writes in one cycle stops the run (VX_ram).
 run-sm-sram:
 ifeq ($(XLEN),64)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--unified --seed=11 --random=8000)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_SM_SRAM_RD_PRI_TCU=3 -DVX_CFG_SM_SRAM_WR_PRI_CPASYNC=0,--unified --seed=12 --random=4000)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE),--directed --seed=14)
 	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_ISSUE_WIDTH=4,--directed --seed=15)
+	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_HASH_SM_SRAM_SUB=0,--unified --seed=13 --random=4000)
+	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_SM_SRAM_BYTES=131072,--unified --seed=16 --random=2000)
+	$(call h100_twin_case,sm_sram,smem_bank,$(H100_SM_BASE) -DVX_CFG_SM_SRAM_BYTES=65536,--unified --seed=17 --random=2000)
 	$(MAKE) -C sm_sram clean
 else
 	@echo "run-sm-sram: the SM path is RV64 only (skipped at XLEN $(XLEN))"

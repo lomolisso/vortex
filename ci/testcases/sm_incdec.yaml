@@ -7,7 +7,7 @@ category: sm_incdec
 defaults:
   configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE"
   tier: smoke
-  touches: [hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/cache/VX_amo_alu.sv,
+  touches: [hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem/VX_sm_sram, hw/rtl/cache/VX_amo_alu.sv,
             hw/rtl/core/VX_lsu_slice.sv, hw/rtl/dlmem/VX_mbar_waiters.sv, sim/simx/mem, sim/simx/amo,
             sim/simx/types.h, sw/kernel/include/vx_atomic.h, sw/kernel/include/vx_mbar.h,
             tests/regression/sm_incdec]

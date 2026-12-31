@@ -104,7 +104,8 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
           dlmem_reject((`VX_CFG_DLMEM_MAX_CLUSTER < 1) || (`VX_CFG_DLMEM_MAX_CLUSTER > `VX_CFG_NUM_CORES),
                        "DLMEM_MAX_CLUSTER must be between 1 and the cores of a cluster")
         + dlmem_reject(`VX_CFG_SOCKET_SIZE > `VX_CFG_NUM_CORES, "DLMEM requires SOCKET_SIZE <= NUM_CORES")
-        + dlmem_reject(`VX_CFG_LMEM_LOG_SIZE != 18, "the shared memory is 256 KB per SM: VX_CFG_LMEM_LOG_SIZE must be 18")
+        + dlmem_reject((1 << `VX_CFG_LMEM_LOG_SIZE) != `VX_CFG_SM_SRAM_BYTES,
+                       "the shared-memory window follows the SM array: set VX_CFG_SM_SRAM_BYTES, not VX_CFG_LMEM_LOG_SIZE")
         + dlmem_reject(64'(`VX_CFG_GLOBAL_MEM_SIZE) > 64'(`VX_MEM_DLMEM_BASE_ADDR),
                        "DLMEM requires the DLMEM window above global memory (GLOBAL_MEM_SIZE <= DLMEM_BASE_ADDR)")
         + dlmem_reject((64'(`VX_MEM_DLMEM_BASE_ADDR) % (64'(1) << (`VX_CFG_LMEM_LOG_SIZE + DLMEM_RANK_BITS))) != 0,

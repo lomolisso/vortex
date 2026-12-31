@@ -9,7 +9,7 @@ category: mbar
 defaults:
   configs: "-DVX_CFG_EXT_A_ENABLE"
   tier: smoke
-  touches: [hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, hw/rtl/mem/VX_sm_sram.sv,
+  touches: [hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, hw/rtl/mem/VX_sm_sram,
             hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
             hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
             sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/mem/sm_sram,
@@ -444,7 +444,7 @@ tests:
               hw/rtl/core/VX_lsu_scheduler.sv, hw/rtl/core/VX_uop_sequencer.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_issue.sv, hw/rtl/core/VX_operands.sv,
               hw/rtl/core/VX_core.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/interfaces,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/cache/VX_amo_alu.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/cache/VX_amo_alu.sv,
               hw/rtl/cache/VX_amo_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_cluster.sv,
               sim/simx/dlmem, sim/simx/decode.cpp, sim/simx/instr.h, sim/simx/operands,
               sim/simx/lsu_unit, sim/simx/core, sim/simx/types.h, sim/simx/mem/sm_sram,
@@ -554,7 +554,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_mbar_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv,
@@ -994,7 +994,7 @@ tests:
               tests/regression/mbar_init_fence, sw/common/mbar_ref.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_cp_async.h, sw/kernel/include/vx_dlmem.h, hw/rtl/core/VX_cpa_unit.sv,
               sim/simx/cpa_unit, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/dlmem, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/mem/VX_lmem_switch.sv, hw/rtl/dlmem, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/VX_trace_pkg.sv, hw/rtl/core/VX_decode.sv,
               hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_lsu_unit.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_scheduler.sv, hw/rtl/core/VX_core.sv,
@@ -1358,7 +1358,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_load_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv,
@@ -1644,7 +1644,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_store_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache, hw/rtl/dlmem, hw/rtl/mem/VX_lmem_switch.sv,
@@ -1663,7 +1663,7 @@ tests:
   - id: dxa_store-bst-64k
     app: dxa_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SM_SRAM_BYTES=131072"
     touches: *dxa_store_touches
     args: "-m bst -z 65536"
   # 1D-5D tile stores in bounds; boxes past the end of every dimension (not written).
@@ -1850,13 +1850,13 @@ tests:
   - id: dxa_store-exit
     app: dxa_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SM_SRAM_BYTES=131072"
     touches: *dxa_store_touches
     args: "-m exit"
   - id: dxa_store-exit-l2l3
     app: dxa_store
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SM_SRAM_BYTES=131072"
     touches: *dxa_store_touches
     shape: {l2cache: true, l3cache: true}
     args: "-m exit"
@@ -2018,7 +2018,7 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: &dxa_tmap_touches [hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_mem_unit.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/core/VX_core.sv,
               hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv, hw/rtl/core/VX_wctl_unit.sv,
               hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/cache, hw/rtl/dlmem, hw/rtl/mem/VX_lmem_switch.sv,
@@ -2222,7 +2222,7 @@ tests:
               sw/kernel/include/vx_print.h, sw/runtime/include/vortex2.h, sw/runtime/include/dxa.h,
               sw/runtime/common, sw/common/dxa_tmap.h, sw/common/dxa_meta.h, sw/common/dlmem_ref.h,
               hw/rtl/dxa, sim/simx/dxa, hw/rtl/core/VX_alu_int.sv, sim/simx/alu_unit.cpp,
-              hw/rtl/core/VX_mem_unit.sv, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_cta_dispatch.sv,
+              hw/rtl/core/VX_mem_unit.sv, hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_cta_dispatch.sv,
               hw/rtl/core/VX_core.sv, hw/rtl/core/VX_execute.sv, hw/rtl/core/VX_sfu_unit.sv,
               hw/rtl/core/VX_wctl_unit.sv, hw/rtl/core/VX_bar_unit.sv, hw/rtl/VX_socket.sv,
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/cache, hw/rtl/dlmem,
@@ -2420,7 +2420,7 @@ tests:
     touches: &dsmem_coll_touches [tests/regression/dsmem_collectives, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
               sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, sim/simx/types.h,
               sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core,
@@ -3287,7 +3287,7 @@ tests:
     touches: &credit_touches [tests/regression/credit_reduction, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, sim/simx/types.h,
               sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core,
@@ -3366,7 +3366,7 @@ tests:
     touches: &cf_rmsnorm_touches [tests/regression/cf_rmsnorm, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, sim/simx/types.h,
               sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem, sim/simx/core,
@@ -3411,7 +3411,7 @@ tests:
     touches: &lamport_touches [tests/regression/hpcops_rmsnorm_lamport,
               tests/regression/dsmem_collectives, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
-              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv,
+              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram,
               hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
@@ -3524,7 +3524,7 @@ tests:
     touches: &cf_decoder_touches [tests/regression/cf_decoder, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
               hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
               sim/simx/core, sim/simx/processor.cpp, sw/common/mbar_ref.h, tests/regression/mbar_local,
@@ -3579,7 +3579,7 @@ tests:
     shape: &hpcops_topk_shape {cores: 8, warps: 32, threads: 32, l2cache: true}
     touches: &hpcops_topk_touches [tests/regression/hpcops_topk, tests/regression/dsmem_collectives, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
-              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv,
+              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram,
               hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
@@ -3627,7 +3627,7 @@ tests:
     touches: &fa4_ds_exchange_touches [tests/regression/fa4_ds_exchange, tests/regression/dsmem_collectives,
               sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h,
               sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
+              hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh,
               hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
               sim/simx/core, sim/simx/processor.cpp, sw/common/mbar_ref.h, tests/regression/mbar_local,
@@ -3750,7 +3750,7 @@ tests:
     shape: &e9d_shape {cores: 2, warps: 32, threads: 32, l2cache: true}
     touches: &dak_gemv_multicast_touches [tests/regression/dak_gemv_multicast, sw/kernel/include/vx_cuda.h,
               sw/kernel/include/vx_dlmem.h, sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h,
-              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv,
+              sw/runtime/include/vx_cuda_runtime.h, sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram,
               hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/dlmem,
               hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv,
               sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit, sim/simx/dlmem,
@@ -3806,7 +3806,7 @@ tests:
     env: {DG_SHAPE_N: "384", DG_SHAPE_K: "1024", DG_NUM_GROUPS: "2", DG_NUM_SMS: "2"}
     touches: &deepgemm_touches [tests/regression/deepgemm_fp8_1d2d, sw/kernel/include/vx_cuda.h, sw/kernel/include/vx_dlmem.h,
               sw/kernel/include/vx_mbar.h, sw/kernel/include/vx_dxa.h, sw/runtime/include/vx_cuda_runtime.h,
-              sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
+              sw/common/vx_cuda_fp.h, hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_decode.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, hw/rtl/dlmem, hw/rtl/core/VX_lsu_slice.sv, hw/rtl/core/VX_mem_unit.sv,
               hw/rtl/core/VX_core.sv, sim/simx/types.h, sim/simx/decode.cpp, sim/simx/amo, sim/simx/lsu_unit,
               sim/simx/dlmem, sim/simx/core, sim/simx/processor.cpp, sw/common/mbar_ref.h,
@@ -3854,7 +3854,7 @@ tests:
     configs: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, threads: 32, l2cache: true}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
     args: "-m all -d 0"
@@ -3872,7 +3872,7 @@ tests:
     shape: {cores: 1, warps: 4, threads: 32}
     touches: &mbar_cost_touches
       [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/mem, hw/rtl/core, hw/rtl/dlmem, hw/rtl/libs/VX_level_arbiter.sv,
-       sim/simx, sw/common/smem_bank_ref.h, sw/kernel/include/vx_mbar.h, tests/regression/mbar_cost]
+       sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h, sw/kernel/include/vx_mbar.h, tests/regression/mbar_cost]
     args: "-m lat"
   - id: mbar_cost-issue
     via: blackbox

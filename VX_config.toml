@@ -155,17 +155,20 @@ VX_CFG_SM2SM_EJECT_BYTES = 32                    # 05/spec.md §9.1
 
 [sm_sram]
 # One SRAM array per SM: shared memory from row 0 up, L1 data slots from the top row down.
+# 65536, 131072 or 262144 bytes; the shared-memory window and the configurations follow.
 VX_CFG_SM_SRAM_BYTES = 262144                    # 05/spec.md §1, §2
+# What the L1 keeps beside the largest shared-memory configuration.
+VX_CFG_L1_MIN_BYTES = 28672                      # 05/spec.md §2 (256 - 228 KiB)
 # Shared-memory configurations a launch may pick (KiB, ascending; repeats allowed).
 VX_CFG_SMEM_CONFIG_KB_0 = 8                      # 05/spec.md §2
-VX_CFG_SMEM_CONFIG_KB_1 = 16
-VX_CFG_SMEM_CONFIG_KB_2 = 32
-VX_CFG_SMEM_CONFIG_KB_3 = 64
-VX_CFG_SMEM_CONFIG_KB_4 = 100
-VX_CFG_SMEM_CONFIG_KB_5 = 132
-VX_CFG_SMEM_CONFIG_KB_6 = 164
-VX_CFG_SMEM_CONFIG_KB_7 = 196
-VX_CFG_SMEM_CONFIG_KB_8 = 228
+VX_CFG_SMEM_CONFIG_KB_1 = "expr: min(16, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_2 = "expr: min(32, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_3 = "expr: min(64, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_4 = "expr: min(100, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_5 = "expr: min(132, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_6 = "expr: min(164, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_7 = "expr: min(196, $VX_CFG_SMEM_PER_SM_MAX / 1024)"
+VX_CFG_SMEM_CONFIG_KB_8 = "expr: $VX_CFG_SMEM_PER_SM_MAX / 1024"
 # Rows between the shared region and the L1 that neither uses (the H100 leaves 8192).
 VX_CFG_L1_RESERVE_BYTES = 0
 VX_CFG_L1_MAX_LINES = "expr: ($VX_CFG_SM_SRAM_BYTES - $VX_CFG_L1_RESERVE_BYTES - $VX_CFG_SMEM_CONFIG_KB_0 * 1024) / $VX_CFG_DCACHE_LINE_SIZE"
@@ -176,12 +179,18 @@ VX_CFG_L1_TAG_SETS = "expr: 1 << clog2(($VX_CFG_L1_MAX_LINES + $VX_CFG_L1_TAG_WA
 VX_CFG_L1_VALID_BYTES = "expr: $VX_CFG_LMEM_BANK_BYTES"
 # Widest tag-side SRAM macro; tag and valid macros are split by ways to stay within it.
 VX_CFG_SRAM_MACRO_MAX_BITS = 256
+# Every 4-byte bank is made of sub-banks, each a memory with one access per cycle.
+VX_CFG_SM_SRAM_SUB_BANKS = 4
+VX_CFG_HASH_SM_SRAM_SUB = 1      # sub-bank of a row, in hw/rtl/mem/VX_sm_sram_sub.sv: 0 low bits, 1 XOR of all row bits, which spreads rows 512 B, 2 KB, 8 KB, ... apart
+VX_CFG_SM_SRAM_WRQ_DEPTH = 3     # writes that wait per sub-bank for a cycle without a read
 # Port priority levels 0..3: the highest level wins, equal levels share round robin.
 VX_CFG_SM_SRAM_RD_PRI_TCU = 1                    # 18/spec.md §1.2
-VX_CFG_SM_SRAM_RD_PRI_DXA = 1
-VX_CFG_SM_SRAM_RD_PRI_DSMEM = 1
-VX_CFG_SM_SRAM_RD_PRI_AMO = 1
+VX_CFG_SM_SRAM_RD_PRI_DXA = 0
+VX_CFG_SM_SRAM_RD_PRI_DSMEM = 0
+VX_CFG_SM_SRAM_RD_PRI_AMO = 0
 VX_CFG_SM_SRAM_RD_PRI_LSU = 0
+# Reads of the highest level in a row, while a lower one waits, before a lower one gets its turn.
+VX_CFG_SM_SRAM_RD_GUARD = 15
 VX_CFG_SM_SRAM_WR_PRI_L1FILL = 1
 VX_CFG_SM_SRAM_WR_PRI_DXA = 1
 VX_CFG_SM_SRAM_WR_PRI_DSMEM = 1
@@ -197,7 +206,12 @@ VX_CFG_SM_SRAM_AMO_PRI_LSU = 0
 VX_CFG_SM_SRAM_DSMEM_WR_BYTES = "expr: $VX_CFG_LMEM_PORT_BYTES"
 
 [[check]]
+SM_SRAM_SIZE_OK = ["expr: $VX_CFG_SM_SRAM_BYTES == 65536 or $VX_CFG_SM_SRAM_BYTES == 131072 or $VX_CFG_SM_SRAM_BYTES == 262144", "VX_CFG_SM_SRAM_BYTES must be 65536, 131072 or 262144"]
 SM_SRAM_ROWS_POW2 = ["expr: is_pow2($VX_CFG_SM_SRAM_BYTES / $VX_CFG_SM_DATAPATH_BYTES)", "VX_CFG_SM_SRAM_BYTES must be a power-of-two number of datapath rows"]
+SM_SRAM_SUB_BANKS_OK = ["expr: is_pow2($VX_CFG_SM_SRAM_SUB_BANKS) and $VX_CFG_SM_SRAM_SUB_BANKS <= 16 and 2 * $VX_CFG_SM_SRAM_SUB_BANKS <= $VX_CFG_SM_SRAM_BYTES / $VX_CFG_SM_DATAPATH_BYTES", "VX_CFG_SM_SRAM_SUB_BANKS must be a power of two up to 16 that leaves each sub-bank at least two rows"]
+HASH_SM_SRAM_SUB_OK = ["expr: $VX_CFG_HASH_SM_SRAM_SUB >= 0 and $VX_CFG_HASH_SM_SRAM_SUB <= 1", "VX_CFG_HASH_SM_SRAM_SUB must be 0 (low bits) or 1 (XOR of all row bits)"]
+SM_SRAM_WRQ_DEPTH_OK = ["expr: $VX_CFG_SM_SRAM_WRQ_DEPTH >= 2 and $VX_CFG_SM_SRAM_WRQ_DEPTH <= 8", "VX_CFG_SM_SRAM_WRQ_DEPTH must be 2 to 8: an atomic's write-back needs a place beside a waiting write"]
+SM_SRAM_RD_GUARD_OK = ["expr: $VX_CFG_SM_SRAM_RD_GUARD >= 1 and $VX_CFG_SM_SRAM_RD_GUARD <= 255", "VX_CFG_SM_SRAM_RD_GUARD must be 1 to 255"]
 SM_SRAM_IN_WINDOW = ["expr: $VX_CFG_SM_SRAM_BYTES < 2 * $VX_CFG_SMEM_PER_SM_MAX", "the shared-memory window (VX_CFG_SMEM_PER_SM_MAX rounded up to a power of two) must cover the SM array (VX_CFG_SM_SRAM_BYTES)"]
 SM_SRAM_FITS = ["expr: ($VX_CFG_SM_SRAM_BYTES - $VX_CFG_L1_RESERVE_BYTES - $VX_CFG_SMEM_CONFIG_KB_8 * 1024) / $VX_CFG_DCACHE_LINE_SIZE > $VX_CFG_SM_MAX_READ_LINES", "the smallest L1 must hold more lines than can be in flight (VX_CFG_SM_SRAM_BYTES - VX_CFG_L1_RESERVE_BYTES - the largest shared config)"]
 SMEM_CONFIGS_ASCENDING = ["expr: $VX_CFG_SMEM_CONFIG_KB_0 >= 1 and $VX_CFG_SMEM_CONFIG_KB_0 <= $VX_CFG_SMEM_CONFIG_KB_1 and $VX_CFG_SMEM_CONFIG_KB_1 <= $VX_CFG_SMEM_CONFIG_KB_2 and $VX_CFG_SMEM_CONFIG_KB_2 <= $VX_CFG_SMEM_CONFIG_KB_3 and $VX_CFG_SMEM_CONFIG_KB_3 <= $VX_CFG_SMEM_CONFIG_KB_4 and $VX_CFG_SMEM_CONFIG_KB_4 <= $VX_CFG_SMEM_CONFIG_KB_5 and $VX_CFG_SMEM_CONFIG_KB_5 <= $VX_CFG_SMEM_CONFIG_KB_6 and $VX_CFG_SMEM_CONFIG_KB_6 <= $VX_CFG_SMEM_CONFIG_KB_7 and $VX_CFG_SMEM_CONFIG_KB_7 <= $VX_CFG_SMEM_CONFIG_KB_8", "VX_CFG_SMEM_CONFIG_KB_0..8 must be >= 1 and ascending"]
@@ -628,7 +642,7 @@ VX_CFG_LMEM_LOG_SIZE = "expr: clog2($VX_CFG_SMEM_PER_SM_MAX)"
 # SM shared memory: 4-B banks across the SM datapath, one wavefront per cycle.
 VX_CFG_LMEM_BANK_BYTES = 4     # 05/spec.md §3.2
 VX_CFG_LMEM_PORT_BYTES = "expr: $VX_CFG_LMEM_NUM_BANKS * $VX_CFG_LMEM_BANK_BYTES"
-VX_CFG_SMEM_PER_SM_MAX = 233472          # 05/spec.md §2 (228 KiB)
+VX_CFG_SMEM_PER_SM_MAX = "expr: $VX_CFG_SM_SRAM_BYTES - $VX_CFG_L1_MIN_BYTES"  # 05/spec.md §2
 VX_CFG_SMEM_PER_CTA_MAX = "expr: $VX_CFG_SMEM_PER_SM_MAX"
 # wgmma shared-memory descriptor reach: the PTX format has a 14-bit start
 # address of 16 B.

@@ -13,8 +13,8 @@ SRCS := $(SRC_DIR)/main.cpp
 
 VX_SRCS := $(SRC_DIR)/kernel.cpp
 
-VX_HDRS := $(SRC_DIR)/common.h $(VORTEX_HOME)/sw/common/smem_bank_ref.h
-HDRS    := $(SRC_DIR)/common.h $(VORTEX_HOME)/sw/common/smem_bank_ref.h
+VX_HDRS := $(SRC_DIR)/common.h $(VORTEX_HOME)/sw/common/smem_bank_ref.h $(VORTEX_HOME)/sw/common/sm_sram_sub.h
+HDRS    := $(SRC_DIR)/common.h $(VORTEX_HOME)/sw/common/smem_bank_ref.h $(VORTEX_HOME)/sw/common/sm_sram_sub.h
 
 OPTS ?=
 

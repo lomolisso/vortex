@@ -6,6 +6,10 @@ all of them, used by SimX, the memory models and the tests. Every function takes
 128-byte line and returns an index. No cache or network knows how an index was made: tags hold the
 whole line address, so a function can be changed without touching them.
 
+Inside an SM one more function picks the sub-bank of a row of the shared-memory array, from the row
+number and not from an address: `VX_CFG_HASH_SM_SRAM_SUB`, in `hw/rtl/mem/VX_sm_sram_sub.sv` and
+`sw/common/sm_sram_sub.h`.
+
 ## Settings
 
 | Setting | Chooses | 0 | 1 | 2 | Module |

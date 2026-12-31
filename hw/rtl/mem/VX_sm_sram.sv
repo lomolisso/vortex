@@ -17,6 +17,8 @@
 // data slots (rows from the top down), with one read port and one write port
 // over all banks (SimX SmSram, sw/common/smem_bank_ref.h SramPortRef). Every
 // client takes whole rows or wavefronts; no line or fill buffer holds data.
+// The memories of the banks take one access per cycle: a write may wait in
+// VX_sm_sram_bank, and a grant is given only where the banks have room.
 module VX_sm_sram import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter NUM_BLOCKS = `VX_CFG_NUM_LSU_BLOCKS,
@@ -116,6 +118,8 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     localparam RD_LSU     = RD_ROWS + 1;
     localparam WR_CPA     = WR_ROWS;
     localparam WR_LSU     = WR_ROWS + 1;
+    localparam SUBS       = `VX_CFG_SM_SRAM_SUB_BANKS;
+    localparam SUB_W      = `LOG2UP(SUBS);
 
     `STATIC_ASSERT(BANKS * BANK_BYTES == SM_SRAM_ROW_BYTES, ("the banks must span one array row"))
     `STATIC_ASSERT(WORD % BANK_BYTES == 0, ("a lane word must hold whole bank words"))
@@ -262,6 +266,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     reg  [1:0][NH-1:0]                  eng_served;
     reg  [1:0][BANKS-1:0][BANK_BYTES-1:0] eng_wren;
     reg  [1:0][BANKS-1:0][BANK_W-1:0]   eng_wdata;
+    `UNUSED_VAR (eng_sel[1])
 
     always @(*) begin
         for (integer e = 0; e < 2; ++e) begin
@@ -380,21 +385,25 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_RD_PRI_DSMEM),
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_RD_PRI_DXA),
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_RD_PRI_TCU)};
-    wire [`CLOG2(RD_LSU+1)-1:0] rd_gnt_idx;
-    wire [RD_LSU:0]             rd_gnt;
+    // A read that needs a sub-bank whose write queue is full is held, keeps its
+    // turn, and the sub-bank writes.
+    wire [RD_LSU:0]             rd_pick;
+    wire [RD_LSU:0]             rd_ok;
+    wire [RD_LSU:0]             rd_gnt = rd_pick & rd_ok;
 
     VX_level_arbiter #(
         .NUM_REQS (RD_LSU + 1),
-        .LEVEL_W  (SM_SRAM_PRI_W)
+        .LEVEL_W  (SM_SRAM_PRI_W),
+        .GUARD    (`VX_CFG_SM_SRAM_RD_GUARD)
     ) rd_arb (
         .clk          (clk),
         .reset        (reset),
         .requests     (rd_req),
         .levels       (rd_lvl),
-        .grant_index  (rd_gnt_idx),
-        .grant_onehot (rd_gnt),
+        `UNUSED_PIN   (grant_index),
+        .grant_onehot (rd_pick),
         `UNUSED_PIN   (grant_valid),
-        .grant_ready  (1'b1)
+        .grant_ready  (|rd_gnt)
     );
     assign rd_ready = rd_gnt[RD_ROWS-1:0];
 
@@ -514,15 +523,16 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     assign wr_req[2]      = mrg_valid && ~mrg_open;
     assign wr_req[WR_CPA] = cpa_stg_valid && (|cpa_rem_r) && ~ack_valid_r;
     assign wr_req[WR_LSU] = cur_valid && cur.rw && ~cur.amo && ~cur.mbar && (|cur_rem);
-    wire amo_wb_now;
     wire [WR_LSU:0][SM_SRAM_PRI_W-1:0] wr_lvl = {
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_WR_PRI_LSU),
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_WR_PRI_CPASYNC),
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_WR_PRI_DSMEM),
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_WR_PRI_DXA),
         SM_SRAM_PRI_W'(`VX_CFG_SM_SRAM_WR_PRI_L1FILL)};
-    wire [`CLOG2(WR_LSU+1)-1:0] wr_gnt_idx;
-    wire [WR_LSU:0]             wr_gnt;
+    // A client's write enters the queues of its sub-banks in one cycle, or waits.
+    wire [WR_LSU:0]             wr_pick;
+    wire [WR_LSU:0]             wr_ok;
+    wire [WR_LSU:0]             wr_gnt = wr_pick & wr_ok;
 
     VX_level_arbiter #(
         .NUM_REQS (WR_LSU + 1),
@@ -530,12 +540,12 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     ) wr_arb (
         .clk          (clk),
         .reset        (reset),
-        .requests     (amo_wb_now ? '0 : wr_req),
+        .requests     (wr_req),
         .levels       (wr_lvl),
-        .grant_index  (wr_gnt_idx),
-        .grant_onehot (wr_gnt),
+        `UNUSED_PIN   (grant_index),
+        .grant_onehot (wr_pick),
         `UNUSED_PIN   (grant_valid),
-        .grant_ready  (1'b1)
+        .grant_ready  (|wr_gnt)
     );
 
     VX_popcount #(
@@ -593,14 +603,12 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     // until granted; the winners together are one RD_AMO read. Granted, a
     // pair updates per bank the first of the winner's remaining lanes there
     // (one lane when the two firsts differ and one is 8 B: the earlier). The
-    // ALU works on the bank output the next cycle (C) and the write-back takes
-    // the write port first SM_SRAM_AMO_STAGES after the grant (W).
+    // ALU works on the bank output the next cycle (C) and the write-back enters
+    // the banks SM_SRAM_AMO_STAGES after the grant (W), beside a client write.
 
-    wire [BANKS-1:0][BANK_W-1:0]     bk_ram;
     wire [BANKS-1:0][BANK_W-1:0]     bk_rdata;
-    wire [BANKS-1:0][ROW_W-1:0]      bw_row;   // this cycle's client write, AMO write-backs excluded
+    wire [BANKS-1:0][ROW_W-1:0]      bw_row;   // this cycle's client write
     wire [BANKS-1:0][BANK_BYTES-1:0] bw_be;
-    wire [BANKS-1:0][ROW_W-1:0]      rrow_r;   // each bank's last read row
     wire [BANKS-1:0]                 aw_valid;
     wire [BANKS-1:0][ROW_W-1:0]      aw_row;
     wire [BANKS-1:0][BANK_BYTES-1:0] aw_be;
@@ -910,36 +918,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         end
     end
 
-    // Forwarding: a read at t returns the array before t's write, so data read
-    // at t - 1 takes the AMO write-backs of t - 1 and t (granted before it).
-    reg  [BANKS-1:0]                 awp_v;
-    reg  [BANKS-1:0][ROW_W-1:0]      awp_row;
-    reg  [BANKS-1:0][BANK_BYTES-1:0] awp_be;
-    reg  [BANKS-1:0][BANK_W-1:0]     awp_data;
-    reg  [BANKS-1:0][ROW_W-1:0]      bwp_row;
-    reg  [BANKS-1:0][BANK_BYTES-1:0] bwp_be;
-    reg  [BANKS-1:0][BANK_W-1:0]     fwd;
-    always @(*) begin
-        for (integer bk = 0; bk < BANKS; ++bk) begin
-            fwd[bk] = bk_ram[bk];
-            for (integer y = 0; y < BANK_BYTES; ++y) begin
-                if (awp_v[bk] && awp_row[bk] == rrow_r[bk] && awp_be[bk][y])
-                    fwd[bk][y*8 +: 8] = awp_data[bk][y*8 +: 8];
-                if (aw_valid[bk] && aw_row[bk] == rrow_r[bk] && aw_be[bk][y])
-                    fwd[bk][y*8 +: 8] = aw_data[bk][y*8 +: 8];
-            end
-        end
-    end
-    assign bk_rdata = fwd;
-    always @(posedge clk) begin
-        awp_v    <= reset ? '0 : aw_valid;
-        awp_row  <= aw_row;
-        awp_be   <= aw_be;
-        awp_data <= aw_data;
-        bwp_row  <= bw_row;
-        bwp_be   <= reset ? '0 : bw_be;
-    end
-
     // C: the ALUs (per pair a 64-bit unit on the even bank, a 32-bit one on
     // the odd); an 8-B lane is the even bank's op over both banks.
     wire [BANKS-1:0]        c_own;      // the bank's own lane-op (not the odd half of an 8-B one)
@@ -969,7 +947,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             amo_req_t at;
             assign at = c_attr[bk];
             wire wide_op = (k == 0) && is_wide;
-            wire [63:0] old = wide_op ? {fwd[2*p+1], fwd[2*p]} : 64'(fwd[bk]);
+            wire [63:0] old = wide_op ? {bk_rdata[2*p+1], bk_rdata[2*p]} : 64'(bk_rdata[bk]);
             wire [63:0] ret_w;
             wire mflip;
             wire [3:0] merr;
@@ -1042,19 +1020,23 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             wire c_mine = c_hit && rs_hart[cx] == hid;
             assign sc_ok[k] = c_mine;
             wire [RS_W-1:0] ox, oy;
-            wire o_brk_b, o_brk_c;
+            wire o_brk_b, o_brk_c, o_late;
             if (k == 0) begin : g_odd
                 assign ox = RS_W'(bw_row[bk+1] & ROW_W'(RS - 1));
                 assign oy = RS_W'(c_row[bk+1] & ROW_W'(RS - 1));
                 assign o_brk_b = (|bw_be[bk+1]) && rs_v[ox] && rs_wide[ox] && rs_row[ox] == bw_row[bk+1];
                 assign o_brk_c = c_store[bk+1] && rs_v[oy] && rs_wide[oy] && rs_row[oy] == c_row[bk+1];
+                assign o_late  = is_wide && (|bw_be[bk+1]) && bw_row[bk+1] == c_row[bk];
             end else begin : g_no_odd
                 assign ox = '0;
                 assign oy = '0;
                 assign o_brk_b = 1'b0;
                 assign o_brk_c = 1'b0;
+                assign o_late  = 1'b0;
                 `UNUSED_VAR (rs_wide)
             end
+            // The value an LR returns lacks a client write of this cycle: it takes no reservation.
+            wire late = ((|bw_be[bk]) && bw_row[bk] == c_row[bk]) || o_late;
             always @(posedge clk) begin
                 if (reset) begin
                     rs_v <= '0;
@@ -1071,7 +1053,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
                         rs_v[cx] <= 1'b0;
                     if (fin && c_attr[bk].amo_op == AMO_OP_LR) begin
                         if (~rs_v[cx] || rs_hold[cx] == '0 || rs_hart[cx] == hid) begin
-                            rs_v[cx]    <= 1'b1;
+                            rs_v[cx]    <= ~late;
                             rs_row[cx]  <= c_row[bk];
                             rs_wide[cx] <= (k == 0) && is_wide;
                             rs_hart[cx] <= hid;
@@ -1084,7 +1066,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             end
         end
 
-        // W: the write-backs, minus bytes a client wrote at G or C (granted after the read).
+        // W: the write-backs, minus bytes a client wrote at C. A write at G is already in the old value.
         reg [1:0]                 wv_r;
         reg [1:0][ROW_W-1:0]      wrow_r;
         reg [1:0][BANK_BYTES-1:0] wbe_r;
@@ -1092,8 +1074,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         for (genvar k = 0; k < 2; ++k) begin : g_wb
             localparam bk = 2 * p + k;
             wire st = (k == 1 && is_wide) ? c_store[2*p] : c_store[bk];
-            wire [BANK_BYTES-1:0] late = ((bwp_row[bk] == c_row[bk]) ? bwp_be[bk] : '0)
-                                       | ((bw_row[bk] == c_row[bk]) ? bw_be[bk] : '0);
+            wire [BANK_BYTES-1:0] late = (bw_row[bk] == c_row[bk]) ? bw_be[bk] : '0;
             always @(posedge clk) begin
                 wv_r[k]    <= ~reset && st;
                 wrow_r[k]  <= c_row[bk];
@@ -1107,7 +1088,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
         end
         `UNUSED_VAR (new_w[1][63:32])
     end
-    assign amo_wb_now = (|aw_valid);
     `UNUSED_VAR (c_wide)
 
     for (genvar bk = 0; bk < BANKS; ++bk) begin : g_mbar_evt
@@ -1249,87 +1229,131 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     // ---------------------------------------------------------------------
     // The banks.
 
+    wire [BANKS-1:0][WR_LSU:0][ROW_W-1:0]      cw_row;  // each client's write
+    wire [BANKS-1:0][WR_LSU:0][BANK_BYTES-1:0] cw_be;
+    wire [BANKS-1:0][WR_LSU:0][BANK_W-1:0]     cw_data;
+    wire [BANKS-1:0][RD_LSU:0]                 bk_rd_no;  // the client's read, or write, has no room in the bank
+    wire [BANKS-1:0][WR_LSU:0]                 bk_wr_no;
+    wire [BANKS-1:0][WR_LSU:0]                 bk_wr_lost; // ... because of this cycle's write-back
+
     for (genvar bk = 0; bk < BANKS; ++bk) begin : g_banks
-        reg [ROW_W-1:0]      raddr, waddr;
-        reg                  rd_en, wr_en;
-        reg [BANK_BYTES-1:0] wren;
+        localparam COL = bk * BANK_BYTES / SM_SRAM_COL_BYTES;
+
+        wire [SUBS-1:0] full, blocked, beside;
+
+        // reads
+        wire [RD_LSU:0]            cr_en;
+        wire [RD_LSU:0][ROW_W-1:0] cr_row;
+        for (genvar c = 0; c < RD_ROWS; ++c) begin : g_rd_rows
+            assign cr_en[c]  = 1'b1;
+            assign cr_row[c] = rd_row[c][COL];
+        end
+        assign cr_en[RD_ROWS]  = ag_bv[bk];
+        assign cr_row[RD_ROWS] = ag_brow[bk];
+        assign cr_en[RD_LSU]   = eng_sel[0][bk];
+        assign cr_row[RD_LSU]  = eng_sel_row[0][bk];
+
+        reg [ROW_W-1:0] raddr;
+        always @(*) begin
+            raddr = '0;
+            for (integer c = 0; c <= RD_LSU; ++c) begin
+                raddr = raddr | (cr_row[c] & {ROW_W{rd_pick[c]}});
+            end
+        end
+        for (genvar c = 0; c <= RD_LSU; ++c) begin : g_rd_ok
+            wire [SUB_W-1:0] sub;
+            VX_sm_sram_sub #(.SUBS (SUBS), .ROWS (SM_SRAM_ROWS)) select (
+                .row (cr_row[c]), .sub (sub), `UNUSED_PIN (index)
+            );
+            assign bk_rd_no[bk][c] = cr_en[c] && full[sub];
+        end
+
+        // writes
+        for (genvar c = 0; c < 2; ++c) begin : g_wr_rows
+            assign cw_row[bk][c]  = wr_data[c].row;
+            assign cw_be[bk][c]   = wr_data[c].byteen[bk * BANK_BYTES +: BANK_BYTES];
+            assign cw_data[bk][c] = wr_data[c].data[bk * BANK_W +: BANK_W];
+        end
+        assign cw_row[bk][2]       = mrg_row;
+        assign cw_be[bk][2]        = mrg_be[bk * BANK_BYTES +: BANK_BYTES];
+        assign cw_data[bk][2]      = mrg_data[bk * BANK_W +: BANK_W];
+        assign cw_row[bk][WR_CPA]  = eng_sel_row[1][bk];
+        assign cw_be[bk][WR_CPA]   = eng_wren[1][bk];
+        assign cw_data[bk][WR_CPA] = eng_wdata[1][bk];
+        assign cw_row[bk][WR_LSU]  = eng_sel_row[0][bk];
+        assign cw_be[bk][WR_LSU]   = eng_wren[0][bk];
+        assign cw_data[bk][WR_LSU] = eng_wdata[0][bk];
+
+        reg [ROW_W-1:0]      waddr;
+        reg [BANK_BYTES-1:0] wmask;
         reg [BANK_W-1:0]     wdata;
         always @(*) begin
-            rd_en = 1'b0;
-            raddr = '0;
-            for (integer c = 0; c < RD_ROWS; ++c) begin
-                if (rd_gnt[c]) begin
-                    rd_en = 1'b1;
-                    raddr = rd_row[c][bk * BANK_BYTES / SM_SRAM_COL_BYTES];
-                end
-            end
-            if (rd_gnt[RD_LSU] && eng_sel[0][bk]) begin
-                rd_en = 1'b1;
-                raddr = eng_sel_row[0][bk];
-            end
-            if (rd_gnt[RD_ROWS] && ag_bv[bk]) begin
-                rd_en = 1'b1;
-                raddr = ag_brow[bk];
-            end
-            wr_en = 1'b0;
             waddr = '0;
-            wren  = '0;
+            wmask = '0;
             wdata = '0;
-            for (integer c = 0; c < 2; ++c) begin
-                if (wr_gnt[c]) begin
-                    waddr = wr_data[c].row;
-                    wren  = wr_data[c].byteen[bk * BANK_BYTES +: BANK_BYTES];
-                    wdata = wr_data[c].data[bk * BANK_W +: BANK_W];
-                end
+            for (integer c = 0; c <= WR_LSU; ++c) begin
+                waddr = waddr | (cw_row[bk][c] & {ROW_W{wr_pick[c]}});
+                wmask = wmask | (cw_be[bk][c] & {BANK_BYTES{wr_gnt[c]}});
+                wdata = wdata | (cw_data[bk][c] & {BANK_W{wr_pick[c]}});
             end
-            if (wr_gnt[2]) begin
-                waddr = mrg_row;
-                wren  = mrg_be[bk * BANK_BYTES +: BANK_BYTES];
-                wdata = mrg_data[bk * BANK_W +: BANK_W];
-            end
-            if (wr_gnt[WR_CPA] && eng_sel[1][bk]) begin
-                waddr = eng_sel_row[1][bk];
-                wren  = eng_wren[1][bk];
-                wdata = eng_wdata[1][bk];
-            end
-            if (wr_gnt[WR_LSU] && eng_sel[0][bk]) begin
-                waddr = eng_sel_row[0][bk];
-                wren  = eng_wren[0][bk];
-                wdata = eng_wdata[0][bk];
-            end
-            if (aw_valid[bk]) begin
-                waddr = aw_row[bk];
-                wren  = aw_be[bk];
-                wdata = aw_data[bk];
-            end
-            wr_en = (|wren);
+        end
+        for (genvar c = 0; c <= WR_LSU; ++c) begin : g_wr_ok
+            wire [SUB_W-1:0] sub;
+            VX_sm_sram_sub #(.SUBS (SUBS), .ROWS (SM_SRAM_ROWS)) select (
+                .row (cw_row[bk][c]), .sub (sub), `UNUSED_PIN (index)
+            );
+            assign bk_wr_no[bk][c]   = (|cw_be[bk][c]) && blocked[sub];
+            assign bk_wr_lost[bk][c] = (|cw_be[bk][c]) && beside[sub];
         end
         assign bw_row[bk] = waddr;
-        assign bw_be[bk]  = aw_valid[bk] ? '0 : wren;
-        reg [ROW_W-1:0] rrow;
-        always @(posedge clk) begin
-            if (rd_en)
-                rrow <= raddr;
-        end
-        assign rrow_r[bk] = rrow;
+        assign bw_be[bk]  = wmask;
 
-        VX_dp_ram #(
-            .DATAW    (BANK_W),
-            .SIZE     (SM_SRAM_ROWS),
-            .WRENW    (BANK_BYTES),
-            .OUT_REG  (1),
-            .RDW_MODE ("R")
-        ) bank_ram (
-            .clk   (clk),
-            .reset (reset),
-            .read  (rd_en),
-            .write (wr_en),
-            .wren  (wren),
-            .waddr (waddr),
-            .wdata (wdata),
-            .raddr (raddr),
-            .rdata (bk_ram[bk])
+        VX_sm_sram_bank #(
+            .ROWS  (SM_SRAM_ROWS),
+            .SUBS  (SUBS),
+            .DEPTH (`VX_CFG_SM_SRAM_WRQ_DEPTH),
+            .BYTES (BANK_BYTES)
+        ) bank (
+            .clk     (clk),
+            .reset   (reset),
+            .full    (full),
+            .blocked (blocked),
+            .beside  (beside),
+            .read    (|(rd_gnt & cr_en)),
+            .raddr   (raddr),
+            .rdata   (bk_rdata[bk]),
+            .wb      (aw_valid[bk]),
+            .wb_addr (aw_row[bk]),
+            .wb_mask (aw_be[bk]),
+            .wb_data (aw_data[bk]),
+            .write   (|wmask),
+            .waddr   (waddr),
+            .wmask   (wmask),
+            .wdata   (wdata)
         );
+    end
+
+    // Atomics pause while a client's write waits for the room their write-backs took.
+    reg amo_stop_r;
+    for (genvar c = 0; c <= RD_LSU; ++c) begin : g_rd_ok
+        wire [BANKS-1:0] no;
+        for (genvar bk = 0; bk < BANKS; ++bk) begin : g_no
+            assign no[bk] = bk_rd_no[bk][c];
+        end
+        assign rd_ok[c] = ~(|no) && ~((c == RD_ROWS) && amo_stop_r);
+    end
+    wire [WR_LSU:0] wr_lost;
+    for (genvar c = 0; c <= WR_LSU; ++c) begin : g_wr_ok
+        wire [BANKS-1:0] no, lost;
+        for (genvar bk = 0; bk < BANKS; ++bk) begin : g_no
+            assign no[bk]   = bk_wr_no[bk][c];
+            assign lost[bk] = bk_wr_lost[bk][c];
+        end
+        assign wr_ok[c]   = ~(|no);
+        assign wr_lost[c] = (|lost);
+    end
+    always @(posedge clk) begin
+        amo_stop_r <= ~reset && (|(wr_pick & wr_lost));
     end
 
     // Row-read responses: the bank stage, then the release register.
@@ -1354,8 +1378,6 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
     assign rd_rsp_valid = rdr_valid;
     assign rd_rsp_data  = rdr_data;
     assign rd_rsp_tag   = rdr_tag;
-    `UNUSED_VAR (wr_gnt_idx)
-    `UNUSED_VAR (rd_gnt_idx)
 
     // ---------------------------------------------------------------------
     // Stage progress.

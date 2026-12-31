@@ -35,6 +35,7 @@ constexpr uint32_t BANK_BYTES = SmSram::BANK_BYTES;
 constexpr uint32_t BANK_W     = BANK_BYTES * 8;
 constexpr uint32_t ROW_BYTES  = SmSram::ROW_BYTES;
 constexpr uint32_t ROWS       = SmSram::ROWS;
+constexpr uint32_t SUBS       = VX_CFG_SM_SRAM_SUB_BANKS;
 constexpr uint32_t LANES      = SmSram::LANES;
 constexpr uint32_t WORD       = SmSram::WORD;
 constexpr uint32_t HPW        = SmSram::HPW;
@@ -226,10 +227,11 @@ public:
     : simobject_(simobject)
     , config_(config)
     , mem_(size_t(ROWS) * ROW_BYTES, 0)
+    , queues_(VX_CFG_SM_SRAM_SUB_BANKS, VX_CFG_SM_SRAM_WRQ_DEPTH, VX_CFG_HASH_SM_SRAM_SUB, ROWS)
   {
     cfg_ = SmSram::cfg_of(VX_CFG_SMEM_PER_SM_MAX);
     ram_stats_ = RamStats("sm array", RamStats::place(simobject->name()),
-                          RamStats::Shape{BANKS, ROWS, BANK_W, 8});
+                          RamStats::Shape{BANKS * SUBS, ROWS / SUBS, BANK_W, 8, "1RW"});
     rd_lvl_ = {VX_CFG_SM_SRAM_RD_PRI_TCU, VX_CFG_SM_SRAM_RD_PRI_DXA, VX_CFG_SM_SRAM_RD_PRI_DSMEM,
                VX_CFG_SM_SRAM_RD_PRI_AMO, VX_CFG_SM_SRAM_RD_PRI_LSU};
     wr_lvl_ = {VX_CFG_SM_SRAM_WR_PRI_L1FILL, VX_CFG_SM_SRAM_WR_PRI_DXA, VX_CFG_SM_SRAM_WR_PRI_DSMEM,
@@ -249,8 +251,10 @@ public:
 
   void reset() {
     cfg_ = SmSram::cfg_of(VX_CFG_SMEM_PER_SM_MAX);
-    sh_rr_ = wf_rr_ = rd_rr_ = wr_rr_ = cpa_rr_ = 0;
-    pair_rr_.fill(0);
+    sh_rr_ = wf_rr_ = rd_rr_ = wr_rr_ = cpa_rr_ = sbr::LevelState();
+    pair_rr_.fill(sbr::LevelState());
+    queues_.reset();
+    amo_stop_ = false;
     hold_v_.fill(false);
     hold_c_.fill(0);
     stg_valid_ = false;
@@ -276,7 +280,6 @@ public:
     cfol_ = 0;
     cfol_ln_ = 0;
     wb_cur_.fill(Wb());
-    bw_prev_.fill(ClientWr());
     for (auto& b : rsv_) for (auto& r : b) r = Rsv();
     rs_acc_ = {};
     cap_push_.clear();
@@ -323,7 +326,7 @@ public:
     // op (cp.async.mbarrier.arrive) goes to the mbarrier op queue instead,
     // ahead of the LSU's: the warps' phase checks wait for it.
     uint32_t cpa_idx = nblk;
-    uint32_t cpa_rr = cpa_rr_;
+    sbr::LevelState cpa_rr = cpa_rr_;
     WfItem cpa_in;
     if (!cpa_valid_) {
       bool req[32] = {};
@@ -341,13 +344,13 @@ public:
 
     // Shared head and the stage's pick.
     uint32_t sh_idx = nblk;
+    sbr::LevelState sh_rr = sh_rr_;
     {
       bool req[32] = {};
       for (uint32_t b = 0; b < nblk; ++b)
         req[b] = !simobject_->LsuReqIn.at(b).empty();
       uint8_t lvl[32] = {};
-      uint32_t rr = sh_rr_;
-      sh_idx = sbr::level_pick(lvl, req, nblk, rr);
+      sh_idx = sbr::level_pick(lvl, req, nblk, sh_rr);
     }
     WfItem sh_item;
     if (sh_idx < nblk)
@@ -427,30 +430,70 @@ public:
       amo_rd_req |= pr_v[p];
     }
 
-    // Read port and write port.
+    // Read port. A sub-bank whose write queue is full writes: a read that needs
+    // it is held and keeps its turn. So is an atomic while a client's write
+    // waits for the room that the write-backs of atomics took.
     uint32_t rd_gnt;
+    sbr::BankRows rd_rows;
     {
       bool req[RD_N];
       for (uint32_t c = 0; c < RD_ROWS; ++c)
         req[c] = !simobject_->RowRdIn.at(c).empty();
       req[RD_AMO] = amo_rd_req;
       req[RD_LSU] = cur_valid && !cur_.rw && !cur_.amo && !cur_.mbar;
-      rd_gnt = sbr::level_pick(rd_lvl_.data(), req, RD_N, rd_rr_);
+      sbr::LevelState st = rd_rr_;
+      rd_gnt = sbr::level_pick(rd_lvl_.data(), req, RD_N, st, VX_CFG_SM_SRAM_RD_GUARD);
+      if (rd_gnt < RD_ROWS) {
+        const auto& rq = simobject_->RowRdIn.at(rd_gnt).peek();
+        for (uint32_t bk = 0; bk < BANKS; ++bk)
+          rd_rows.set(bk, rq.row.at(bk * BANK_BYTES / 16));
+      } else if (rd_gnt == RD_AMO) {
+        for (uint32_t p = 0; p < PAIRS; ++p) {
+          const auto& hl = ah[pr_c[p]];
+          if (pr_v[p] && pr_ev[p]) {
+            rd_rows.set(2 * p, hl[pr_e[p]].row);
+            if (hl[pr_e[p]].wide)
+              rd_rows.set(2 * p + 1, hl[pr_e[p]].row);
+          }
+          if (pr_v[p] && pr_ov[p])
+            rd_rows.set(2 * p + 1, hl[pr_o[p]].row);
+        }
+      } else if (rd_gnt == RD_LSU) {
+        for (uint32_t bk = 0; bk < BANKS; ++bk) {
+          if (eng0.sel[bk])
+            rd_rows.set(bk, eng0.sel_row[bk]);
+        }
+      }
+      if (queues_.read_ok(rd_rows) && !(rd_gnt == RD_AMO && amo_stop_)) {
+        rd_rr_ = st;
+      } else {
+        rd_gnt = RD_N;
+        rd_rows = sbr::BankRows();
+      }
     }
-    bool amo_wb_now = false;
-    for (auto& w : wb_cur_)
-      amo_wb_now |= w.v;
-    uint32_t wr_gnt = WR_N;
-    if (!amo_wb_now) {
+    const bool amo_gnt = (rd_gnt == RD_AMO);
+    for (uint32_t bk = 0; bk < BANKS; ++bk) {
+      if ((rd_rows.mask >> bk) & 1)
+        ram_stats_.read(this->macro_of(bk, rd_rows.row[bk]));
+    }
+
+    // Write port, beside this cycle's AMO write-backs.
+    sbr::BankRows wb_rows;
+    for (uint32_t bk = 0; bk < BANKS; ++bk) {
+      if (wb_cur_[bk].v)
+        wb_rows.set(bk, wb_cur_[bk].row, wb_cur_[bk].be);
+    }
+    uint32_t wr_gnt;
+    sbr::LevelState wr_st = wr_rr_;
+    {
       bool req[WR_N];
       req[0] = !simobject_->WrIn.at(0).empty();
       req[1] = !simobject_->WrIn.at(1).empty();
       req[2] = mrg_valid_ && !mrg_open_;
       req[WR_CPA] = cpa_valid_ && cpa_rem_ != 0 && !ack_valid;
       req[WR_LSU] = cur_valid && cur_.rw && !cur_.amo && !cur_.mbar && cur_rem != 0;
-      wr_gnt = sbr::level_pick(wr_lvl_.data(), req, WR_N, wr_rr_);
+      wr_gnt = sbr::level_pick(wr_lvl_.data(), req, WR_N, wr_st);
     }
-    const bool amo_gnt = (rd_gnt == RD_AMO);
 
     // This cycle's client write per bank.
     std::array<ClientWr, BANKS> bw{};
@@ -477,27 +520,67 @@ public:
         bw[bk] = {eng0.sel_row[bk], eng0.wren[bk]};
       }
     }
-
-    // W: the write-backs skip bytes a client wrote at G or C (logically later).
+    sbr::BankRows wr_rows;
     for (uint32_t bk = 0; bk < BANKS; ++bk) {
-      uint32_t late = 0;
-      if (bw_prev_[bk].row == creg_[bk].row) late |= bw_prev_[bk].be;
-      if (bw[bk].row == creg_[bk].row) late |= bw[bk].be;
+      if (bw[bk].be != 0)
+        wr_rows.set(bk, bw[bk].row, bw[bk].be);
+    }
+    amo_stop_ = false;
+    if (queues_.write_ok(wr_rows, wb_rows, amo_stop_)) {
+      wr_rr_ = wr_st;
+    } else {
+      wr_gnt = WR_N;
+      fill_in = nullptr;
+      wr_rows = sbr::BankRows();
+      bw.fill(ClientWr());
+    }
+
+    // The array holds every granted write from here on; the queues only time
+    // the memories, as a read takes the bytes that still wait there.
+    queues_.tick(rd_rows, wb_rows, wr_rows, [&](uint32_t bk, uint32_t sub, uint32_t be) {
+      if (be != 0)
+        ram_stats_.write(bk * SUBS + sub, 8 * __builtin_popcount(be));
+    });
+    for (uint32_t bk = 0; bk < BANKS; ++bk) {
+      if (wb_cur_[bk].v)
+        this->bank_write(bk, wb_cur_[bk].row, wb_cur_[bk].be, wb_cur_[bk].data);
+    }
+    if (wr_gnt < WR_N) {
+      for (uint32_t bk = 0; bk < BANKS; ++bk) {
+        uint64_t d = 0;
+        if (fill_in) {
+          std::memcpy(&d, &fill_in->data[bk * BANK_BYTES], BANK_BYTES);
+        } else if (wr_gnt == 2) {
+          std::memcpy(&d, &mrg_data_[bk * BANK_BYTES], BANK_BYTES);
+        } else if (wr_gnt == WR_CPA) {
+          d = eng1.wdata[bk];
+        } else {
+          d = eng0.wdata[bk];
+        }
+        if (bw[bk].be != 0)
+          this->bank_write(bk, bw[bk].row, bw[bk].be, d);
+      }
+      ++perf_stats_.writes;
+      if (wr_gnt == 0)
+        simobject_->FillDoneOut.send(fill_in->row, 0);
+    }
+
+    // The write-backs of the atomics in C skip bytes a client wrote now (logically later).
+    for (uint32_t bk = 0; bk < BANKS; ++bk) {
+      const uint32_t late = (bw[bk].row == creg_[bk].row) ? bw[bk].be : 0;
       wb_next[bk].be = ~late & ((1u << BANK_BYTES) - 1);
       wb_next[bk].row = creg_[bk].row;
     }
 
-    // Reads: the array before this cycle's write, with the AMO write-backs
-    // of this cycle and the next (granted before the read).
+    // Reads see every write granted up to this cycle and the atomics in C.
     auto bank_read = [&](uint32_t bk, uint32_t row) {
       uint64_t d = 0;
       std::memcpy(&d, &mem_[size_t(row) * ROW_BYTES + bk * BANK_BYTES], BANK_BYTES);
-      for (const Wb* w : {&wb_cur_[bk], &wb_next[bk]}) {
-        if (!w->v || w->row != row)
-          continue;
+      const Wb& w = wb_next[bk];
+      if (w.v && w.row == row) {
         for (uint32_t k = 0; k < BANK_BYTES; ++k) {
-          if ((w->be >> k) & 1)
-            d = (d & ~(0xffull << (8 * k))) | (w->data & (0xffull << (8 * k)));
+          if ((w.be >> k) & 1)
+            d = (d & ~(0xffull << (8 * k))) | (w.data & (0xffull << (8 * k)));
         }
       }
       return d;
@@ -516,17 +599,12 @@ public:
       for (uint32_t bk = 0; bk < BANKS; ++bk) {
         uint64_t d = bank_read(bk, rq.row.at(bk * BANK_BYTES / 16));
         std::memcpy(&rsp.data[bk * BANK_BYTES], &d, BANK_BYTES);
-        ram_stats_.read(bk);
       }
       simobject_->RowRspOut.at(rd_gnt).send(rsp, SM_SRAM_BANK_STAGES + SM_SRAM_RSP_STAGES);
       in.pop();
       ++perf_stats_.reads;
     }
     if (rd_gnt == RD_LSU) {
-      for (uint32_t bk = 0; bk < BANKS; ++bk) {
-        if (eng0.sel[bk])
-          ram_stats_.read(bk);
-      }
       for (uint32_t h = 0; h < NH; ++h) {
         if ((eng0.served >> h) & 1) {
           uint32_t i = h / HPW, k = h % HPW;
@@ -564,8 +642,6 @@ public:
         c.wide = (k == 0) && pr_ev[p] && hl.wide;
         c.rhs  = (k == 0) ? hl.data : (hl.data >> 32);
         c.old  = c.v ? bank_read(bk, hl.row) : 0;
-        if (c.v)
-          ram_stats_.read(bk);
       }
     }
     const bool mb_lead_tk = (mb_lead < LANES) && tk[A_MBAR][mb_lead];
@@ -576,39 +652,15 @@ public:
     if (amo_gnt)
       ++perf_stats_.amo_passes;
 
-    // Writes.
-    if (amo_wb_now) {
-      for (uint32_t bk = 0; bk < BANKS; ++bk) {
-        if (wb_cur_[bk].v)
-          this->bank_write(bk, wb_cur_[bk].row, wb_cur_[bk].be, wb_cur_[bk].data);
-      }
-    } else if (wr_gnt < WR_N) {
-      for (uint32_t bk = 0; bk < BANKS; ++bk) {
-        uint64_t d = 0;
-        if (fill_in) {
-          std::memcpy(&d, &fill_in->data[bk * BANK_BYTES], BANK_BYTES);
-        } else if (wr_gnt == 2) {
-          std::memcpy(&d, &mrg_data_[bk * BANK_BYTES], BANK_BYTES);
-        } else if (wr_gnt == WR_CPA) {
-          d = eng1.wdata[bk];
-        } else {
-          d = eng0.wdata[bk];
-        }
-        if (bw[bk].be != 0)
-          this->bank_write(bk, bw[bk].row, bw[bk].be, d);
-      }
-      ++perf_stats_.writes;
-      if (wr_gnt == 0)
-        simobject_->FillDoneOut.send(fill_in->row, 0);
-      if (wr_gnt < 2)
-        simobject_->WrIn.at(wr_gnt).pop();
-    }
+    if (wr_gnt < 2)
+      simobject_->WrIn.at(wr_gnt).pop();
 
     // LR/SC reservations: a committed write to a reserved row breaks it, an SC
     // gives up its own, then a load-reserved claims its station unless another
     // hart's live one holds it, which spends one refusal. An 8-B reservation
     // lives in the even bank's station and also breaks on a write to the odd
-    // bank's word.
+    // bank's word. The value a load-reserved returns lacks a client write of this
+    // cycle, so it takes no reservation then.
     for (uint32_t bk = 0; bk < BANKS; ++bk) {
       auto& tb = rsv_[bk];
       const auto& c = creg_[bk];
@@ -622,10 +674,10 @@ public:
         ox = bw[bk + 1].row & (SmSram::RS - 1);
         oy = co.row & (SmSram::RS - 1);
         const Rsv obo = tb[ox], oco = tb[oy];
-        o_brk_b = bw[bk + 1].be != 0 && !wb_cur_[bk + 1].v && obo.v && obo.wide && obo.row == bw[bk + 1].row;
+        o_brk_b = bw[bk + 1].be != 0 && obo.v && obo.wide && obo.row == bw[bk + 1].row;
         o_brk_c = c_store[bk + 1] && oco.v && oco.wide && oco.row == co.row;
       }
-      if (bw[bk].be != 0 && !wb_cur_[bk].v && ob.v && ob.row == bw[bk].row)
+      if (bw[bk].be != 0 && ob.v && ob.row == bw[bk].row)
         tb[bx].v = false;
       const bool c_hit = oc.v && oc.row == c.row;
       const bool st = ((bk & 1) && creg_[bk - 1].wide) ? c_store[bk - 1] : c_store[bk];
@@ -640,8 +692,11 @@ public:
       if (c.attr.op == MemOp::AMO_SC && c_hit && oc.hart == c.attr.hart)
         tb[cx].v = false;
       if (c.attr.op == MemOp::AMO_LR) {
+        const bool wide = (bk & 1) == 0 && c.wide;
+        const bool late = (bw[bk].be != 0 && bw[bk].row == c.row)
+                       || (wide && bw[bk + 1].be != 0 && bw[bk + 1].row == c.row);
         if (!oc.v || oc.hold == 0 || oc.hart == c.attr.hart)
-          tb[cx] = {true, (bk & 1) == 0 && c.wide, c.row, c.attr.hart, SmSram::RS_HOLD};
+          tb[cx] = {!late, wide, c.row, c.attr.hart, SmSram::RS_HOLD};
         else
           tb[cx].hold = oc.hold - 1;
       }
@@ -734,7 +789,7 @@ public:
       } else {
         if (!cur_.cas)
           simobject_->LsuReqIn.at(sh_idx).pop();
-        sh_rr_ = (sh_idx + 1) % nblk;
+        sh_rr_ = sh_rr;
       }
       if (!pick_gl && cur_.mbar) {
         mbq_.push_back(cur_);
@@ -821,7 +876,6 @@ public:
     cfol_ = (amo_gnt && mb_lead_tk) ? mb_ride : 0;
     cfol_ln_ = (mb_lead < LANES) ? mb_lead : 0;
     wb_cur_ = wb_next;
-    bw_prev_ = bw;
   }
 
   // Nothing queued, staged or on its way here: the next tick changes no state.
@@ -830,8 +884,10 @@ public:
      || amo_rsp_v_[0] || amo_rsp_v_[1] || !cap_push_.empty() || !mbq_.empty() || !mrq_.empty()
      || !rspq_[0].empty() || !rspq_[1].empty())
       return false;
+    if (!queues_.empty())
+      return false;
     for (uint32_t bk = 0; bk < BANKS; ++bk) {
-      if (creg_[bk].v || wb_cur_[bk].v || bw_prev_[bk].be != 0)
+      if (creg_[bk].v || wb_cur_[bk].v)
         return false;
     }
     auto none = [](const auto& chs) {
@@ -867,9 +923,9 @@ private:
     throw std::runtime_error(ss.str());
   }
 
+  uint32_t macro_of(uint32_t bk, uint32_t row) const { return bk * SUBS + queues_.sub()(row); }
+
   void bank_write(uint32_t bk, uint32_t row, uint32_t be, uint64_t d) {
-    if (be != 0)
-      ram_stats_.write(bk, 8 * __builtin_popcount(be));
     uint8_t* p = &mem_[size_t(row) * ROW_BYTES + bk * BANK_BYTES];
     for (uint32_t k = 0; k < BANK_BYTES; ++k) {
       if ((be >> k) & 1)
@@ -1194,6 +1250,7 @@ private:
   SmSram*   simobject_;
   Config    config_;
   std::vector<uint8_t> mem_;
+  sbr::WriteQueues queues_;
   RamStats ram_stats_;
   SmSramCfg cfg_;
   PerfStats perf_stats_;
@@ -1202,8 +1259,9 @@ private:
   std::array<uint8_t, WR_N> wr_lvl_;
   std::array<uint8_t, 2>    wf_lvl_;
   std::array<uint8_t, NAC>  amo_lvl_;
-  uint32_t sh_rr_ = 0, wf_rr_ = 0, rd_rr_ = 0, wr_rr_ = 0, cpa_rr_ = 0;
-  std::array<uint32_t, PAIRS> pair_rr_{};
+  sbr::LevelState sh_rr_, wf_rr_, rd_rr_, wr_rr_, cpa_rr_;
+  std::array<sbr::LevelState, PAIRS> pair_rr_{};
+  bool     amo_stop_ = false;  // a client's write found no room beside a write-back in the last cycle
   std::array<bool, PAIRS>     hold_v_{};
   std::array<uint32_t, PAIRS> hold_c_{};
 
@@ -1238,7 +1296,6 @@ private:
   std::array<CReg, BANKS> creg_{};
   uint32_t cfol_ = 0, cfol_ln_ = 0;  // the phase checks riding on the C-stage pass of lane cfol_ln_
   std::array<Wb, BANKS> wb_cur_{};
-  std::array<ClientWr, BANKS> bw_prev_{};
   std::array<std::array<Rsv, SmSram::RS>, BANKS> rsv_{};
   std::array<std::array<uint64_t, LANES>, NAC> rs_acc_{};
   FinRec lsu_fin_, mbq_fin_;

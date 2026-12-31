@@ -88,7 +88,7 @@ tests:
               hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_define.vh, hw/rtl/core/VX_mem_unit.sv,
               hw/unittest/sm_sram, hw/unittest/lmem_switch, hw/unittest/mem_unit,
               hw/unittest/Makefile, sw/common/mbar_ref.h, hw/rtl/dlmem/VX_mbar_waiters.sv,
-              hw/unittest/mbar_waiters, hw/rtl/mem/VX_sm_sram.sv, hw/rtl/core/VX_lsu_slice.sv]
+              hw/unittest/mbar_waiters, hw/rtl/mem/VX_sm_sram, hw/rtl/core/VX_lsu_slice.sv]
   # The split of a warp into packets for a unit with fewer lanes than threads:
   # every instruction leaves once, whole and with its own operands.
   - id: hw-lane-dispatch
@@ -384,7 +384,7 @@ tests:
   - id: sw-sram-port-ref
     via: script
     run: "make -C tests/unittest/sram_port_ref run"
-    touches: [sw/common/smem_bank_ref.h, tests/unittest/sram_port_ref]
+    touches: [sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h, tests/unittest/sram_port_ref]
   # The per-launch carve-out rule: no-hint choice against a brute-force search
   # (default list and a shorter one with repeats), the hint rule on 05 §2's
   # method cells, the measured 32-/1024-thread rows, the L1 left over, 03 §3's
@@ -487,7 +487,8 @@ tests:
   - id: hw-lmem-banks
     via: script
     run: "make -C hw/unittest run-lmem-banks"
-    touches: &e12_smem_touches [hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lsu_mem_if.sv, hw/rtl/VX_gpu_pkg.sv,
+    touches: &e12_smem_touches [hw/rtl/mem/VX_sm_sram,
+              hw/rtl/mem/VX_lsu_mem_if.sv, sw/common/sm_sram_sub.h, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/libs, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, hw/unittest/sm_sram, hw/unittest/Makefile,
               sim/simx/mem/sm_sram.h, sim/simx/mem/sm_sram.cpp, sim/simx/types.h, tests/unittest/smem_bank, VX_config.toml,
               sw/common/mbar_ref.h, hw/rtl/cache/VX_amo_alu.sv]
@@ -516,7 +517,8 @@ tests:
     via: script
     run: "make -C hw/unittest run-l1h100"
     touches: &e12_l1_touches [hw/rtl/mem/VX_sm_l1.sv, hw/rtl/mem/VX_sm_l1_tags.sv, hw/rtl/mem/VX_sm_l1_slots.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
+              hw/rtl/mem/VX_sm_sram, sw/common/sm_sram_sub.h,
+              hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
               hw/unittest/l1h100, hw/unittest/sm_sram/VX_sm_sram_top.sv, hw/unittest/Makefile,
               sim/simx/mem/sm_l1.h, sim/simx/mem/sm_l1.cpp, sim/simx/mem/sm_sram.h, sim/simx/mem/sm_sram.cpp,
               tests/unittest/l1_sector, VX_config.toml]

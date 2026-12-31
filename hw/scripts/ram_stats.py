@@ -25,7 +25,8 @@ NUMBERS = set(FIELDS) - {"name", "ports", "store"}
 
 # RTL instance path (without `.stats` and VX_ram's own bank) -> the kind, unit and bank SimX
 # gives the same memory. {gc} is the cluster, {gs} the socket, both counted over the GPU as
-# SimX does. The bank is an expression of the groups; none keeps the bank inside VX_ram.
+# SimX does. The bank is an expression of the groups; none keeps the bank inside VX_ram,
+# which an expression reads as `inner` of `inner_banks`.
 # The first match counts. A new memory with a SimX side needs its line here.
 CORE = r"\.g_sockets\[\d+\]\.socket\.g_cores\[(?P<k>\d+)\]\.core\."
 AT_CORE = "cluster{gc}-socket{gs}-core{k}"
@@ -44,7 +45,7 @@ RULES = [(re.compile(p), *rest) for p, *rest in [
     (L2 + DATA, "l2cache data", "cluster{gc}-l2cache-bank{b}", "w"),
     (CORE + r".*\.g_bank\[(?P<b>\d+)\]\.g_tm\[(?P<m>\d+)\]\.tag_ram$", "l1 tags", AT_CORE, "b * (m_max + 1) + m"),
     (CORE + r".*\.g_bank\[(?P<b>\d+)\]\.g_vm\[(?P<m>\d+)\]\.valid_ram$", "l1 valid", AT_CORE, "b * (m_max + 1) + m"),
-    (CORE + r".*\.g_banks\[(?P<b>\d+)\]\.bank_ram$", "sm array", AT_CORE, "b"),
+    (CORE + r".*\.g_banks\[(?P<b>\d+)\]\.bank\.memories$", "sm array", AT_CORE, "b * inner_banks + inner"),
 ]]
 
 
@@ -81,7 +82,7 @@ def rename(rows):
             parts = [p for p in kind.split(".") if not p.startswith("g_")]
             r["kind"], r["unit"] = ".".join(parts[-2:]), path
     for r, bank, g in found:
-        r["bank"] = eval(bank, {"m_max": last[r["kind"]]}, g)
+        r["bank"] = eval(bank, {"m_max": last[r["kind"]], "inner": r["bank"], "inner_banks": r["banks"]}, g)
     sizes = {}
     for r, _, _ in found:
         key = (r["kind"], r["unit"])

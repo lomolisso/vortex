@@ -569,9 +569,10 @@ void mbar_backpressure(Bench& tb) {
     cs.push_back(mbar_copy({blk(16 + i)}, BLOCK));
   }
   std::vector<uint64_t> issued(ncopies, 0);
-  // The loads saturate the read grants before the copies start.
+  // The loads ask for a read every cycle, from before the first copy to after
+  // the last: writes alone never hold an atomic back.
   constexpr uint32_t kWarm = 24;
-  tb.hold_reads(16);
+  tb.hold_reads(kWarm + 4 * ncopies);
   for (uint32_t cyc = 0; cyc < 2000; ++cyc) {
     if (cyc >= kWarm && cyc < kWarm + ncopies) {
       tb.dma(PORT_DMA, cs[cyc - kWarm], cs[cyc - kWarm].blocks[0], true, 1);

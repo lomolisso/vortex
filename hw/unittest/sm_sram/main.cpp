@@ -51,6 +51,8 @@ constexpr uint32_t OP_BITS    = 5;
 #else
 constexpr uint32_t OP_BITS    = 4;
 #endif
+constexpr uint32_t OP_LR      = 0;
+constexpr uint32_t OP_SC      = 1;
 constexpr uint32_t OP_ADD     = 2;
 constexpr uint32_t OP_CAS     = 9;
 constexpr uint32_t BANK_BITS  = clog2(VX_CFG_LMEM_NUM_BANKS);
@@ -174,6 +176,8 @@ public:
     glreq_[b][tag] = r;
   }
 
+  OwnData& own() { return own_; }
+
   const std::vector<GlBad>& gl_bad() const { return gl_bad_; }
 
   void gl_flush() { flush_on_ = true; }
@@ -211,7 +215,7 @@ public:
                  !on ? 0 : cas2_[b] ? lane_cmp<WORD_SIZE>(r, i) : lane_data<WORD_SIZE>(r, i));
       }
       set_bits(t->in_amo, b, 1, is_amo(r) || is_mbar(r));
-      set_bits(t->in_amo_op, b * OP_BITS, OP_BITS, is_mbar(r) ? r.mop : r.kind == K_CAS ? OP_CAS : OP_ADD);
+      set_bits(t->in_amo_op, b * OP_BITS, OP_BITS, is_mbar(r) ? r.mop : r.kind == K_CAS ? OP_CAS : r.kind == K_LR ? OP_LR : r.kind == K_SC ? OP_SC : OP_ADD);
       set_bits(t->in_lacc, b, 1, r.lacc);
       set_bits(t->in_tag, b * TAG_BITS, TAG_BITS, tag);
       set_bits(t->in_rsp_ready, b, 1, 1);
@@ -230,7 +234,7 @@ public:
       set_bits(t->wr_valid, 0, 1, wv);
       set_bits(t->wr_data, 0, 2, FILL_SRC_TMA);
       for (uint32_t w = 0; w < ROW_BYTES / WORD_SIZE; ++w)
-        set_bits(t->wr_data, 2 + w * DATA_BITS, DATA_BITS, word_value((uint64_t)row * ROW_BYTES / WORD_SIZE + w));
+        set_bits(t->wr_data, 2 + w * DATA_BITS, DATA_BITS, own_.word(own_.wr, wv ? wrq_.front().second : ~0u, row, w));
       for (uint32_t b = 0; b < ROW_BYTES; b += 32)
         set_bits(t->wr_data, 2 + ROW_BYTES * 8 + b, std::min<uint32_t>(32, ROW_BYTES - b), ~0ull);
       set_bits(t->wr_data, 2 + ROW_BYTES * 9, ROW_BITS, row);
@@ -243,7 +247,7 @@ public:
       set_bits(t->wr_data, FILL_BITS, 2, FILL_SRC_DSMEM);
       for (uint32_t w = 0; w < ROW_BYTES / WORD_SIZE; ++w)
         set_bits(t->wr_data, FILL_BITS + 2 + w * DATA_BITS, DATA_BITS,
-                 word_value((uint64_t)d.row * ROW_BYTES / WORD_SIZE + w));
+                 own_.word(own_.ds, dv ? d.tag : ~0u, d.row, w));
       for (uint32_t b = 0; b < ROW_BYTES; b += 32) {
         uint64_t m = 0;
         for (uint32_t k = 0; k < std::min<uint32_t>(32, ROW_BYTES - b); ++k)
@@ -265,7 +269,7 @@ public:
         set_bits(t->cpa_addr, i * ADDR_BITS, ADDR_BITS, r.addr[i] / WORD_SIZE);
         set_bits(t->cpa_byteen, i * WORD_SIZE, WORD_SIZE, on ? ((1ull << r.bytes) - 1) << (r.addr[i] % WORD_SIZE) : 0);
         set_bits(t->cpa_data, i * DATA_BITS, DATA_BITS,
-                 !on ? 0 : is_mbar(r) ? lane_data<WORD_SIZE>(r, i) : word_value(r.addr[i] / WORD_SIZE));
+                 !on ? 0 : (is_mbar(r) || r.own) ? lane_data<WORD_SIZE>(r, i) : word_value(r.addr[i] / WORD_SIZE));
       }
       set_bits(t->cpa_amo, 0, 1, is_mbar(r));
       set_bits(t->cpa_amo_op, 0, OP_BITS, is_mbar(r) ? r.mop : 0);
@@ -280,7 +284,7 @@ public:
       set_bits(t->amo_row, a * ROW_BITS, ROW_BITS, addr / ROW_BYTES);
       set_bits(t->amo_bank, a * BANK_BITS, BANK_BITS, (addr % ROW_BYTES) / VX_CFG_LMEM_BANK_BYTES);
       set_bits(t->amo_byteen, a * WORD_SIZE, WORD_SIZE, 0xff);
-      set_bits(t->amo_wdata, a * DATA_BITS, DATA_BITS, 0);
+      set_bits(t->amo_wdata, a * DATA_BITS, DATA_BITS, av ? own_.addend(amoq_[a].front().second) : 0);
       for (uint32_t b = 0; b < ab; b += 32)
         set_bits(t->amo_attr, a * ab + b, std::min<uint32_t>(32, ab - b), 0);
       // amo_req_t: amo_valid in bit 0, amo_op above it
@@ -332,6 +336,11 @@ public:
           std::printf("  response: block %u tag %u mask 0x%x, expected mask 0x%x\n", b, tag, mask,
                       it == reqs_[b].end() ? 0u : it->second.mask);
           e.data_ok = false;
+        } else if (own_.on) {
+          OwnData::Raw raw{EV_RSP, b, tag, {}};
+          for (uint32_t i = 0; i < NL; ++i)
+            raw.w.push_back(get_bits(t->in_rsp_data, (b * NL + i) * DATA_BITS, DATA_BITS));
+          own_.raw.push_back(raw);
         } else {
           const Req& r = it->second;
           for (uint32_t i = 0; i < NL; ++i) {
@@ -385,8 +394,10 @@ public:
       if (get_bits(t->amo_rsp_valid, a, 1)) {
         uint32_t tag = (uint32_t)get_bits(t->amo_rsp_tag, a * ROW_TAG_BITS, ROW_TAG_BITS);
         auto it = amo_of_.find(tag);
-        const bool ok = it != amo_of_.end() &&
-                        get_bits(t->amo_rsp_data, a * DATA_BITS, DATA_BITS) == word_value(it->second / WORD_SIZE);
+        const uint64_t w = get_bits(t->amo_rsp_data, a * DATA_BITS, DATA_BITS);
+        const bool ok = it != amo_of_.end() && (own_.on || w == word_value(it->second / WORD_SIZE));
+        if (own_.on)
+          own_.raw.push_back({EV_AMO_RSP, a, tag, {w}});
         ev.push_back({EV_AMO_RSP, a, tag, ok});
       }
     }
@@ -398,6 +409,11 @@ public:
       auto it = row_of_.find(tag);
       if (it == row_of_.end()) {
         e.data_ok = false;
+      } else if (own_.on) {
+        OwnData::Raw raw{EV_ROW_RSP, k, tag, {}};
+        for (uint32_t w = 0; w < ROW_BYTES / WORD_SIZE; ++w)
+          raw.w.push_back(get_bits(t->rd_rsp_data, w * DATA_BITS, DATA_BITS));
+        own_.raw.push_back(raw);
       } else {
         for (uint32_t w = 0; w < ROW_BYTES / WORD_SIZE; ++w) {
           const uint64_t row = col_row(k, it->second, w * WORD_SIZE / ROW_COL_BYTES);
@@ -492,6 +508,7 @@ private:
   std::deque<MemRsp> mrsp_;
   gl::FlatMem mem_;
   uint32_t gl_tag_bits_ = 0;
+  OwnData own_;
   bool flush_on_ = false, l1_busy_ = false;
   vl_simulator<VVX_sm_sram_top> sim_;
   uint64_t tick_ = 0;

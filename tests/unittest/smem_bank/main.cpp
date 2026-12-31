@@ -106,6 +106,8 @@ public:
     glreq_[b][tag] = r;
   }
 
+  OwnData& own() { return own_; }
+
   const std::vector<GlBad>& gl_bad() const { return gl_bad_; }
 
   void gl_flush() {
@@ -130,6 +132,8 @@ public:
     std::vector<Event> ev;
     gl_bad_.clear();
     ev.swap(next_);
+    own_.raw.insert(own_.raw.end(), own_next_.begin(), own_next_.end());
+    own_next_.clear();
     for (uint32_t b = 0; b < NB; ++b) {
       if (!q_[b].empty() && !sent_[b]) {
         sram_->LsuReqIn.at(b).send(this->lsu_req(q_[b].front().first, q_[b].front().second), 0);
@@ -150,7 +154,7 @@ public:
       f.row = wrq_.front().first;
       f.src = SmSramSrc::TMA;
       for (uint32_t w = 0; w < SmSram::ROW_BYTES / WORD_SIZE; ++w) {
-        const uint64_t v = word_value((uint64_t)f.row * SmSram::ROW_BYTES / WORD_SIZE + w);
+        const uint64_t v = own_.word(own_.wr, wrq_.front().second, f.row, w);
         std::memcpy(f.data.data() + w * WORD_SIZE, &v, WORD_SIZE);
       }
       std::fill(f.byteen.begin(), f.byteen.end(), 1);
@@ -164,7 +168,7 @@ public:
       f.src = SmSramSrc::DSMEM;
       f.last = d.last;
       for (uint32_t w = 0; w < SmSram::ROW_BYTES / WORD_SIZE; ++w) {
-        const uint64_t v = word_value((uint64_t)f.row * SmSram::ROW_BYTES / WORD_SIZE + w);
+        const uint64_t v = own_.word(own_.ds, d.tag, f.row, w);
         std::memcpy(f.data.data() + w * WORD_SIZE, &v, WORD_SIZE);
       }
       for (uint32_t k = 0; k < SmSram::ROW_BYTES; ++k)
@@ -183,7 +187,7 @@ public:
         MemReq q;
         q.op = MemOp::AMO_ADD;
         q.addr = addr;
-        q.data = word_block(addr, 0);
+        q.data = word_block(addr, own_.addend(amoq_[a].front().second));
         q.byteen = 0xffull << (addr % BLOCK);
         q.tag = amoq_[a].front().second;
         q.hart_id = 0;
@@ -213,6 +217,11 @@ public:
           std::printf("  response: block %u tag %u mask 0x%x, expected mask 0x%x\n", b, tag, mask,
                       it == reqs_[b].end() ? 0u : it->second.mask);
           e.data_ok = false;
+        } else if (own_.on) {
+          OwnData::Raw raw{EV_RSP, b, tag, {}};
+          for (uint32_t i = 0; i < NL; ++i)
+            raw.w.push_back(((mask >> i) & 1) ? word_of(rsp.data[i], it->second.addr[i]) : 0);
+          own_.raw.push_back(raw);
         } else {
           const Req& r = it->second;
           for (uint32_t i = 0; i < NL; ++i) {
@@ -272,7 +281,9 @@ public:
       while (!out.empty()) {
         const MemRsp& rsp = out.peek();
         auto it = amo_of_.find((uint32_t)rsp.tag);
-        const bool ok = it != amo_of_.end() && word_of(rsp.data, it->second) == word_value(it->second / WORD_SIZE);
+        const bool ok = it != amo_of_.end() && (own_.on || word_of(rsp.data, it->second) == word_value(it->second / WORD_SIZE));
+        if (own_.on && it != amo_of_.end())
+          own_.raw.push_back({EV_AMO_RSP, a, (uint32_t)rsp.tag, {word_of(rsp.data, it->second)}});
         ev.push_back({EV_AMO_RSP, a, (uint32_t)rsp.tag, ok});
         out.pop();
       }
@@ -292,6 +303,10 @@ public:
         auto it = row_of_.find((uint32_t)rsp.tag);
         if (it == row_of_.end() || rsp.data.size() != SmSram::ROW_BYTES) {
           e.data_ok = false;
+        } else if (own_.on) {
+          OwnData::Raw raw{EV_ROW_RSP, k, (uint32_t)rsp.tag, std::vector<uint64_t>(SmSram::ROW_BYTES / WORD_SIZE)};
+          std::memcpy(raw.w.data(), rsp.data.data(), SmSram::ROW_BYTES);
+          own_next_.push_back(raw);
         } else {
           for (uint32_t w = 0; w < SmSram::ROW_BYTES / WORD_SIZE; ++w) {
             const uint64_t row = col_row(k, it->second, w * WORD_SIZE / ROW_COL_BYTES);
@@ -323,6 +338,9 @@ public:
   }
 
 private:
+  OwnData own_;
+  std::vector<OwnData::Raw> own_next_;
+
   static MemOp mbar_memop(uint32_t op) {
     switch (op) {
     case mbar_ref::OP_ARRIVE:      return MemOp::MBAR_ARRIVE;
@@ -336,7 +354,8 @@ private:
 
   static LsuReq lsu_req(const Req& r, uint32_t tag) {
     LsuReq q(NL);
-    q.op = (r.kind == K_ST) ? MemOp::ST : (r.kind == K_ADD) ? MemOp::AMO_ADD : (r.kind == K_CAS) ? MemOp::AMO_CAS : MemOp::LD;
+    q.op = (r.kind == K_ST) ? MemOp::ST : (r.kind == K_ADD) ? MemOp::AMO_ADD : (r.kind == K_CAS) ? MemOp::AMO_CAS :
+           (r.kind == K_LR) ? MemOp::AMO_LR : (r.kind == K_SC) ? MemOp::AMO_SC : MemOp::LD;
     if (is_mbar(r))
       q.op = mbar_memop(r.mop);
     q.tag = tag;
@@ -344,6 +363,7 @@ private:
       if (!(r.mask >> i & 1))
         continue;
       q.mask.set(i);
+      q.tids[i] = i;
       q.addrs[i] = r.addr[i];
       q.byteen[i] = ((r.bytes >= 8) ? 0xffull : ((1ull << r.bytes) - 1)) << (r.addr[i] % BLOCK);
       if (q.op != MemOp::LD)

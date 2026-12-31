@@ -51,11 +51,12 @@ constexpr uint32_t pow2_ceil(uint32_t n) { return n <= 1 ? 1 : 2 * pow2_ceil((n 
 // Tags per block: the bench's 6-bit field, capped at the LSU's pending entries so a tag survives the LSU tag width.
 constexpr uint32_t NUM_TAGS  = std::min<uint32_t>(64, pow2_ceil(VX_CFG_LSU_PENDING_SIZE));
 constexpr uint32_t ROW_TAGS  = 256;     // the bench's row-read tag: 8 bits
-constexpr uint64_t WINDOW    = 1 << 16; // byte window the cases address
+// Byte window the cases address, with room for the mbarrier words above it.
+constexpr uint64_t WINDOW    = (VX_CFG_SMEM_PER_SM_MAX > (1 << 16)) ? (1 << 16) : (1 << 15);
 
 static_assert(WINDOW <= VX_CFG_SMEM_PER_SM_MAX, "the cases' window must fit the reset carve-out");
 
-enum Kind : uint32_t { K_LD = 0, K_ST = 1, K_ADD = 2, K_CAS = 3, K_MBAR = 4 };
+enum Kind : uint32_t { K_LD = 0, K_ST = 1, K_ADD = 2, K_CAS = 3, K_MBAR = 4, K_LR = 5, K_SC = 6 };
 
 struct Req {
   std::string name;
@@ -124,8 +125,7 @@ inline SmemCfg knob_cfg() {
 // The bench sees a CAS taken with its second (comparand) beat.
 constexpr uint32_t CAS_BEATS = SMEM_CAS_BEATS;
 
-// Read and wavefront arbitration of the array's ports; the bench's shadow has
-// no AMO client, so the write-back delay plays no part.
+// The array's ports and sub-banks.
 inline SramPortCfg knob_port_cfg() {
   SramPortCfg c{};
   c.dsmem_wr_bytes = VX_CFG_SM_SRAM_DSMEM_WR_BYTES;
@@ -146,8 +146,27 @@ inline SramPortCfg knob_port_cfg() {
   c.amo_pri[AMO_MBAR]  = VX_CFG_SM_SRAM_AMO_PRI_MBAR;
   c.amo_pri[AMO_LSU]   = VX_CFG_SM_SRAM_AMO_PRI_LSU;
   c.bank_pairs = VX_CFG_LMEM_NUM_BANKS / 2;
-  c.amo_wb_delay = 0;
+  c.amo_wb_delay = AMO_WB_DELAY;
+  c.rd_guard = VX_CFG_SM_SRAM_RD_GUARD;
+  c.sub_banks = VX_CFG_SM_SRAM_SUB_BANKS;
+  c.sub_select = VX_CFG_HASH_SM_SRAM_SUB;
+  c.rows = VX_CFG_SM_SRAM_BYTES / VX_CFG_SM_DATAPATH_BYTES;
+  c.wrq_depth = VX_CFG_SM_SRAM_WRQ_DEPTH;
   return c;
+}
+
+// The bank rows of a row read, of a full row write and of a run of DSMEM slots.
+inline BankRows row_read(uint32_t client, uint32_t row) {
+  BankRows r;
+  for (uint32_t b = 0; b < VX_CFG_LMEM_NUM_BANKS; ++b)
+    r.set(b, col_row(client, row, b * VX_CFG_LMEM_BANK_BYTES / ROW_COL_BYTES));
+  return r;
+}
+inline BankRows row_write(uint32_t row, uint32_t first_byte = 0, uint32_t bytes = VX_CFG_SM_DATAPATH_BYTES) {
+  BankRows r;
+  for (uint32_t b = first_byte / VX_CFG_LMEM_BANK_BYTES; b < (first_byte + bytes) / VX_CFG_LMEM_BANK_BYTES; ++b)
+    r.set(b, row, (1u << VX_CFG_LMEM_BANK_BYTES) - 1);
+  return r;
 }
 
 namespace mbr = vortex::mbar_ref;
@@ -218,7 +237,7 @@ inline void report_lane(uint32_t blk, uint32_t tag, uint32_t lane, uint64_t addr
 }
 
 inline bool is_read(const Req& r) { return r.kind != K_ST; }
-inline bool is_amo(const Req& r) { return r.kind == K_ADD || r.kind == K_CAS; }
+inline bool is_amo(const Req& r) { return r.kind == K_ADD || r.kind == K_CAS || r.kind == K_LR || r.kind == K_SC; }
 inline bool is_mbar(const Req& r) { return r.kind == K_MBAR; }
 
 // An mbarrier op leaves the wavefront stage for the op queue in one cycle.
@@ -347,6 +366,29 @@ struct Rec {
   std::string name;
 };
 
+// While `on`, the row writes, the DSMEM slots and the one-lane adds carry data
+// of the case instead of the pattern (by tag), and every response's words go
+// to `raw` instead of being compared by the driver.
+struct OwnData {
+  struct Raw {
+    uint32_t type, blk, tag;
+    std::vector<uint64_t> w;
+  };
+  bool on = false;
+  std::map<uint32_t, std::vector<uint64_t>> wr, ds;
+  std::map<uint32_t, uint64_t> amo;
+  std::vector<Raw> raw;
+
+  uint64_t word(const std::map<uint32_t, std::vector<uint64_t>>& m, uint32_t tag, uint32_t row, uint32_t w) const {
+    auto it = m.find(tag);
+    return on && it != m.end() ? it->second.at(w) : word_value((uint64_t)row * (VX_CFG_SM_DATAPATH_BYTES / 8) + w);
+  }
+  uint64_t addend(uint32_t tag) const {
+    auto it = amo.find(tag);
+    return on && it != amo.end() ? it->second : 0;
+  }
+};
+
 // Driver contract (both models): push() queues a request at a block's input,
 // held valid from the next cycle() until accepted; push_row() queues a TCU
 // row read the same way; cycle() applies the inputs, samples the outputs
@@ -379,6 +421,11 @@ public:
     }
     if (unified) {
       this->ports(seed, random_reqs);
+      this->waiting_data(seed, std::max<uint32_t>(64, random_reqs / 8));
+      this->streams(seed);
+      this->foreign_data(seed, std::max<uint32_t>(40, random_reqs / 100));
+      this->reserved_word();
+      this->writer_waits(seed);
       this->amo_together();
       this->cfg_switch();
       this->global_seq(seed, std::max<uint32_t>(64, random_reqs / 8));
@@ -633,7 +680,7 @@ private:
       }
       this->tick();
     }
-    for (uint32_t i = 0; i < 4; ++i)
+    for (uint32_t i = 0; i < std::max<uint32_t>(4, VX_CFG_SM_SRAM_WRQ_DEPTH); ++i)
       this->tick();
   }
 
@@ -760,6 +807,13 @@ private:
                   (long)(row_gnts_[i] - row_gnts_[i - 1]), 1);
   }
 
+  SramPortRef::Rows waves(const Req& r) const {
+    auto w = sram_wavefront_rows(r.addr, r.mask, nlanes_, r.bytes, cfg_);
+    if (w.empty())
+      w.emplace_back();
+    return w;
+  }
+
   // TCU row reads on the read port ahead of the LSU's wavefronts: accepts
   // follow the port model (SramPortRef) cycle for cycle.
   void ext_scenario(const std::vector<Req>& reqs, const std::vector<bool>& ext) {
@@ -768,13 +822,13 @@ private:
     std::vector<uint32_t> ids;
     for (uint32_t k = 0; k < reqs.size(); ++k) {
       ids.push_back(this->submit(0, reqs[k]));
-      ref.push_wf(WF_SHARED, WF_READ, cost(reqs[k], cfg_, nlanes_), k);
+      ref.push_wf(WF_SHARED, WF_READ, this->waves(reqs[k]), k);
     }
     std::vector<uint64_t> pick, fin(reqs.size(), 0);
     uint32_t nfin = 0;
     for (uint64_t c = 0; nfin < reqs.size() || c < ext.size(); ++c) {
       if (c < ext.size() && ext[c]) {
-        ref.push_read(RD_TCU, 1);
+        ref.push_read(RD_TCU, row_read(RD_TCU, (uint32_t)c * 5 + 1));
         this->push_row((uint32_t)c * 5 + 1);
       }
       auto g = ref.tick();
@@ -887,7 +941,7 @@ private:
   // the cycle after the wavefront stage passes the op to the op queue.
   struct PortShadow {
     struct Slot {
-      uint32_t row;
+      uint32_t row, slot;
       bool last;
     };
     SramPortRef ref;
@@ -896,14 +950,17 @@ private:
     std::vector<uint64_t> pick, row[ROW_RD_CLIENTS], wr, amo[AMO1_CLIENTS];
     std::deque<uint32_t> amo_pair[AMO1_CLIENTS];
     uint32_t max_pairs = 0;
-    std::deque<uint32_t> cpa_q;
+    std::deque<SramPortRef::Rows> cpa_q;
     bool cpa_stage = false, cpa_push = false;
-    uint32_t cpa_left = 0, cpa_cycles = 0;
+    SramPortRef::Rows cpa_rows;
+    uint32_t cpa_left = 0;
     uint64_t cpa_free = 0;
     std::vector<uint64_t> cpa_acc, cpa_ack;
     std::deque<Slot> ds_q;
     bool mrg_valid = false, mrg_open = false, mrg_req = false;
     uint32_t mrg_row = 0, mrg_slots = 0, ds_writes = 0;
+    BankRows mrg_rows;
+    std::vector<uint64_t> lsu_rd, no_rd;  // cycles with an LSU read grant, and with none at all
     std::vector<uint64_t> ds_acc, ds_busy;
     std::map<uint32_t, std::vector<SramAmoLane>> mbar_ops;
     std::map<uint32_t, uint64_t> fin;  // each item's last wavefront grant
@@ -921,17 +978,19 @@ private:
         mbar_pend = false;
       }
       if (cpa_push) {
-        ref.push_write(WR_CPASYNC, cpa_cycles);
+        for (auto& w : cpa_rows)
+          ref.push_write(WR_CPASYNC, w);
         cpa_push = false;
       }
       if (!cpa_stage && !cpa_q.empty() && c >= cpa_free) {
         cpa_acc.push_back(c);
         cpa_stage = cpa_push = true;
-        cpa_left = cpa_cycles = cpa_q.front();
+        cpa_rows = cpa_q.front();
+        cpa_left = (uint32_t)cpa_rows.size();
         cpa_q.pop_front();
       }
       if (mrg_valid && !mrg_open && !mrg_req) {
-        ref.push_write(WR_DSMEM, 1);
+        ref.push_write(WR_DSMEM, mrg_rows);
         mrg_req = true;
       }
       auto g = ref.tick();
@@ -941,6 +1000,10 @@ private:
         row[g.rd].push_back(c);
       if (g.wr == WR_DXA)
         wr.push_back(c);
+      if (g.rd == RD_LSU)
+        lsu_rd.push_back(c);
+      if (g.rd == RD_N)
+        no_rd.push_back(c);
       if (g.rd == RD_AMO) {
         max_pairs = std::max<uint32_t>(max_pairs, __builtin_popcount(g.amo_pairs));
         for (uint32_t a = 0; a < AMO1_CLIENTS; ++a) {
@@ -977,7 +1040,13 @@ private:
         } else {
           mrg_row = sl.row;
           mrg_slots = 1;
+          mrg_rows = BankRows();
           mrg_req = false;
+        }
+        const BankRows w = row_write(sl.row, sl.slot * VX_CFG_N5_SLOT_BYTES, VX_CFG_N5_SLOT_BYTES);
+        for (uint32_t b = 0; b < VX_CFG_LMEM_NUM_BANKS; ++b) {
+          if ((w.mask >> b) & 1)
+            mrg_rows.set(b, sl.row, w.be[b]);
         }
         mrg_open = !sl.last && mrg_slots < MRG_SLOTS;
         mrg_valid = true;
@@ -1024,18 +1093,29 @@ private:
       std::vector<SramAmoLane> lanes;
       for (uint32_t i = 0; i < nlanes_; ++i) {
         if ((r.mask >> i) & 1)
-          lanes.push_back(SramAmoLane{(uint32_t)((r.addr[i] % ROW_B) / VX_CFG_LMEM_BANK_BYTES), 2});
+          lanes.push_back(SramAmoLane{(uint32_t)((r.addr[i] % ROW_B) / VX_CFG_LMEM_BANK_BYTES), 2,
+                                      (uint32_t)(r.addr[i] / ROW_B)});
       }
       s.ref.push_wf(WF_SHARED, WF_AMO, 0, id, lanes);
     } else {
-      s.ref.push_wf(WF_SHARED, r.kind == K_ST ? WF_WRITE : WF_READ, cost(r, cfg_, nlanes_), id);
+      s.ref.push_wf(WF_SHARED, r.kind == K_ST ? WF_WRITE : WF_READ, this->waves(r), id);
     }
   }
 
   void shadow_amo1(PortShadow& s, uint32_t client, uint32_t row, uint32_t pair) {
-    s.ref.push_amo(client == 0 ? AMO_DXA : AMO_DSMEM, pair);
+    s.ref.push_amo(client == 0 ? AMO_DXA : AMO_DSMEM, pair, row % WIN_ROWS);
     s.amo_pair[client].push_back(pair);
     this->push_amo1(client, pair_addr(row, pair));
+  }
+
+  void shadow_row(PortShadow& s, uint32_t client, uint32_t row) {
+    s.ref.push_read(client, row_read(client, row));
+    this->push_row(row, client);
+  }
+
+  void shadow_wr(PortShadow& s, uint32_t row) {
+    s.ref.push_write(WR_DXA, row_write(row));
+    this->push_wr(row);
   }
 
   void grant_check(const char* what, uint32_t client, const std::vector<uint64_t>& got,
@@ -1096,9 +1176,8 @@ private:
   // and the DSMEM writes number dsmem_write_cycles per packet.
   void ports(uint32_t seed, uint32_t ncycles) {
     SramPortCfg pc = knob_port_cfg();
-    pc.amo_wb_delay = AMO_WB_DELAY;
     std::mt19937 rng(seed * 7919 + 13);
-    this->shadow_clear();
+    this->align();
     PortShadow s(pc, d_.now());
     std::vector<uint32_t> ids;
     uint32_t ds_gold = 0;
@@ -1113,13 +1192,11 @@ private:
         }
         for (uint32_t k = 0; k < ROW_RD_CLIENTS; ++k) {
           if (rows_.size() < ROW_TAGS / 2 && rng() % 8 == 0) {
-            s.ref.push_read(k, 1);
-            this->push_row(rng() % WIN_ROWS, k);
+            this->shadow_row(s, k, rng() % WIN_ROWS);
           }
         }
         if (wr_pend_ < 32 && rng() % 8 == 0) {
-          s.ref.push_write(WR_DXA, 1);
-          this->push_wr(rng() % WIN_ROWS);
+          this->shadow_wr(s, rng() % WIN_ROWS);
         }
         for (uint32_t a = 0; a < AMO1_CLIENTS; ++a) {
           if (amo_live_.size() < ROW_TAGS / 4 && rng() % 8 == 0)
@@ -1129,7 +1206,7 @@ private:
           Req r = random_req(rng, nlanes_, false);
           r.kind = K_ST;
           r.name = "cpa";
-          s.cpa_q.push_back(cost(r, cfg_, nlanes_));
+          s.cpa_q.push_back(this->waves(r));
           this->push_cpa(r);
         }
         if (ds_pend_ < 32 && rng() % 12 == 0)
@@ -1142,6 +1219,863 @@ private:
     this->shadow_check(s, ids, "prt");
     this->check(s.ds_writes == ds_gold, "%s: %ld DSMEM writes, dsmem_write_cycles gives %ld", "dsmem", s.ds_writes,
                 ds_gold);
+  }
+
+  // Every round-robin pointer back to its first client, as a new port model has it.
+  void align() {
+    for (uint32_t k = 0; k < ROW_RD_CLIENTS; ++k) {
+      this->push_row(k, k);
+      this->drain({});
+    }
+#if VX_CFG_EXT_A_ENABLED
+    this->push_amo1(1, pair_addr(0, 0));
+    this->drain({});
+#endif
+    this->push_wr(0);
+    this->drain({});
+    const Req st = strided("align st", K_ST, 4, 1, nlanes_, 4);
+    this->push_cpa(st);
+    this->drain({});
+    this->drain({this->submit(0, st)});
+    this->drain({this->submit(0, strided("align ld", K_LD, 4, 1, nlanes_, 4))});
+    this->shadow_clear();
+  }
+
+  // Loads, stores and atomics with their own values on a few rows, while row
+  // reads keep the memories busy: each sees every earlier write, also one that
+  // still waits for its memory.
+  void waiting_data(uint32_t seed, uint32_t n) {
+    constexpr uint32_t ROWS_USED = 6;
+    constexpr uint32_t ROW0 = 64, STEP = 4;
+    constexpr uint32_t ROW_WORDS = ROW_B / WORD_SIZE;
+    std::mt19937 rng(seed * 104729 + 7);
+    std::map<uint64_t, uint64_t> mem;
+    std::vector<uint32_t> ids;
+    for (uint32_t k = 0; k < n;) {
+      if (live_[0].size() < NUM_TAGS / 2 && rng() % 2 == 0) {
+        Req r;
+        const uint32_t what = rng() % 8;
+        r.kind = (what < 4) ? K_LD : K_ST;
+#if VX_CFG_EXT_A_ENABLED
+        if (what == 7)
+          r.kind = K_ADD;
+#endif
+        r.name = (r.kind == K_LD) ? "waiting ld" : (r.kind == K_ST) ? "waiting st" : "waiting add";
+        r.bytes = (r.kind == K_ADD) ? (4u << (rng() % 2)) : (1u << (rng() % 4));
+        r.own = true;
+        std::set<uint64_t> used;
+        const uint32_t lanes = (rng() % 2) ? nlanes_ : 1 + rng() % 4;
+        for (uint32_t i = 0; i < lanes; ++i) {
+          const uint64_t w = (uint64_t)(ROW0 + STEP * (rng() % ROWS_USED)) * ROW_WORDS + rng() % ROW_WORDS;
+          if (!used.insert(w).second)
+            continue;
+          r.mask |= 1u << i;
+          r.addr[i] = w * WORD_SIZE + (rng() % (WORD_SIZE / r.bytes)) * r.bytes;
+          r.val[i] = ((uint64_t)rng() << 32) | rng();
+          if (!mem.count(w))
+            mem[w] = word_value(w);
+          const uint64_t old = mem[w], m = lane_bytes<WORD_SIZE>(r, i);
+          const uint32_t sh = (uint32_t)(r.addr[i] % WORD_SIZE) * 8;
+          r.exp[i] = old;
+          if (r.kind == K_ST)
+            mem[w] = (old & ~m) | (r.val[i] & m);
+          else if (r.kind == K_ADD)
+            mem[w] = (old & ~m) | ((((old >> sh) + (r.val[i] >> sh)) << sh) & m);
+        }
+        ids.push_back(this->submit(0, r));
+        ++k;
+      }
+      while (rows_.size() < 4)
+        this->push_row(STEP * (rng() % 8), rng() % 8 ? RD_TCU : RD_DXA);
+      this->tick();
+    }
+    this->drain(ids);
+    for (auto id : ids)
+      this->log("wait", recs_[id]);
+    ids.clear();
+    for (uint32_t k = 0; k < ROWS_USED; ++k) {
+      for (uint32_t w = 0; w < ROW_WORDS; w += nlanes_)
+        ids.push_back(this->submit(0, strided("waiting restore", K_ST, WORD_SIZE, std::min(nlanes_, ROW_WORDS), nlanes_,
+                                              WORD_SIZE, 1, ((uint64_t)(ROW0 + STEP * k) * ROW_WORDS + w) * WORD_SIZE)));
+    }
+    this->drain(ids);
+  }
+
+  // Every client with data of its own, checked against a flat byte memory that
+  // takes each access whole at the cycle of its grant: the writes of a cycle
+  // first, then its read or atomics. Nothing here knows about sub-banks or
+  // queues. The grant cycles come from the ports: row reads, row writes and
+  // one-lane atomics show theirs; the LSU's and cp.async's requests are one
+  // grant each, seen a fixed time later (counted lanes, response, acknowledge),
+  // and a DSMEM row write is over when the busy output falls.
+  // SC: RISC-V forbids a success after a write to the reserved bytes since the
+  // LR's read, by whichever client.
+  enum Who : uint32_t { W_DXA, W_DSMEM, W_CPA, W_LSU, W_ATOM, R_TCU, R_DXA, R_DSMEM, R_LSU, WHO_N };
+  enum Act : uint32_t { A_WR, A_ADD, A_LR, A_SC, A_RD };
+  struct Acc {
+    uint32_t who = 0, act = 0, hart = 0;
+    uint64_t at = 0;
+    bool seen = false;
+    std::vector<uint64_t> addr, val, got;
+    uint32_t bytes = 8;
+  };
+  static const char* who_name(uint32_t w) {
+    static const char* n[] = {"copy write", "SM-to-SM write", "cp.async write", "store", "atomic",
+                              "tensor read", "copy read", "SM-to-SM read", "load"};
+    return n[w];
+  }
+
+  struct Flat {
+    std::vector<Acc> acc;
+    std::map<uint32_t, size_t> row, amo, lsu;          // by tag, tag, request id
+    std::vector<size_t> wr, cpa, ds;                   // in order
+    std::vector<uint8_t> mem;
+    std::vector<uint64_t> wr_at;                       // of each byte's last write
+    std::vector<uint32_t> wr_who;
+    struct Rsvd { bool lr = false, broken = false; uint64_t addr = 0, at = 0; uint32_t bytes = 0, by = 0; uint64_t by_at = 0; };
+    std::map<uint32_t, Rsvd> rsvd;
+    uint64_t near[5][WHO_N] = {};                      // reads of bytes written at most 2 cycles before
+    uint64_t next_lr[4] = {};                          // SCs whose first foreign write came one cycle after the LR
+    uint64_t sc_ok = 0, sc_fail = 0, sc_must_fail = 0;
+    std::set<uint32_t> rows;
+  };
+
+  void flat_init(Flat& f) {
+    f.mem.resize(WINDOW);
+    for (uint64_t w = 0; w < WINDOW / 8; ++w) {
+      const uint64_t v = word_value(w);
+      std::memcpy(&f.mem[w * 8], &v, 8);
+    }
+    f.wr_at.assign(WINDOW, 0);
+    f.wr_who.assign(WINDOW, WHO_N);
+    d_.own().on = true;
+    this->shadow_clear();
+  }
+
+  static std::vector<uint64_t> row_words(std::mt19937& rng) {
+    std::vector<uint64_t> v(ROW_B / 8);
+    for (auto& w : v)
+      w = ((uint64_t)rng() << 32) | rng();
+    return v;
+  }
+
+  void flat_row_write(Flat& f, uint32_t row, std::mt19937& rng) {
+    Acc a;
+    a.who = W_DXA;
+    a.val = row_words(rng);
+    for (uint32_t w = 0; w < ROW_B / 8; ++w)
+      a.addr.push_back((uint64_t)row * ROW_B + w * 8);
+    d_.own().wr[next_wr_tag_] = a.val;
+    f.wr.push_back(f.acc.size());
+    f.acc.push_back(a);
+    f.rows.insert(row);
+    this->push_wr(row);
+  }
+
+  // One slot, closed at once: the merge register holds one write at a time.
+  bool flat_ds_free(const Flat& f) const { return ds_busy_c_.size() == 2 * f.ds.size(); }
+  void flat_ds(Flat& f, uint32_t row, uint32_t slot, std::mt19937& rng) {
+    Acc a;
+    a.who = W_DSMEM;
+    const auto v = row_words(rng);
+    for (uint32_t w = slot * VX_CFG_N5_SLOT_BYTES / 8; w < (slot + 1) * VX_CFG_N5_SLOT_BYTES / 8; ++w) {
+      a.addr.push_back((uint64_t)row * ROW_B + w * 8);
+      a.val.push_back(v[w]);
+    }
+    d_.own().ds[next_ds_tag_] = v;
+    f.ds.push_back(f.acc.size());
+    f.acc.push_back(a);
+    f.rows.insert(row);
+    this->push_ds(row, slot, true);
+  }
+
+  void flat_row_read(Flat& f, uint32_t client, uint32_t row) {
+    Acc a;
+    a.who = client == RD_TCU ? R_TCU : client == RD_DXA ? R_DXA : R_DSMEM;
+    a.act = A_RD;
+    for (uint32_t w = 0; w < ROW_B / 8; ++w)
+      a.addr.push_back((uint64_t)(col_row(client, row, w * 8 / ROW_COL_BYTES) % WIN_ROWS) * ROW_B + w * 8);
+    f.row[next_row_tag_] = f.acc.size();
+    f.acc.push_back(a);
+    this->push_row(row, client);
+  }
+
+  void flat_add1(Flat& f, uint32_t client, uint64_t addr, std::mt19937& rng) {
+    Acc a;
+    a.who = W_ATOM;
+    a.act = A_ADD;
+    a.addr = {addr};
+    a.val = {((uint64_t)rng() << 32) | rng()};
+    d_.own().amo[next_amo_tag_] = a.val[0];
+    f.amo[next_amo_tag_] = f.acc.size();
+    f.acc.push_back(a);
+    f.rows.insert(addr / ROW_B);
+    this->push_amo1(client, addr);
+  }
+
+  static Acc flat_acc(const Req& r) {
+    Acc a;
+    a.act = r.kind == K_LD ? A_RD : r.kind == K_ST ? A_WR : r.kind == K_LR ? A_LR : r.kind == K_SC ? A_SC : A_ADD;
+    a.bytes = r.bytes;
+    for (uint32_t i = 0; i < MAX_LANES; ++i) {
+      if (!((r.mask >> i) & 1))
+        continue;
+      a.hart = i;
+      a.addr.push_back(r.addr[i]);
+      a.val.push_back(r.val[i] >> (8 * (r.addr[i] % WORD_SIZE)));
+    }
+    return a;
+  }
+
+  uint32_t flat_lsu(Flat& f, Req r) {
+    Acc a = flat_acc(r);
+    a.who = r.kind == K_LD ? R_LSU : r.kind == K_ST ? W_LSU : W_ATOM;
+    r.own = true;
+    r.lacc = r.kind != K_LD;     // the counted lanes show the grant
+    const uint32_t id = this->submit(0, r);
+    f.lsu[id] = f.acc.size();
+    f.acc.push_back(a);
+    if (r.kind != K_LD) {
+      for (auto x : a.addr)
+        f.rows.insert(x / ROW_B);
+    }
+    return id;
+  }
+
+  void flat_cpa(Flat& f, Req r) {
+    Acc a = flat_acc(r);
+    a.who = W_CPA;
+    r.own = true;
+    f.cpa.push_back(f.acc.size());
+    f.acc.push_back(a);
+    for (auto x : a.addr)
+      f.rows.insert(x / ROW_B);
+    this->push_cpa(r);
+  }
+
+  // Lanes at random on `rows`, cut to what one grant takes.
+  Req flat_req(uint32_t kind, const std::vector<uint32_t>& rows, std::mt19937& rng) {
+    Req r;
+    r.kind = kind;
+    r.name = "own data";
+    r.bytes = kind == K_ADD ? (4u << (rng() % 2)) : (1u << (rng() % 4));
+    r.own = true;
+    std::set<uint64_t> used;
+    const uint32_t lanes = kind == K_ADD ? 1 + rng() % 3 : rng() % 3 ? nlanes_ : 1 + rng() % 4;
+    const uint32_t row = rows[rng() % rows.size()], many = rng() % 2;
+    for (uint32_t i = 0; i < lanes; ++i) {
+      const uint64_t w = (uint64_t)(many ? rows[rng() % rows.size()] : row) * (ROW_B / 8) + rng() % (ROW_B / 8);
+      if (!used.insert(w).second)
+        continue;
+      r.mask |= 1u << i;
+      r.addr[i] = w * 8 + (rng() % (8 / r.bytes)) * r.bytes;
+      r.val[i] = ((uint64_t)rng() << 32) | rng();
+    }
+    for (uint32_t i = nlanes_; i-- > 1 && flat_grants(r) > 1;)
+      r.mask &= ~(1u << i);
+    return r;
+  }
+  uint32_t flat_grants(const Req& r) {
+    return is_amo(r) ? smem_atom_passes(r.addr, r.mask, nlanes_, r.bytes, cfg_)
+                     : std::max<uint32_t>(1, smem_wavefronts(r.addr, r.mask, nlanes_, r.bytes, cfg_));
+  }
+
+  void flat_tick(Flat& f) {
+    this->tick();
+    const uint64_t c = d_.now() - 1;
+    for (auto& x : d_.own().raw) {
+      auto& m = x.type == EV_ROW_RSP ? f.row : f.amo;
+      size_t k;
+      if (x.type == EV_RSP) {
+        // the request with this tag that answered now
+        k = f.acc.size();
+        for (auto& l : f.lsu) {
+          const Rec& r = recs_[l.first];
+          if (r.tag == x.tag && r.responded && r.rsp == c)
+            k = l.second;
+        }
+        if (k == f.acc.size()) {
+          this->check(false, "%s: a response of tag %ld for no request (%ld)", "own data", x.tag, 0);
+          continue;
+        }
+      } else {
+        auto it = m.find(x.tag);
+        if (it == m.end()) {
+          this->check(false, "%s: a response of tag %ld for no request (%ld)", "own data", x.tag, 0);
+          continue;
+        }
+        k = it->second;
+        m.erase(it);
+      }
+      Acc& a = f.acc[k];
+      if (x.type == EV_RSP) {
+        const Req& q = f_req_.at(k);
+        a.got.clear();
+        for (uint32_t i = 0; i < nlanes_; ++i) {
+          if ((q.mask >> i) & 1)
+            a.got.push_back(x.w[i] >> (8 * (q.addr[i] % 8)));
+        }
+        if (a.act == A_RD) {
+          a.at = c - RSP_PATH;
+          a.seen = true;
+        }
+      } else {
+        a.got = x.w;
+        a.at = c - (x.type == EV_ROW_RSP ? row_lat_ : amo_lat_);
+        a.seen = true;
+      }
+    }
+    d_.own().raw.clear();
+  }
+
+  uint32_t flat_send(Flat& f, const Req& r) {
+    f_req_[f.acc.size()] = r;
+    return this->flat_lsu(f, r);
+  }
+
+  void flat_drain(Flat& f) {
+    auto open = [&]() {
+      for (auto& l : f.lsu) {
+        const Rec& r = recs_[l.first];
+        if (!r.accepted || (r.read && !r.responded) || (r.lacc && !r.committed))
+          return true;
+      }
+      return !this->done({}) || !this->flat_ds_free(f);
+    };
+    for (uint32_t n = 0; open(); ++n) {
+      if (n > 20000) {
+        this->check(false, "%s: no progress after %ld cycles (%ld)", "own data", n, 0);
+        return;
+      }
+      this->flat_tick(f);
+    }
+    for (uint32_t i = 0; i < 4; ++i)
+      this->flat_tick(f);
+  }
+
+  // Everything has ended: put the accesses in the order of their grants and
+  // run them on the flat memory. `must`: an SC whose reservation nobody broke
+  // succeeds (one hart alone holds it).
+  void flat_replay(Flat& f, bool must) {
+    for (auto& l : f.lsu) {
+      Acc& a = f.acc[l.second];
+      if (a.act == A_RD)
+        continue;
+      // a store's lanes are counted the cycle after its grant, an atomic's two after
+      a.at = recs_[l.first].commit - (a.act == A_WR ? 1 : 2);
+      a.seen = recs_[l.first].committed;
+    }
+    auto order = [&](const std::vector<size_t>& v, const std::vector<uint64_t>& at, uint32_t step, uint32_t first,
+                     uint32_t back) {
+      this->check(at.size() == v.size() * step, "%s: %ld port events for %ld accesses", "own data", (long)at.size(),
+                  (long)(v.size() * step));
+      for (size_t i = 0; i < v.size() && i * step + first < at.size(); ++i) {
+        f.acc[v[i]].at = at[i * step + first] - back;
+        f.acc[v[i]].seen = true;
+      }
+    };
+    order(f.wr, wr_gnts_, 1, 0, 0);
+    order(f.cpa, cpa_ack_c_, 1, 0, 1);
+    order(f.ds, ds_busy_c_, 2, 1, 1);
+    std::vector<const Acc*> v;
+    for (const auto& a : f.acc) {
+      this->check(a.seen, "%s: a request never ended (%ld, %ld)", who_name(a.who), 0, 0);
+      v.push_back(&a);
+    }
+    std::stable_sort(v.begin(), v.end(), [](const Acc* x, const Acc* y) {
+      return x->at != y->at ? x->at < y->at : (x->act != A_WR) < (y->act != A_WR);
+    });
+    const Acc* pw = nullptr;
+    const Acc* pr = nullptr;
+    for (const Acc* a : v) {
+      const Acc*& p = a->act == A_WR ? pw : pr;
+      // One client write a cycle, one read a cycle; the atomics of a cycle share a read.
+      this->check(!p || p->at != a->at || (p->who == W_ATOM && a->who == W_ATOM), "%s: a second access of one port in cycle %ld (%ld)",
+                  who_name(a->who), a->at, 0);
+      p = a;
+      this->flat_apply(f, *a, must);
+      if (csv_) {
+        uint64_t h = 0;
+        for (auto g : a->got)
+          h = (h ^ g) * 0x100000001b3ull;
+        std::fprintf(csv_, "own,%u,%u,%llu,%llx\n", a->who, a->act, (unsigned long long)a->at, (unsigned long long)h);
+      }
+    }
+    f.acc.clear();
+    f.lsu.clear();
+    f.wr.clear();
+    f.cpa.clear();
+    f.ds.clear();
+    f_req_.clear();
+    this->shadow_clear();
+  }
+
+  void flat_apply(Flat& f, const Acc& a, bool must) {
+    const uint64_t mask = a.bytes >= 8 ? ~0ull : (1ull << (8 * a.bytes)) - 1;
+    auto put = [&](uint64_t addr, uint64_t v) {
+      std::memcpy(&f.mem[addr], &v, a.bytes);
+      for (uint32_t b = 0; b < a.bytes; ++b) {
+        f.wr_at[addr + b] = a.at;
+        f.wr_who[addr + b] = a.who;
+      }
+      for (auto& r : f.rsvd) {
+        auto& s = r.second;
+        if (s.lr && !s.broken && addr < s.addr + s.bytes && s.addr < addr + a.bytes) {
+          s.broken = true;
+          s.by = a.who;
+          s.by_at = a.at;
+        }
+      }
+    };
+    if (a.act != A_WR && a.got.size() != a.addr.size()) {
+      this->check(false, "%s: %ld answers for %ld lanes", who_name(a.who), (long)a.got.size(), (long)a.addr.size());
+      return;
+    }
+    std::vector<uint64_t> old(a.addr.size(), 0);
+    for (size_t i = 0; i < a.addr.size(); ++i) {
+      std::memcpy(&old[i], &f.mem[a.addr[i]], a.bytes);
+      if (a.act == A_WR)
+        continue;
+      if (a.act != A_SC) {
+        for (uint32_t b = 0; b < a.bytes; ++b) {
+          const uint64_t x = a.addr[i] + b;
+          if (f.wr_who[x] < 5 && a.at - f.wr_at[x] <= 2)
+            ++f.near[f.wr_who[x]][a.who];
+        }
+        const bool ok = (a.got[i] & mask) == old[i];
+        if (!ok && errors_ < 40)
+          std::printf("  %s at cycle %llu, byte address 0x%llx: got %llx, the last granted writes left %llx (%s, %llu cycles before)\n",
+                      who_name(a.who), (unsigned long long)a.at, (unsigned long long)a.addr[i],
+                      (unsigned long long)(a.got[i] & mask), (unsigned long long)old[i],
+                      f.wr_who[a.addr[i]] < 5 ? who_name(f.wr_who[a.addr[i]]) : "never written",
+                      (unsigned long long)(a.at - f.wr_at[a.addr[i]]));
+        this->check(ok, "%s: wrong data at 0x%lx (cycle %ld)", who_name(a.who), (long)a.addr[i], (long)a.at);
+      }
+    }
+    for (size_t i = 0; i < a.addr.size(); ++i) {
+      switch (a.act) {
+      case A_WR:
+        put(a.addr[i], a.val[i] & mask);
+        break;
+      case A_ADD:
+        put(a.addr[i], (old[i] + a.val[i]) & mask);
+        break;
+      case A_LR:
+        f.rsvd[a.hart] = typename Flat::Rsvd{};
+        f.rsvd[a.hart].lr = true;
+        f.rsvd[a.hart].addr = a.addr[i];
+        f.rsvd[a.hart].bytes = a.bytes;
+        f.rsvd[a.hart].at = a.at;
+        break;
+      case A_SC: {
+        const auto s = f.rsvd[a.hart];
+        const uint64_t rc = a.got[i] & mask;
+        this->check(rc <= 1, "%s: SC answered %ld (cycle %ld)", who_name(a.who), (long)rc, (long)a.at);
+        const bool alive = s.lr && !s.broken && s.addr == a.addr[i] && s.bytes == a.bytes;
+        f.sc_must_fail += !alive;
+        ++(rc ? f.sc_fail : f.sc_ok);
+        if (s.broken && s.by_at == s.at + 1 && s.by < 4)
+          ++f.next_lr[s.by];
+        this->check(rc != 0 || alive, "SC succeeded over a %s granted %ld cycles after its LR (cycle %ld): that write is lost",
+                    s.broken ? who_name(s.by) : "missing LR", s.broken ? (long)(s.by_at - s.at) : 0, (long)a.at);
+        if (must)
+          this->check(rc == 0 || !alive, "%s: SC failed with its reservation whole (%ld, cycle %ld)", who_name(a.who), 0,
+                      (long)a.at);
+        f.rsvd[a.hart].lr = false;
+        if (rc == 0)
+          put(a.addr[i], a.val[i] & mask);
+        break;
+      }
+      default:
+        break;
+      }
+    }
+  }
+
+  // The pattern back, for the cases that follow.
+  void flat_end(Flat& f) {
+    d_.own().on = false;
+    d_.own().wr.clear();
+    d_.own().ds.clear();
+    d_.own().amo.clear();
+    std::vector<uint32_t> ids;
+    for (auto row : f.rows) {
+      for (uint32_t b = 0; b < ROW_B; b += nlanes_ * 8)
+        ids.push_back(this->submit(0, strided("own restore", K_ST, 8, std::min<uint32_t>(nlanes_, ROW_B / 8), nlanes_, 8, 1,
+                                              (uint64_t)row * ROW_B + b)));
+      this->drain(ids);
+      ids.clear();
+    }
+    this->shadow_clear();
+  }
+
+  static uint32_t fold2(uint32_t x) {
+    uint32_t s = 0;
+    for (; x; x >>= 2)
+      s ^= x & 3;
+    return s;
+  }
+
+  void foreign_data(uint32_t seed, uint32_t rounds) {
+#if VX_CFG_EXT_A_ENABLED
+    std::mt19937 rng(seed * 15485863 + 11);
+    Flat f;
+    this->flat_init(f);
+    uint64_t n = 0;
+    for (uint32_t k = 0; k < rounds; ++k) {
+      // few rows, in one round of two all of them in one memory of each bank
+      std::vector<uint32_t> rows;
+      const bool one = rng() % 2;
+      const uint32_t sub = rng() % 4;
+      while (rows.size() < 6) {
+        const uint32_t r = rng() % WIN_ROWS;
+        if (!one || fold2(r) == sub)
+          rows.push_back(r);
+      }
+      auto pick = [&]() { return rows[rng() % rows.size()]; };
+      // each client offers in so many of 8 cycles
+      static const uint32_t lvl[] = {0, 1, 4, 8};
+      uint32_t p[8];
+      for (auto& x : p)
+        x = lvl[rng() % 4];
+      auto on = [&](uint32_t c) { return rng() % 8 < p[c]; };
+      const uint64_t word[2] = {(uint64_t)pick() * ROW_B + (rng() % (ROW_B / 8)) * 8,
+                                (uint64_t)pick() * ROW_B + (rng() % (ROW_B / 8)) * 8};
+      Req lr[4];
+      bool held[4] = {};
+      for (uint32_t c = 0; c < 200; ++c) {
+        if (on(0) && rows_.size() < 6)
+          this->flat_row_read(f, RD_TCU, pick() ^ (rng() % 2 ? 0 : rng() % ROW_COLS));
+        if (on(1) && rows_.size() < 6)
+          this->flat_row_read(f, rng() % 2 ? RD_DXA : RD_DSMEM, pick());
+        if (on(2) && wr_pend_ < 3)
+          this->flat_row_write(f, pick(), rng);
+        if (on(3) && this->flat_ds_free(f))
+          this->flat_ds(f, pick(), rng() % (ROW_B / VX_CFG_N5_SLOT_BYTES), rng);
+        if (on(4) && cpa_live_.size() < 3)
+          this->flat_cpa(f, this->flat_req(K_ST, rows, rng));
+        if (on(5) && amo_live_.size() < 4)
+          this->flat_add1(f, rng() % 2, rng() % 2 ? word[rng() % 2] : (uint64_t)pick() * ROW_B + (rng() % (ROW_B / 8)) * 8, rng);
+        if (on(6) && live_[0].size() < 8) {
+          const uint32_t what = rng() % 8;
+          Req r = this->flat_req(what < 4 ? K_LD : what < 7 ? K_ST : K_ADD, rows, rng);
+          // The bank pairs choose among the atomic clients one by one: beside
+          // one-lane atomics the lanes of a request can go in different cycles.
+          if (is_amo(r) && p[5])
+            r.mask &= -r.mask;
+          this->flat_send(f, r);
+        }
+        if (on(7) && live_[0].size() < 8) {
+          const uint32_t h = rng() % 4;
+          if (!held[h] || rng() % 8 == 0) {
+            Req r;
+            r.name = "LR";
+            r.kind = K_LR;
+            r.own = true;
+            r.mask = 1u << h;
+            r.bytes = 4u << (rng() % 2);
+            r.addr[h] = word[rng() % 2] + (r.bytes == 4 ? 4 * (rng() % 2) : 0);
+            lr[h] = r;
+            held[h] = true;
+            this->flat_send(f, r);
+          } else {
+            Req r = lr[h];
+            r.name = "SC";
+            r.kind = K_SC;
+            r.val[h] = ((uint64_t)rng() << 32) | rng();
+            held[h] = false;
+            this->flat_send(f, r);
+          }
+        }
+        this->flat_tick(f);
+      }
+      this->flat_drain(f);
+      for (auto r : rows) {
+        this->flat_row_read(f, RD_DXA, r);
+        this->flat_drain(f);
+      }
+      n += f.acc.size();
+      this->flat_replay(f, false);
+    }
+    this->flat_end(f);
+    std::printf("own data: %llu accesses; bytes read at most 2 cycles after their write:\n", (unsigned long long)n);
+    for (uint32_t w = 0; w < 5; ++w) {
+      std::printf("  %-15s", who_name(w));
+      for (uint32_t r : {(uint32_t)R_TCU, (uint32_t)R_DXA, (uint32_t)R_DSMEM, (uint32_t)R_LSU, (uint32_t)W_ATOM}) {
+        std::printf(" %s %llu", who_name(r), (unsigned long long)f.near[w][r]);
+        this->check(f.near[w][r] != 0, (std::string("%s: never followed by a ") + who_name(r) + " within 2 cycles (%ld, %ld)").c_str(),
+                    who_name(w), 0, 0);
+      }
+      std::printf("\n");
+    }
+    std::printf("own data: SC %llu succeeded, %llu failed, %llu had to fail\n", (unsigned long long)f.sc_ok,
+                (unsigned long long)f.sc_fail, (unsigned long long)f.sc_must_fail);
+    this->check(f.sc_ok != 0 && f.sc_must_fail != 0, "%s: %ld SCs succeeded, %ld had to fail", "own data", (long)f.sc_ok,
+                (long)f.sc_must_fail);
+#else
+    (void)seed;
+    (void)rounds;
+#endif
+  }
+
+  // One LR, one write of each client at every distance around it, then the SC.
+  // At or before the LR's read the write is in its value and the SC succeeds,
+  // after it the SC fails and the write stays.
+  void reserved_word() {
+#if VX_CFG_EXT_A_ENABLED
+    std::mt19937 rng(77);
+    Flat f;
+    this->flat_init(f);
+    const uint32_t row = 200, w = 5;
+    for (uint32_t bytes : {4u, 8u}) {
+      for (uint32_t half : {0u, 4u}) {
+        for (uint32_t who = 0; who < 4; ++who) {
+          for (int off = -6; off <= 8; ++off) {
+            Req r;
+            r.name = "LR";
+            r.kind = K_LR;
+            r.own = true;
+            r.bytes = bytes;
+            r.mask = 1u << 1;
+            r.addr[1] = (uint64_t)row * ROW_B + w * 8 + (bytes == 4 ? half : 0);
+            for (int c = -6; c <= 8; ++c) {
+              if (c == 0)
+                this->flat_send(f, r);
+              if (c == off) {
+                Req s;
+                s.name = "store";
+                s.kind = K_ST;
+                s.bytes = 4;
+                s.mask = 1u << 2;
+                s.addr[2] = (uint64_t)row * ROW_B + w * 8 + half;
+                s.val[2] = ((uint64_t)rng() << 32) | rng();
+                if (who == W_DXA)
+                  this->flat_row_write(f, row, rng);
+                else if (who == W_DSMEM)
+                  this->flat_ds(f, row, w * 8 / VX_CFG_N5_SLOT_BYTES, rng);
+                else if (who == W_CPA)
+                  this->flat_cpa(f, s);
+                else
+                  this->flat_send(f, s);
+              }
+              this->flat_tick(f);
+            }
+            this->flat_drain(f);
+            r.name = "SC";
+            r.kind = K_SC;
+            r.val[1] = ((uint64_t)rng() << 32) | rng();
+            this->flat_send(f, r);
+            this->flat_drain(f);
+            this->flat_row_read(f, RD_DXA, row);
+            this->flat_drain(f);
+            this->flat_replay(f, true);
+          }
+        }
+      }
+    }
+    this->flat_end(f);
+    std::printf("reserved word: SC %llu succeeded, %llu failed, %llu had to fail; write one cycle after the LR:", (unsigned long long)f.sc_ok,
+                (unsigned long long)f.sc_fail, (unsigned long long)f.sc_must_fail);
+    for (uint32_t k = 0; k < 4; ++k) {
+      std::printf(" %s %llu", who_name(k), (unsigned long long)f.next_lr[k]);
+      this->check(f.next_lr[k] != 0, "%s: never one cycle after the LR (%ld, %ld)", who_name(k), 0, 0);
+    }
+    std::printf("\n");
+#endif
+  }
+
+  // Copy rows, SM-to-SM rows and cp.async writes, two atomics and tensor reads
+  // without a pause, all in one memory of each bank. Equal levels: a copy row
+  // follows at most two others, each held at most 3 cycles (note.md). An atomic
+  // waits at most 64 turns of the read port, each held at most as often.
+  void writer_waits(uint32_t seed) {
+#if VX_CFG_EXT_A_ENABLED
+    constexpr uint32_t N = 3000;
+    std::mt19937 rng(seed * 49979687 + 3);
+    this->align();
+    Flat f;
+    this->flat_init(f);
+    std::vector<uint32_t> rows;
+    for (uint32_t r = 0; r < WIN_ROWS && rows.size() < 32; ++r) {
+      if (fold2(r) == 1)
+        rows.push_back(r);
+    }
+    auto pick = [&]() { return rows[rng() % rows.size()]; };
+    uint32_t ntcu = 0, natom[AMO1_CLIENTS] = {};
+    for (uint32_t c = 0; c < N; ++c) {
+      while (wr_pend_ < 3)
+        this->flat_row_write(f, pick(), rng);
+      while (cpa_live_.size() < 3)
+        this->flat_cpa(f, this->flat_req(K_ST, rows, rng));
+      if (this->flat_ds_free(f))
+        this->flat_ds(f, pick(), rng() % (ROW_B / VX_CFG_N5_SLOT_BYTES), rng);
+      while (ntcu - row_gnt_c_[RD_TCU].size() < 3) {
+        this->flat_row_read(f, RD_TCU, pick());
+        ++ntcu;
+      }
+      for (uint32_t a = 0; a < 2; ++a) {
+        for (; natom[a] - amo_gnt_c_[a].size() < 3; ++natom[a])
+          this->flat_add1(f, a, (uint64_t)pick() * ROW_B + 40, rng);
+      }
+      this->flat_tick(f);
+    }
+    auto most = [&](const std::vector<uint64_t>& v) {
+      uint64_t m = 0;
+      for (size_t i = 1; i < v.size(); ++i)
+        m = std::max(m, v[i] - v[i - 1]);
+      return (long)m;
+    };
+    const long w = most(wr_gnts_), a0 = most(amo_gnt_c_[0]), a1 = most(amo_gnt_c_[1]);
+    std::printf("writer waits: %zu copy rows, longest wait %ld; atomics %zu and %zu, longest wait %ld\n", wr_gnts_.size(), w,
+                amo_gnt_c_[0].size(), amo_gnt_c_[1].size(), std::max(a0, a1));
+    this->check(w <= 12, "%s: longest wait of a copy row %ld cycles, at most %ld", "writer waits", w, 12);
+    this->check(wr_gnts_.size() >= N / 12, "%s: %ld copy rows, at least %ld", "writer waits", (long)wr_gnts_.size(), N / 12);
+    this->check(amo_gnt_c_[0].size() + amo_gnt_c_[1].size() >= N / 128 && std::max(a0, a1) <= 256,
+                "%s: longest wait of an atomic %ld cycles, at most %ld", "writer waits", std::max(a0, a1), 256);
+    this->flat_drain(f);
+    for (auto r : rows) {
+      this->flat_row_read(f, RD_DXA, r);
+      this->flat_drain(f);
+    }
+    this->flat_replay(f, false);
+    this->flat_end(f);
+#else
+    (void)seed;
+#endif
+  }
+
+  // Clients that always have an access waiting, each on its own row pattern.
+  struct Stream {
+    const char* name;
+    uint32_t tcu = 0;        // row reads offered in this many of 64 cycles
+    bool dxa_rd = false, ds_rd = false, amo = false, lsu = false;
+    uint32_t wr_every = 0;   // a DXA row write every so many cycles, 0 none
+    uint32_t rows = 0;       // 0: every row at random; 1: in address order; 2: every write and atomic in one sub-bank
+  };
+  struct Rates {
+    double tcu, dxa_rd, ds_rd, amo, lsu, wr;
+    uint32_t wait;           // longest wait of the clients below the tensor unit, in read grants
+  };
+
+  Rates stream(const Stream& x, uint32_t seed) {
+    constexpr uint32_t N = 4096;
+    std::mt19937 rng(seed * 31 + 5);
+    this->align();
+    PortShadow s(knob_port_cfg(), d_.now());
+    std::vector<uint32_t> ids;
+    uint32_t nt = 0, nd = 0, ns = 0, na = 0, nw = 0;
+    const uint32_t stride = VX_CFG_SM_SRAM_SUB_BANKS;
+    auto rd_row = [&](uint32_t& k, uint32_t base) {
+      ++k;
+      return x.rows == 1 ? (base + k) % WIN_ROWS : (uint32_t)(rng() % WIN_ROWS);
+    };
+    for (uint64_t c = 0; c < N || !s.idle(); ++c) {
+      if (c < N) {
+        if ((c * x.tcu) % 64 < x.tcu && nt - s.row[RD_TCU].size() < 8)
+          this->shadow_row(s, RD_TCU, rd_row(nt, 0));
+        while (x.dxa_rd && nd - s.row[RD_DXA].size() < 3)
+          this->shadow_row(s, RD_DXA, rd_row(nd, 100));
+        while (x.ds_rd && ns - s.row[RD_DSMEM].size() < 3)
+          this->shadow_row(s, RD_DSMEM, rd_row(ns, 200));
+        while (x.amo && na - s.amo[1].size() < 3) {
+          this->shadow_amo1(s, 1, x.rows ? 8 : rng() % WIN_ROWS, 2);
+          ++na;
+        }
+        if (x.wr_every && c % x.wr_every == 0 && nw - s.wr.size() < 8) {
+          this->shadow_wr(s, x.rows == 2 ? (nw * stride) % WIN_ROWS : x.rows == 1 ? (300 + nw) % WIN_ROWS : rng() % WIN_ROWS);
+          ++nw;
+        }
+        while (x.lsu && ids.size() - s.lsu_rd.size() < 3) {
+          const Req r = strided("stream ld", K_LD, 4, nlanes_, nlanes_, 4, 1, (uint64_t)(rng() % WIN_ROWS) * ROW_B);
+          this->shadow_lsu(s, r, (uint32_t)ids.size());
+          ids.push_back(this->submit(0, r));
+        }
+      }
+      s.tick();
+      this->tick();
+    }
+    this->drain(ids);
+    this->shadow_check(s, ids, x.name);
+    auto in = [&](const std::vector<uint64_t>& v) {
+      return (double)(std::lower_bound(v.begin(), v.end(), s.t0 + N) - v.begin()) / N;
+    };
+    // A cycle in which a full write queue held the reads is no turn anyone could take.
+    auto wait = [&](const std::vector<uint64_t>& v) {
+      uint64_t most = 0, prev = s.t0;
+      for (auto g : v) {
+        const auto held = std::lower_bound(s.no_rd.begin(), s.no_rd.end(), g) -
+                          std::lower_bound(s.no_rd.begin(), s.no_rd.end(), prev);
+        most = std::max<uint64_t>(most, g - prev - held);
+        prev = g;
+      }
+      return (uint32_t)most;
+    };
+    const Rates q{in(s.row[RD_TCU]), in(s.row[RD_DXA]), in(s.row[RD_DSMEM]), in(s.amo[1]), in(s.lsu_rd), in(s.wr),
+                  std::max({wait(s.row[RD_DXA]), wait(s.row[RD_DSMEM]), wait(s.amo[1]), wait(s.lsu_rd)})};
+    std::printf("stream %-34s tensor %.3f, copy read %.3f, SM-to-SM %.3f, atomic %.3f, load %.3f, write %.3f, longest wait %u\n",
+                x.name, q.tcu, q.dxa_rd, q.ds_rd, q.amo, q.lsu, q.wr, q.wait);
+    return q;
+  }
+
+  void rate(const char* what, double got, double least) {
+    this->check(got >= least, "%s: %ld per 1000 cycles, at least %ld", what, (long)(1000 * got), (long)(1000 * least));
+  }
+
+  // The array's rates from memories that take one access per cycle.
+  void streams(uint32_t seed) {
+    Stream half{"tensor and a write in 2"};
+    half.tcu = 64;
+    half.wr_every = 2;
+    for (uint32_t rows : {0u, 1u}) {
+      half.rows = rows;
+      const Rates q = this->stream(half, seed);
+      this->rate("row reads beside a write every second cycle", q.tcu, 0.99);
+      this->rate("writes every second cycle beside row reads", q.wr, 0.495);
+    }
+    Stream both{"tensor and a write"};
+    both.tcu = 64;
+    both.wr_every = 1;
+    for (uint32_t rows : {0u, 1u}) {
+      both.rows = rows;
+      const Rates q = this->stream(both, seed);
+      this->rate("row reads beside a write every cycle", q.tcu, 0.76);
+      this->rate("writes every cycle beside row reads", q.wr, 0.76);
+    }
+    // The clients below the tensor unit share what it leaves, and one slot in
+    // guard + 1 when it leaves none: each has its turn within a round of theirs.
+    const uint32_t others = VX_CFG_EXT_A_ENABLED ? 4 : 3;
+    const uint32_t round = others * (VX_CFG_SM_SRAM_RD_GUARD + 1);
+    for (uint32_t t : {48u, 64u}) {
+      Stream mix{t == 48 ? "tensor 48 of 64 and all others" : "tensor always and all others"};
+      mix.tcu = t;
+      mix.dxa_rd = mix.ds_rd = mix.lsu = true;
+      mix.amo = others == 4;
+      for (uint32_t w : {0u, 1u}) {
+        mix.wr_every = w;
+        const Rates q = this->stream(mix, seed);
+        const double rd = 1.0 - (w ? 0.1 : 0.0);
+        const double left = (t == 48 ? 0.25 : 1.0 / (VX_CFG_SM_SRAM_RD_GUARD + 1)) * rd / others;
+        this->rate("tensor reads beside all others", q.tcu, t / 64.0 * (1.0 - 1.0 / (VX_CFG_SM_SRAM_RD_GUARD + 1)) * rd);
+        this->rate("copy reads beside the tensor unit", q.dxa_rd, 0.95 * left);
+        this->rate("SM-to-SM reads beside the tensor unit", q.ds_rd, 0.95 * left);
+        this->rate("loads beside the tensor unit", q.lsu, 0.95 * left);
+        if (others == 4)
+          this->rate("atomics beside the tensor unit", q.amo, 0.95 * left);
+        this->check(q.wait <= round, "%s: a client waited %ld read turns, at most %ld", mix.name, q.wait, round);
+      }
+    }
+#if VX_CFG_EXT_A_ENABLED
+    // Atomics on one word beside a copy: neither keeps the other out.
+    for (uint32_t rows : {1u, 2u}) {
+      Stream at{rows == 1 ? "atomics and writes in order" : "atomics and writes in one sub-bank"};
+      at.amo = true;
+      at.wr_every = 1;
+      at.rows = rows;
+      const Rates q = this->stream(at, seed);
+      this->rate("atomics on one word beside writes", q.amo, 0.25);
+      this->rate("writes beside atomics on one word", q.wr, 0.25);
+    }
+#endif
   }
 
   // One DSMEM packet: one or two rows, each a run of consecutive slots.
@@ -1162,7 +2096,7 @@ private:
     }
     for (size_t i = 0; i < rows.size(); ++i) {
       const bool last = (i + 1 == rows.size());
-      s.ds_q.push_back({rows[i], last});
+      s.ds_q.push_back({rows[i], slots[i], last});
       this->push_ds(rows[i], slots[i], last);
     }
     return dsmem_write_cycles(rows.data(), (uint32_t)rows.size(), SLOT, s.ref_cfg);
@@ -1173,7 +2107,6 @@ private:
   // head is ready, so the atomic is never held up.
   void amo_together() {
     SramPortCfg pc = knob_port_cfg();
-    pc.amo_wb_delay = AMO_WB_DELAY;
     uint32_t most = 0;
     for (uint32_t d = 0; d < 6; ++d) {
       this->shadow_clear();
@@ -1223,7 +2156,7 @@ private:
       for (uint64_t c = 0; c <= d || !s.idle(); ++c) {
         if (c == 0) {
           s.ref.push_wf(WF_SHARED, WF_AMO, 0, 0);
-          s.mbar_ops[0] = std::vector<SramAmoLane>(1, SramAmoLane{wbank, 2});
+          s.mbar_ops[0] = std::vector<SramAmoLane>(1, SramAmoLane{wbank, 2, (uint32_t)(mbar_addr(w) / ROW_B)});
           ids.push_back(this->submit_mbar(0, "arrive with clients +" + std::to_string(d), w, mbr::OP_ARRIVE, 1));
           this->shadow_lsu(s, r, 1);
           ids.push_back(this->submit(0, r));
@@ -2234,6 +3167,7 @@ private:
   uint32_t ds_pend_ = 0, next_ds_tag_ = 0;
   bool ds_busy_ = false;
   std::vector<uint64_t> ds_acc_c_, ds_busy_c_;
+  std::map<size_t, Req> f_req_;     // the LSU requests of foreign_data, by access
   int amo_lat_ = -1;
   std::deque<MbarEvt> mevt_;
   std::vector<uint64_t> mword_;
