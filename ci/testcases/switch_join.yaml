@@ -1,0 +1,11 @@
+# A switch whose lanes take different cases: red when the compiler moves the code of a
+# case behind the vx_join that ends it (ci/join_check.py finds the same in the binary).
+category: switch_join
+defaults:
+  tier: smoke
+  via: blackbox
+  touches: [tests/regression/switch_join, tests/regression/common.mk, config.mk.in, ci/join_check.py]
+tests:
+- id: switch_join-1
+  app: switch_join
+  drivers: [simx, rtlsim]

@@ -30,6 +30,14 @@ INSTALLDIR ?= @INSTALLDIR@
 
 LLVM_PATH ?= $(TOOLDIR)/llvm-vortex
 
+# Every LLVM call of our build for a device kernel takes these (not Vulkan shaders: their
+# command is fixed inside Mesa). The back end copies a vx_join into
+# the arms of a switch and then schedules the code of an arm behind the copy, where the
+# lanes of that arm no longer run. Without the copies nothing can get there. The proper fix
+# is in the compiler: RISCVInstrInfo::isSchedulingBoundary must hold for the warp-control
+# instructions. ci/join_check.py, run by vxbin.py on every kernel, finds what is left.
+LLVM_KERNEL_CFLAGS := -mllvm -disable-early-taildup
+
 LIBC_PATH ?= $(TOOLDIR)/libc$(XLEN)
 LIBCRT_PATH ?= $(TOOLDIR)/libcrt$(XLEN)
 

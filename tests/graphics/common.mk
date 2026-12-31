@@ -33,6 +33,7 @@ LLVM_CFLAGS += --gcc-toolchain=$(RISCV_TOOLCHAIN_PATH)
 LLVM_CFLAGS += -Xclang -target-feature -Xclang +xvortex
 LLVM_CFLAGS += -Xclang -target-feature -Xclang +zicond
 LLVM_CFLAGS += -mllvm -disable-loop-idiom-all # disable memset/memcpy loop idiom
+LLVM_CFLAGS += $(LLVM_KERNEL_CFLAGS)
 LLVM_CFLAGS += -Wno-unused-command-line-argument
 #LLVM_CFLAGS += -mllvm -vortex-branch-divergence=0
 #LLVM_CFLAGS += -mllvm -debug -mllvm -print-after-all
@@ -145,7 +146,7 @@ all: $(APP) kernel.vxbin kernel.dump
 # Makefiles + blackbox.sh-driven runtime builds (mv -f).
 $(CONFIG_STAMP): FORCE
 	@TMP=$@.tmp.$$$$ ; \
-	 printf '%s\n' '$(VX_CFLAGS)' '$(CXXFLAGS)' '$(LDFLAGS)' > $$TMP ; \
+	 printf '%s\n' '$(LLVM_CFLAGS)' '$(VX_CFLAGS)' '$(CXXFLAGS)' '$(LDFLAGS)' > $$TMP ; \
 	 if ! cmp -s $$TMP $@ 2>/dev/null; then \
 	   mv -f $$TMP $@ ; \
 	 else \
@@ -156,7 +157,8 @@ FORCE:
 kernel.dump: kernel.elf
 	$(VX_DP) -D $< > $@
 
-kernel.vxbin: kernel.elf
+# vxbin.py checks the kernel, so a changed check must see one that is already built.
+kernel.vxbin: kernel.elf $(VORTEX_HOME)/sw/kernel/scripts/vxbin.py $(VORTEX_HOME)/ci/join_check.py
 	OBJCOPY=$(VX_CP) $(VORTEX_HOME)/sw/kernel/scripts/vxbin.py $< $@
 
 $(VORTEX_KN_PATH)/lib$(KERNEL_LIB).a:

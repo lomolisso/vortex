@@ -13,6 +13,7 @@ LLVM_CFLAGS += --target=riscv$(XLEN)-unknown-elf
 LLVM_CFLAGS += --sysroot=$(RISCV_SYSROOT)
 LLVM_CFLAGS += --gcc-toolchain=$(RISCV_TOOLCHAIN_PATH)
 LLVM_CFLAGS += -Xclang -target-feature -Xclang +xvortex
+LLVM_CFLAGS += $(LLVM_KERNEL_CFLAGS)
 
 CC  = $(LLVM_PATH)/bin/clang $(LLVM_CFLAGS)
 CXX = $(LLVM_PATH)/bin/clang++ $(LLVM_CFLAGS)
@@ -42,7 +43,8 @@ all: $(PROJECT).elf $(PROJECT).vxbin $(PROJECT).dump
 $(PROJECT).dump: $(PROJECT).elf
 	$(DP) -D $< > $@
 
-$(PROJECT).vxbin: $(PROJECT).elf
+# vxbin.py checks the kernel, so a changed check must see one that is already built.
+$(PROJECT).vxbin: $(PROJECT).elf $(VORTEX_HOME)/sw/kernel/scripts/vxbin.py $(VORTEX_HOME)/ci/join_check.py
 	OBJCOPY=$(CP) $(VORTEX_HOME)/sw/kernel/scripts/vxbin.py $< $@
 
 $(VORTEX_KN_PATH)/libvortex.a:

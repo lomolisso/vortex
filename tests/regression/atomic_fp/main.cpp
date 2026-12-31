@@ -423,23 +423,10 @@ void build_form(std::vector<rec_t>& recs, std::vector<Expect>& exps, const FormI
   }
 }
 
-// Repeats the records from `start` on until their count is a multiple of `nt`:
-// thread t takes records t, t + nt, ..., so every warp then runs one form at a
-// time. Warps whose lanes sit in different forms' CAS loops at once end in
-// "IPDOM stack is empty" (the divergence of a multi-way branch around loops).
-void pad_group(std::vector<rec_t>& recs, std::vector<Expect>& exps, size_t start, uint32_t nt) {
-  const size_t n = recs.size() - start;
-  for (size_t k = 0; n && (recs.size() - start) % nt; ++k) {
-    recs.push_back(recs[start + k % n]);
-    exps.push_back(exps[start + k % n]);
-  }
-}
-
-void build_edge(std::vector<rec_t>& recs, std::vector<Expect>& exps, uint32_t nt) {
+void build_edge(std::vector<rec_t>& recs, std::vector<Expect>& exps) {
   for (auto& h : kHw) {
     if (!selected(h.name) || !site_row(space, h.op, h.width))
       continue;
-    const size_t start = recs.size();
     auto ps = pairs_of(h.op, h.width, 32);
     for (size_t i = 0; i < ps.size(); ++i) {
       const std::string what = std::string("hw ") + h.name + " " + hex(ps[i].a) + " " + hex(ps[i].b);
@@ -447,7 +434,6 @@ void build_edge(std::vector<rec_t>& recs, std::vector<Expect>& exps, uint32_t nt
       if (i % 8 == 0)
         add_hw(recs, exps, h.op, h.width, ps[i].a, ps[i].b, IMPL_RED, "red " + what);
     }
-    pad_group(recs, exps, start, nt);
   }
   // Each form both as the variant of this memory's space and as the generic
   // one, whose address test must send it the same way.
@@ -455,9 +441,7 @@ void build_edge(std::vector<rec_t>& recs, std::vector<Expect>& exps, uint32_t nt
     if (!selected(f.name) || (f.global_only && space != SPACE_GLOBAL))
       continue;
     for (uint32_t sp : {space_sp(space), (uint32_t)SP_GENERIC}) {
-      const size_t start = recs.size();
       build_form(recs, exps, f, sp);
-      pad_group(recs, exps, start, nt);
     }
   }
 }
@@ -466,7 +450,7 @@ void report(const std::string& msg);
 
 // H100 rows of this memory's spaces, run as the same form here: per (form,
 // op, space, variant) group, at most probe_cap rows spread over the group.
-void build_probe(std::vector<rec_t>& recs, std::vector<Expect>& exps, uint32_t nt) {
+void build_probe(std::vector<rec_t>& recs, std::vector<Expect>& exps) {
   if (!use_probe || csv_path.empty())
     return;
   const std::string path = probe_csv::locate(csv_path);
@@ -489,7 +473,6 @@ void build_probe(std::vector<rec_t>& recs, std::vector<Expect>& exps, uint32_t n
   for (auto& kv : groups) {
     const auto& g = kv.second;
     const size_t step = (probe_cap == 0 || g.size() <= probe_cap) ? 1 : (g.size() + probe_cap - 1) / probe_cap;
-    const size_t start = recs.size();
     for (size_t k = 0; k < g.size(); k += step) {
       const probe_csv::Row& r = *g[k];
       const uint32_t sp = (r.space == own[space]) ? space_sp(space) : (uint32_t)SP_GENERIC;
@@ -522,7 +505,6 @@ void build_probe(std::vector<rec_t>& recs, std::vector<Expect>& exps, uint32_t n
         ++used;
       }
     }
-    pad_group(recs, exps, start, nt);
   }
   std::printf("atomic_fp: %zu of %zu H100 rows from %s\n", used, rows.size(), path.c_str());
 }
@@ -623,8 +605,8 @@ int block_of_rank0(const std::vector<uint32_t>& out, uint32_t m, uint32_t blocks
 void run_edge(Run& R) {
   std::vector<rec_t> recs;
   std::vector<Expect> exps;
-  build_edge(recs, exps, R.nt);
-  build_probe(recs, exps, R.nt);
+  build_edge(recs, exps);
+  build_probe(recs, exps);
   if (recs.empty()) {
     report("no records for form '" + form_name + "' on " + space_name(space));
     return;

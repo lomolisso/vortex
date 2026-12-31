@@ -110,6 +110,9 @@ def create_vxbin_binary(input_elf, output_bin, objcopy_path):
     min_vma, max_vma = get_vma_size(input_elf)
     edata = get_symbol(input_elf, '_edata')
     end = get_symbol(input_elf, '_end')
+    # More than the ELF holds is a hole between two sections, which the file would fill with zeros.
+    if edata - min_vma > os.path.getsize(input_elf) + (1 << 20):
+        sys.exit("Error: {}: sections far apart, 0x{:x} to 0x{:x}".format(input_elf, min_vma, edata))
 
     # Use a per-call unique tempfile so parallel builds don't race on a shared path.
     import tempfile
@@ -149,5 +152,11 @@ if __name__ == '__main__':
         sys.exit(-1)
 
     objcopy_path = os.getenv('OBJCOPY', 'objcopy')
+
+    # Refuse a kernel whose lanes can miss code that the compiler moved behind a vx_join.
+    check = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../ci/join_check.py')
+    if subprocess.call([sys.executable, check, sys.argv[1]]) not in (0, 2):
+        print("Error: {}: wrong code behind a vx_join, see above".format(sys.argv[1]))
+        sys.exit(1)
 
     create_vxbin_binary(sys.argv[1], sys.argv[2], objcopy_path)

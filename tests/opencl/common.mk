@@ -49,6 +49,7 @@ VX_CFLAGS  += -fno-rtti -fno-exceptions -nostartfiles -nostdlib -fdata-sections 
 VX_CFLAGS  += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(VORTEX_HOME)/sw/kernel/include -DVX_CFG_XLEN=$(XLEN) -DVX_CFG_XLEN_$(XLEN) -DNDEBUG $(CONFIGS) -D__VORTEX__
 VX_CFLAGS  += -Xclang -target-feature -Xclang +xvortex
 VX_CFLAGS  += -Xclang -target-feature -Xclang +zicond
+VX_CFLAGS  += $(LLVM_KERNEL_CFLAGS)
 VX_LDFLAGS += -fuse-ld=lld
 VX_CFLAGS  += -mllvm -disable-loop-idiom-all	# disable memset/memcpy loop replacement
 VX_LDFLAGS += -Wl,-z,norelro

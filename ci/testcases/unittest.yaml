@@ -14,6 +14,13 @@ tests:
     xlen: [64]
     run: "./ci/build_lock_check.sh"
     touches: [ci/blackbox.sh, ci/build_lock_check.sh, ci/conftest.py, sw/runtime]
+  # Hand-made kernels with code behind one copy of a vx_join: ci/join_check.py must
+  # refuse each, and vxbin.py must write no kernel file for them.
+  - id: sw-join-check
+    via: script
+    xlen: [64]
+    run: "make -C tests/unittest/join_check run"
+    touches: [ci/join_check.py, sw/kernel/scripts/vxbin.py, tests/unittest/join_check]
   # The golden DRAM map: the 5000 lines measured on the H100, the golden presets'
   # lines, the interim channel select and the Ramulator field packing.
   - id: sw-dram-map

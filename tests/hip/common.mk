@@ -45,6 +45,7 @@ VX_CFLAGS  += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(VORTEX_HOME)/sw/kernel/inclu
 VX_CFLAGS  += -DVX_CFG_XLEN=$(XLEN) -DVX_CFG_XLEN_$(XLEN) -DNDEBUG -D__VORTEX__
 VX_CFLAGS  += -Xclang -target-feature -Xclang +xvortex
 VX_CFLAGS  += -Xclang -target-feature -Xclang +zicond
+VX_CFLAGS  += $(LLVM_KERNEL_CFLAGS)
 VX_CFLAGS  += -mllvm -disable-loop-idiom-all
 
 ifeq ($(XLEN),64)

@@ -8,7 +8,7 @@ TESTS := \
     arith printf diverge sort fence cache_order                       \
     vecadd vecadd_v1 sgemm sgemmx sgemm_v1 conv3 relu sgemv           \
     sgemm2 sgemm2_v1 madmax stencil3d raycast bfs jacobi pathfinder   \
-    softmax fp_flags fcsr_order fpu_rate half_cvt                     \
+    softmax fp_flags fcsr_order fpu_rate half_cvt switch_join         \
     sgemm2_dxa sgemm2_dxa_mcast                                       \
     dxa_copy dxa_copy_mcast dxa_kmajor_check lmem_amo_dma lmem_lrsc_dma \
     lmem_fairness                                                     \
