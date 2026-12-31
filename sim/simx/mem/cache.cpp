@@ -2432,17 +2432,12 @@ public:
   void reset() {
     if (config_.bypass)
       return;
-    // calculate cache initialization cycles
-#ifdef VX_CFG_EXT_DXA_ENABLE
     // The tag walk runs once from power-on and goes on across launches; a
     // launch's reset finds tags the previous launch's flush invalidated.
-    const uint32_t init_left = powered_on_ ? init_cycles_ : params_.sets_per_bank;
-    powered_on_ = true;
-#endif
-    init_cycles_ = params_.sets_per_bank;
-#ifdef VX_CFG_EXT_DXA_ENABLE
-    init_cycles_ = init_left;
-#endif
+    if (!powered_on_) {
+      powered_on_ = true;
+      init_cycles_ = params_.sets_per_bank;
+    }
     fence_state_ = FenceLock::Idle;
     drain_phase_ = DrainPhase::Transit;
     for (uint32_t i = 0; i < config_.num_inputs; ++i) {
@@ -2824,9 +2819,7 @@ private:
   std::vector<uint32_t> fp_bank_ = std::vector<uint32_t>(config_.num_inputs, 0); // per input: bank of the last one
   std::vector<bool>     fp_waited_ = std::vector<bool>(config_.num_inputs, false); // per input: it waited on a hold
 #endif
-#ifdef VX_CFG_EXT_DXA_ENABLE
   bool powered_on_ = false;  // the power-on tag walk has started
-#endif
 };
 
 ///////////////////////////////////////////////////////////////////////////////
