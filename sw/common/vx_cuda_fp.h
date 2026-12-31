@@ -359,17 +359,29 @@ template <class T> __VX_CUDA_FP_HD T rnd(float f) { return mk<T>(from_f32<fmt_of
 template <class T> __VX_CUDA_FP_HD bool is_nan(T a) { return (a.__x & 0x7fffu) > fmt_of<T>::INF; }
 template <class T> __VX_CUDA_FP_HD T qnan() { return mk<T>(fmt_of<T>::NAN_); }
 
-template <class T> __VX_CUDA_FP_HD T add(T a, T b) { return rnd<T>((float)a + (float)b); }
-template <class T> __VX_CUDA_FP_HD T sub(T a, T b) { return rnd<T>((float)a - (float)b); }
-template <class T> __VX_CUDA_FP_HD T mul(T a, T b) { return rnd<T>((float)a * (float)b); }
-template <class T> __VX_CUDA_FP_HD T div(T a, T b) { return rnd<T>((float)a / (float)b); }
-template <class T> __VX_CUDA_FP_HD T sqrt(T a) { return rnd<T>(__builtin_sqrtf((float)a)); }
+// The value of a, for operands of arithmetic and comparisons. A NaN stays a NaN
+// but may lose its sign and payload, which no such operation passes on: RISC-V
+// arithmetic returns the canonical NaN, rnd() one code for all of them.
+__VX_CUDA_FP_HD float val(__half a) {
+#if defined(__riscv)
+  return vx_fcvt_s_h(a.__x);
+#else
+  return (float)a;
+#endif
+}
+__VX_CUDA_FP_HD float val(__nv_bfloat16 a) { return (float)a; }
+
+template <class T> __VX_CUDA_FP_HD T add(T a, T b) { return rnd<T>(val(a) + val(b)); }
+template <class T> __VX_CUDA_FP_HD T sub(T a, T b) { return rnd<T>(val(a) - val(b)); }
+template <class T> __VX_CUDA_FP_HD T mul(T a, T b) { return rnd<T>(val(a) * val(b)); }
+template <class T> __VX_CUDA_FP_HD T div(T a, T b) { return rnd<T>(val(a) / val(b)); }
+template <class T> __VX_CUDA_FP_HD T sqrt(T a) { return rnd<T>(__builtin_sqrtf(val(a))); }
 
 // a*b is exact in f64; TwoSum gives the exact error of +c, and round-to-odd
 // on that error keeps the single rounding to the narrow type correct.
 template <class T> __VX_CUDA_FP_HD T fma(T a, T b, T c) {
-  const double p = (double)(float)a * (double)(float)b;
-  const double q = (double)(float)c;
+  const double p = (double)val(a) * (double)val(b);
+  const double q = (double)val(c);
   const double s = p + q;
   uint64_t su = d2u(s);
   if ((su & 0x7ff0000000000000ull) == 0x7ff0000000000000ull)
@@ -389,7 +401,7 @@ template <class T> __VX_CUDA_FP_HD T max(T a, T b) {
   if (an && bn) return qnan<T>();
   if (an) return b;
   if (bn) return a;
-  const float fa = a, fb = b;
+  const float fa = val(a), fb = val(b);
   if (fa != fb) return fa > fb ? a : b;
   return (a.__x & 0x8000u) ? b : a;
 }
@@ -398,7 +410,7 @@ template <class T> __VX_CUDA_FP_HD T min(T a, T b) {
   if (an && bn) return qnan<T>();
   if (an) return b;
   if (bn) return a;
-  const float fa = a, fb = b;
+  const float fa = val(a), fb = val(b);
   if (fa != fb) return fa < fb ? a : b;
   return (a.__x & 0x8000u) ? a : b;
 }
@@ -420,6 +432,9 @@ __VX_CUDA_FP_HD __half __float2half(const float a) { return __half(a); }
 __VX_CUDA_FP_HD __half __float2half_rn(const float a) { return __half(a); }
 __VX_CUDA_FP_HD __half __double2half(const double a) { return __half(a); }
 __VX_CUDA_FP_HD float __half2float(const __half a) { return (float)a; }
+// __half2float for a value that goes into arithmetic: cheaper on the device,
+// where a NaN comes out canonical. Not for a result that is stored or looked at.
+__VX_CUDA_FP_HD float __vx_half2float_val(const __half a) { return vx_cuda_fp::val(a); }
 __VX_CUDA_FP_HD __half2 __float2half2_rn(const float a) { const __half h(a); return __half2(h, h); }
 __VX_CUDA_FP_HD __half2 __floats2half2_rn(const float a, const float b) { return __half2(__half(a), __half(b)); }
 __VX_CUDA_FP_HD __half2 __float22half2_rn(const float2 a) { return __half2(__half(a.x), __half(a.y)); }
@@ -477,12 +492,14 @@ __VX_CUDA_FP_HD double __longlong_as_double(const long long x) { return vx_cuda_
   __VX_CUDA_FP_HD T __hmax_nan(const T a, const T b) { return vx_cuda_fp::max_nan(a, b); }                       \
   __VX_CUDA_FP_HD T __hmin_nan(const T a, const T b) { return vx_cuda_fp::min_nan(a, b); }                       \
   __VX_CUDA_FP_HD T hsqrt(const T a) { return vx_cuda_fp::sqrt(a); }                                             \
-  __VX_CUDA_FP_HD bool __heq(const T a, const T b) { return (float)a == (float)b; }                              \
-  __VX_CUDA_FP_HD bool __hne(const T a, const T b) { return (float)a < (float)b || (float)a > (float)b; }        \
-  __VX_CUDA_FP_HD bool __hlt(const T a, const T b) { return (float)a < (float)b; }                               \
-  __VX_CUDA_FP_HD bool __hle(const T a, const T b) { return (float)a <= (float)b; }                              \
-  __VX_CUDA_FP_HD bool __hgt(const T a, const T b) { return (float)a > (float)b; }                               \
-  __VX_CUDA_FP_HD bool __hge(const T a, const T b) { return (float)a >= (float)b; }                              \
+  __VX_CUDA_FP_HD bool __heq(const T a, const T b) { return vx_cuda_fp::val(a) == vx_cuda_fp::val(b); }          \
+  __VX_CUDA_FP_HD bool __hne(const T a, const T b) {                                                             \
+    return vx_cuda_fp::val(a) < vx_cuda_fp::val(b) || vx_cuda_fp::val(a) > vx_cuda_fp::val(b);                   \
+  }                                                                                                              \
+  __VX_CUDA_FP_HD bool __hlt(const T a, const T b) { return vx_cuda_fp::val(a) < vx_cuda_fp::val(b); }           \
+  __VX_CUDA_FP_HD bool __hle(const T a, const T b) { return vx_cuda_fp::val(a) <= vx_cuda_fp::val(b); }          \
+  __VX_CUDA_FP_HD bool __hgt(const T a, const T b) { return vx_cuda_fp::val(a) > vx_cuda_fp::val(b); }           \
+  __VX_CUDA_FP_HD bool __hge(const T a, const T b) { return vx_cuda_fp::val(a) >= vx_cuda_fp::val(b); }          \
   __VX_CUDA_FP_HD bool __hequ(const T a, const T b) { return !__hne(a, b); }                                     \
   __VX_CUDA_FP_HD bool __hneu(const T a, const T b) { return !__heq(a, b); }                                     \
   __VX_CUDA_FP_HD bool __hltu(const T a, const T b) { return !__hge(a, b); }                                     \

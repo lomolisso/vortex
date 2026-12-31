@@ -1,0 +1,13 @@
+# The half-precision operations of vx_cuda_fp.h on the device against exact results
+# rounded once by the host's own conversion instruction: thousands of operands per
+# operation, subnormals, ties, cancellation, infinities and NaNs.
+category: half_ops
+defaults:
+  tier: smoke
+  via: blackbox
+  touches: [hw/rtl/fpu, hw/dpi/dpi_float.cpp, sim/simx/fpu_unit.cpp, sw/common/rvfloats.cpp, sw/common/vx_cuda_fp.h,
+            sw/kernel/include/vx_intrinsics.h, tests/regression/half_ops]
+tests:
+- id: half_ops-1
+  app: half_ops
+  drivers: [simx, rtlsim]

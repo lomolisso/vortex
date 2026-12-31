@@ -308,8 +308,11 @@ value sized to the widest enabled format.
   read a bad one as the canonical NaN. Software reaches them through
   `vx_fcvt_s_h` / `vx_fcvt_h_s`, through the kernel library's
   `__extendhfsf2` / `__truncsfhf2` (what the compiler calls for `_Float16`),
-  and through `__half` in `vx_cuda_fp.h`, which restores the NaN bits the
-  H100 gives.
+  and through `__half` in `vx_cuda_fp.h`. Its conversion to `float` restores
+  the NaN bits the H100 gives, about seven integer instructions; its
+  arithmetic and comparisons, and kernels through `__vx_half2float_val`, skip
+  that where the value only feeds arithmetic, which returns the canonical NaN
+  whatever the operand's bits.
 - The integer side is `XLEN` wide: I32, I64, U32, U64.
 
 Latency is `VX_CFG_FCVT_LATENCY` on a 32-bit build and **one more on a

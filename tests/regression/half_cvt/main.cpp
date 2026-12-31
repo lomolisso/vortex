@@ -3,9 +3,9 @@
 // operands, against a reference computed here from the exact values (not
 // softfloat, which the simulators share). Then the ways software reaches the two
 // instructions: the kernel library's functions, the compiler's _Float16 helpers
-// and __half, whose results must equal the header's own integer code on the host.
+// and __half, whose results must equal the header's own integer code on the host,
+// as must those of the __half operations on every triple of special values.
 #include <vortex2.h>
-#include <vx_cuda_fp.h>
 #include "common.h"
 #include <cmath>
 #include <cstdint>
@@ -79,7 +79,7 @@ Ref ref_h_s(uint32_t u, int rm) {
   return {s | code, ff};
 }
 
-const char* op_names[] = {"fcvt.s.h", "fcvt.h.s", "vx_fcvt_s_h", "vx_fcvt_h_s", "_Float16 extend", "_Float16 trunc", "__half to float", "float to __half"};
+const char* op_names[] = {"fcvt.s.h", "fcvt.h.s", "vx_fcvt_s_h", "vx_fcvt_h_s", "_Float16 extend", "_Float16 trunc", "__half to float", "float to __half", "__half operations"};
 
 struct Bench {
   vx_device_h dev;
@@ -105,6 +105,7 @@ struct Bench {
     case HC_LIB_H_S:
     case HC_F16_TRUNC:  return {ref_h_s(uint32_t(in), RNE).bits, 0};
     case HC_CUDA_H2F:   return {bits(vx_cuda_fp::f16_to_f32(uint16_t(in))), 0};
+    case HC_CUDA_OPS:   return {cuda_op(in), 0};
     default:            return {vx_cuda_fp::from_f32<vx_cuda_fp::fmt_f16>(value(uint32_t(in))), 0};
     }
   }
@@ -247,6 +248,22 @@ int main(int argc, char** argv) {
   all.insert(all.end(), singles.begin(), singles.end());
   for (uint32_t op : {HC_LIB_S_H, HC_F16_EXTEND, HC_CUDA_H2F}) b.run(op, RNE, halves_plain, b.threads);
   for (uint32_t op : {HC_LIB_H_S, HC_F16_TRUNC, HC_CUDA_F2H}) b.run(op, RNE, all, b.threads);
+
+  // NaNs of both signs, quiet and signalling, with and without a payload.
+  const uint16_t sp[] = {0x7e00, 0xfe00, 0x7c01, 0xfc01, 0x7dff, 0x7e55, 0xffff, 0x7fff, 0x7c00, 0xfc00,
+                         0x0000, 0x8000, 0x0001, 0x83ff, 0x3c00, 0xbc00, 0x7bff, 0x5555};
+  // One launch per operation: the compiler can move the body of a divergent
+  // switch case behind the vx_join that ends it, and the case then never runs.
+  for (uint64_t op = 0; op < HC_CUDA_NUM_OPS; ++op) {
+    std::vector<uint64_t> ops;
+    for (uint64_t a : sp)
+      for (uint64_t b_ : sp)
+        for (uint64_t c_ : sp) {
+          if ((op != 5 && op != 13) && c_ != sp[0]) continue;
+          ops.push_back(op << 48 | c_ << 32 | b_ << 16 | a);
+        }
+    b.run(HC_CUDA_OPS, RNE, ops, b.threads);
+  }
 
   vx_kernel_release(b.kern);
   vx_module_release(mod);

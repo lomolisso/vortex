@@ -1,6 +1,5 @@
 #include <vx_spawn2.h>
 #include <vx_intrinsics.h>
-#include <vx_cuda_fp.h>
 #include "common.h"
 
 #if __riscv_xlen == 64
@@ -56,6 +55,7 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
     res = f_bits((float)__half(r));
   } break;
   case HC_CUDA_F2H: res = __half(bits_f((uint32_t)in)).__x; break;
+  case HC_CUDA_OPS: res = cuda_op(in); break;
   default: break;
   }
   out->result = res;

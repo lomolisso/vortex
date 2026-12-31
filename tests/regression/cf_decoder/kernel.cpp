@@ -50,8 +50,9 @@
 //   cast to an rvalue reference; the TMA issue, the GEMV tile loops, the
 //   score and softmax steps and the scalar cluster rounds are shared helpers
 //   with the original's order of operations; the tile loops and the
-//   flash-decoding merges are noinline calls (f16 arithmetic is integer code
-//   here, and inlined it made each kernel several times the instruction cache);
+//   flash-decoding merges are noinline calls (an f16 operand takes several
+//   instructions here, and inlined the loops made each kernel several times
+//   the instruction cache); their f16 factors come from __vx_half2float_val;
 // - built with -fno-strict-aliasing for the uint4 / uint64_t moves of fp16
 //   data, and with -fconvergent-functions (the barrier, shuffle and vote
 //   intrinsics are inline asm; CUDA compiles device code this way).
@@ -66,8 +67,8 @@ using barrier = cuda::barrier<cuda::thread_scope_block>;
 namespace cde = cuda::device::experimental;
 namespace cg = cooperative_groups;
 
-// The tile loops are calls: every f16 operation is integer code, and inlined
-// they would make each kernel several times the instruction cache.
+// The tile loops are calls: every f16 operand takes several instructions, and
+// inlined they would make each kernel several times the instruction cache.
 #define CF_NOINLINE __attribute__((noinline))
 
 __device__ __forceinline__ float ptx_exp2(float x) { return __vx_ex2_approx(x); }
@@ -104,7 +105,7 @@ using namespace cf_llama;
 __device__ __forceinline__ void mac8(float& acc, const half* a, const half* b) {
 #pragma unroll
   for (uint32_t d = 0; d < NUM_PER_THREAD; d++) {
-    acc += __half2float(a[d]) * __half2float(b[d]);
+    acc += __vx_half2float_val(a[d]) * __vx_half2float_val(b[d]);
   }
 }
 
@@ -157,22 +158,26 @@ __device__ __forceinline__ void qkv_store(float tmp, half* out) {
 }
 
 // The scores of one 32-row K tile against q, scaled to log2 units, and the
-// running maximum.
+// running maximum. The sums stay in locals here and below: the compiler must
+// assume that a store through one pointer changes what the others point to.
 __device__ CF_NOINLINE void kv_scores(float* qk, float& local_max, const half* tile, const half* reg_input,
                                           uint32_t weight_idx_2, uint32_t input_idx_2, float softmax_scale) {
   half __align__(16) reg_weight[NUM_PER_THREAD];
+  float score_max = local_max;
 #pragma unroll
   for (uint32_t j = 0; j < DEC_TILE; j++) {
     *(uint4*)(&reg_weight[0]) = *(uint4*)(&tile[(weight_idx_2 + j) * HEAD_DIM + input_idx_2]);
-    qk[j] = 0.0f;
-    mac8(qk[j], reg_input, reg_weight);
+    float score = 0.0f;
+    mac8(score, reg_input, reg_weight);
 #pragma unroll
     for (uint32_t mask = (NUM_THREAD_PER_ROW_2 >> 1); mask > 0; mask >>= 1) {
-      qk[j] += __shfl_xor_sync(0xffffffff, qk[j], mask);
+      score += __shfl_xor_sync(0xffffffff, score, mask);
     }
-    qk[j] = qk[j] * softmax_scale;
-    local_max = max(local_max, qk[j]);
+    score = score * softmax_scale;
+    qk[j] = score;
+    score_max = max(score_max, score);
   }
+  local_max = score_max;
 }
 
 // Rescale by the new maximum and exponentiate the rows inside the sequence.
@@ -181,15 +186,17 @@ __device__ CF_NOINLINE void kv_softmax(float* qk, float& local_sum, float* reg_r
   const uint32_t lane_id = threadIdx.x % WARP_SIZE, warp_id = threadIdx.x / WARP_SIZE;
   const uint32_t weight_idx_2 = warp_id * NUM_ROW_PER_WARP_2 + (lane_id / NUM_THREAD_PER_ROW_2) * DEC_TILE;
   const float scale = ptx_exp2(pre_max - local_max);
-  local_sum *= scale;
+  float sum = local_sum * scale;
   // Rows past the sequence were zero-filled by the TMA.
 #pragma unroll
   for (uint32_t j = 0; j < DEC_TILE; j++) {
     if ((row0 + weight_idx_2 + j) < seq_len) {
-      qk[j] = ptx_exp2(qk[j] - local_max);
-      local_sum += qk[j];
+      const float p = ptx_exp2(qk[j] - local_max);
+      qk[j] = p;
+      sum += p;
     }
   }
+  local_sum = sum;
 #pragma unroll
   for (uint32_t j = 0; j < NUM_PER_THREAD; j++) {
     reg_reduce[j] = reg_reduce[j] * scale;
@@ -199,13 +206,21 @@ __device__ CF_NOINLINE void kv_softmax(float* qk, float& local_sum, float* reg_r
 __device__ CF_NOINLINE void kv_accumulate(float* reg_reduce, const float* qk, const half* tile,
                                               uint32_t weight_idx_2, uint32_t input_idx_2) {
   half __align__(16) reg_weight[NUM_PER_THREAD];
+  float reduce[NUM_PER_THREAD];
+#pragma unroll
+  for (uint32_t d = 0; d < NUM_PER_THREAD; d++)
+    reduce[d] = reg_reduce[d];
   for (uint32_t j = 0; j < DEC_TILE; j++) {
     *(uint4*)(&reg_weight[0]) = *(uint4*)(&tile[(weight_idx_2 + j) * HEAD_DIM + input_idx_2]);
+    const float p = qk[j];
 #pragma unroll
     for (uint32_t d = 0; d < NUM_PER_THREAD; d++) {
-      reg_reduce[d] = reg_reduce[d] + qk[j] * __half2float(reg_weight[d]);
+      reduce[d] = reduce[d] + p * __vx_half2float_val(reg_weight[d]);
     }
   }
+#pragma unroll
+  for (uint32_t d = 0; d < NUM_PER_THREAD; d++)
+    reg_reduce[d] = reduce[d];
 }
 
 // One 64-row W_o tile against the head's attention output; each pair of lanes
@@ -234,24 +249,29 @@ __device__ CF_NOINLINE void wo_tile(half* output, const half* attn, const half* 
 __device__ CF_NOINLINE void merge_rows(float* reg_reduce, float& local_sum, float& local_max, const half* weight,
                                        const float* reduction, uint32_t tile_col) {
   half __align__(16) reg_input[NUM_PER_THREAD];
-  float pre_max, scale;
-  for (uint32_t i = 0; i < NUM_PER_THREAD; i++)
-    reg_reduce[i] = 0.0f;
-  local_sum = 0.0, local_max = 0.0;
+  float pre_max, scale, reduce[NUM_PER_THREAD], sum = 0.0f, cur_max = 0.0f;
+#pragma unroll
+  for (uint32_t d = 0; d < NUM_PER_THREAD; d++)
+    reduce[d] = 0.0f;
 #pragma unroll
   for (uint32_t j = 0; j < DIM_BLOCK_REDUCE / 2; j++) {
     *(uint4*)(&reg_input[0]) = *(const uint4*)(&weight[j * HEAD_DIM + tile_col * NUM_PER_THREAD]);
     float m = reduction[j * 2], s = reduction[j * 2 + 1];
-    pre_max = local_max;
-    local_max = max(m, local_max);
-    scale = ptx_exp2(m - local_max);
+    pre_max = cur_max;
+    cur_max = max(m, cur_max);
+    scale = ptx_exp2(m - cur_max);
     s *= scale;
-    local_sum = local_sum * ptx_exp2(pre_max - local_max) + s;
+    const float rescale = ptx_exp2(pre_max - cur_max);
+    sum = sum * rescale + s;
 #pragma unroll
     for (uint32_t d = 0; d < NUM_PER_THREAD; d++) {
-      reg_reduce[d] = reg_reduce[d] * ptx_exp2(pre_max - local_max) + __half2float(reg_input[d]) * scale;
+      reduce[d] = reduce[d] * rescale + __vx_half2float_val(reg_input[d]) * scale;
     }
   }
+  local_sum = sum, local_max = cur_max;
+#pragma unroll
+  for (uint32_t d = 0; d < NUM_PER_THREAD; d++)
+    reg_reduce[d] = reduce[d];
 }
 
 } // namespace llama
