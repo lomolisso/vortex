@@ -217,37 +217,41 @@ inline void instret_check(uint64_t u, uint64_t* c) {
 // Each chain runs on across loop passes with nothing else in its path, as its
 // vector counterpart does. Every dependent chain is timed with a 16-op and a 32-op
 // body: the difference is the chain's own step, free of the per-pass loop glue.
+// The steps are compared with each other, so every loop lies the same way in the
+// 64-byte instruction lines: a chain's time also depends on where its lines end.
+#define LINE_LOOP [[clang::code_align(64)]]
+
 inline void latency_runs(uint32_t iters, uint64_t* rec) {
   uintptr_t r, r1;
   uintptr_t a = 0, c;
   __asm__ volatile (VX_UASM_R2UR(12, "%0") VX_UASM_R2UR(13, "%0") :: "r"((uintptr_t)iters));
   uint64_t t[10];
   t[0] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (UALU_DEP16);
   t[1] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (S2UR_DEP16);
   t[2] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (S2UR_IND4 S2UR_IND4 S2UR_IND4 S2UR_IND4 VX_UASM_UR2R("%0", 15) : "=r"(r));
   t[3] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (ADD_DEP16 : "+r"(a), "=&r"(c) : "r"((uintptr_t)i));
   t[4] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (CSR_DEP16 : "+r"(a), "=&r"(c) : "r"((uintptr_t)i));
   t[5] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (UALU_DEP16 UALU_DEP16);
   t[6] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (S2UR_DEP16 S2UR_DEP16);
   t[7] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (ADD_DEP16 ADD_DEP16 : "+r"(a), "=&r"(c) : "r"((uintptr_t)i));
   t[8] = csr_read(VX_CSR_MCYCLE);
-  for (uint32_t i = 0; i < iters; ++i)
+  LINE_LOOP for (uint32_t i = 0; i < iters; ++i)
     __asm__ volatile (CSR_DEP16 CSR_DEP16 : "+r"(a), "=&r"(c) : "r"((uintptr_t)i));
   t[9] = csr_read(VX_CSR_MCYCLE);
   __asm__ volatile (VX_UASM_UR2R("%0", 12) : "=r"(r1));

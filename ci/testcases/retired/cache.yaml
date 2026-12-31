@@ -1,0 +1,20 @@
+# OLD TEST, NOT RUN: three SMs that share two instruction caches. ci/testcase.py does not
+# load this folder.
+# Why: the number of SMs is a power of two by decision, and the build refuses others
+# (NOC_XBAR_LANES). The test covered the SimX arbiter's ceiling division: a floor-grouped
+# arbiter (inputs / outputs) never polls the last SM's fetch port, and the run hangs at boot.
+# VX_stream_arb sizes its groups in the same way.
+# Before it runs again: SM counts that are no power of two are allowed again. Then move the
+# case back to ci/testcases/cache.yaml and delete this file.
+category: cache
+defaults:
+  xlen: [64]
+  tier: smoke
+tests:
+- id: demo-shared-icache-odd
+  shape: {cores: 3, l2cache: true}
+  via: blackbox
+  drivers:
+  - simx
+  app: demo
+  configs: -DVX_CFG_SOCKET_SIZE=3 -DVX_CFG_NUM_ICACHES=2

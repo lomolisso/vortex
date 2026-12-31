@@ -2195,7 +2195,7 @@ tests:
   - id: reject-socketmult
     via: script
     driver: simx
-    configs+: "-DVX_CFG_NUM_CORES=3 -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2"
+    configs+: "-DVX_CFG_NUM_CORES=4 -DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=3"
     env: {EXPECT: "DLMEM requires NUM_CORES to be a multiple of SOCKET_SIZE"}
     run: *reject_run
 

@@ -288,7 +288,9 @@ __kernel void all_k(rem_arg_t* __UNIFORM__ arg) {
 // before it refills that buffer. Rank p % k arrives late in phase p, after
 // its stores: once the next rank says it is about to wait, and `delay` idle
 // iterations more, so that rank sleeps until the late arrive completes its
-// phase.
+// phase. The first time, the way from that announcement to the wait is a row of
+// instruction cache misses, which can take longer than the late arrive, so the
+// loop goes through it once before.
 __kernel void data_k(rem_arg_t* __UNIFORM__ arg) {
   Ctx x;
   ctx_init(x, arg);
@@ -321,9 +323,17 @@ __kernel void data_k(rem_arg_t* __UNIFORM__ arg) {
     // may be this phase's late producer, that the block is about to wait.
     __atomic_fetch_add(reinterpret_cast<uint32_t*>(x.lm + LM_DONE), 1u, __ATOMIC_RELAXED);
     poll_own(x, x.lm + LM_DONE, p, [&](uint64_t w) { return (uint32_t)w >= x.nthreads * (p + 1); });
-    if (x.warp == 0)
-      *x.vpeer(x.lm + LM_FLAG, prev) = p + 1;
-    wait_own(x, x.lm + OBJ_FULL + s, n, p);
+    // The first pass of phase 0 announces nothing (flag 0) and waits for the
+    // phase before the first one, over on every object. It uses EMPTY[1], on
+    // which nobody arrives before this block's own phase 1. One loop, not
+    // unrolled: both passes must be the same instructions.
+    uint32_t pass = (p == 0) ? 0 : 1;
+    #pragma clang loop unroll(disable)
+    do {
+      if (x.warp == 0)
+        *x.vpeer(x.lm + LM_FLAG, prev) = p + pass;
+      wait_own(x, x.lm + (pass ? OBJ_FULL + s : OBJ_EMPTY + 1), n - 1 + pass, p);
+    } while (++pass < 2);
     auto own = reinterpret_cast<volatile uint64_t*>(x.lm + LM_DATA + s * E);
     bool ok = true;
     for (uint32_t i = x.tid; i < E; i += x.nthreads)

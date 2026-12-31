@@ -171,19 +171,6 @@ tests:
     l3cache: true
   args: -n1
 
-# Non-power-of-two cache sharing: 3 cores over 2 shared icaches exercises the
-# SimX arbiter's ceiling-division input grouping. A floor-grouped arbiter
-# (inputs/outputs) never polls the trailing core's fetch port and the run
-# hangs at boot; VX_stream_arb sizes its groups by ceiling division, so the
-# SimX model must match.
-- id: demo-shared-icache-odd
-  shape: {cores: 3, l2cache: true}
-  via: blackbox
-  drivers:
-  - simx
-  app: demo
-  configs: -DVX_CFG_SOCKET_SIZE=3 -DVX_CFG_NUM_ICACHES=2
-
 # Per-word order while a line fills (cache_order): a hart's load after its
 # own store (raw) and its store after its own load (war), each line's miss
 # chain headed by a load the fill forward answers, with every warp's probes in
