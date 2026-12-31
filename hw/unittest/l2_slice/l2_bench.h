@@ -84,6 +84,9 @@ struct Packet {
   uint32_t io_open = 0;        // and those it has not answered
   Line     expect{};
 
+  // A push of a fill value: it reads nothing, so it has no place in the order.
+  bool blank() const { return a.hdr.op == RD_PUSH && push.ux.fill; }
+
   bool settled() const { return todo == 0 && io_todo == 0 && io_open == 0; }
   bool answered() const {
     switch (a.hdr.op) {
@@ -224,7 +227,7 @@ public:
       p->io_todo = p->io_open = h.smask;
       io_[way(*p)].push_back(p);
     } else {
-      p->todo = h.smask;
+      p->todo = p->blank() ? 0 : h.smask;
       if (p->todo)
         by_line_[h.addr].push_back(p);
     }
@@ -290,13 +293,12 @@ public:
     rep.check(f.head && f.tail && f.hdr.op == op && f.hdr.dst == receiver(p) && f.hdr.status == 0, "wrong reply header: " + who());
     if (op == PUSH)
       rep.check(f.hdr.rmask == p.push.rmask && values(w_, f.hdr.ux) == values(w_, p.push.ux), "receivers or place changed: " + who());
-    else
-      rep.check(f.hdr.tag == h.tag, "wrong tag: " + who());
+    rep.check(f.hdr.tag == h.tag, "wrong tag: " + who());
     rep.check(p.settled(), "answered before it took effect: " + who());
     if (op != ACK) {
       rep.check(f.hdr.smask == h.smask, "wrong sectors: " + who());
       for (uint32_t s = 0; s < SECTORS; ++s) {
-        if ((h.smask >> s) & 1)
+        if (((h.smask >> s) & 1) && !p.blank())
           rep.check(std::memcmp(&f.data[s * SECTOR_SIZE], &p.expect[s * SECTOR_SIZE], SECTOR_SIZE) == 0,
                     "wrong data in sector " + std::to_string(s) + ": " + who());
       }

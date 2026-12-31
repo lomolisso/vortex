@@ -358,10 +358,76 @@ inline void run_begin(System& s, Report& rep, uint64_t seed) {
   b.check_counters();
 }
 
+///////////////////////////////////////////////////////////////////////////////
+// Pushes of a fill value between partitions
+
+// The mix with many pushes, most of them of a fill value.
+class FillGen : public SystemGen {
+public:
+  FillGen(const System& s, const std::vector<Place>& places, const l2_ref::Golden& golden, const Pools& pools, const Mix& mix, uint64_t packets, uint64_t seed)
+    : mixed_(s, places, golden, pools, mix, packets, seed), rng_(seed) {}
+
+  uint64_t fills = 0, across = 0;
+
+  bool finished() const override { return mixed_.finished(); }
+
+  bool next(uint32_t i, Packet& p) override {
+    if (!mixed_.next(i, p))
+      return false;
+    if (p.a.hdr.op == RD_PUSH && rng_() % 4) {
+      p.push.ux.fill = 1;
+      p.push.ux.shift = rng_() % LINE_SIZE;
+      p.a.hdr.smask = rng_() % 16;
+      ++fills;
+      across += p.push.group.part != p.a.hdr.home.part;
+    }
+    return true;
+  }
+
+private:
+  MixedGen mixed_;
+  Rng rng_;
+};
+
+// The SMs of one partition after the other stop, then all refuse half of their
+// replies: a slice whose places for these pushes are all taken holds up its
+// inputs, and so the links behind them. Everything must come to an end.
+inline void run_fills(System& s, Report& rep, uint64_t seed) {
+  rep.where = "pushes of a fill value between partitions";
+  auto places = places_of(s);
+  PartBench b(s, rep, seed);
+  b.env.mem_latency = 60;
+  b.env.rsp_stall[XBAR] = 0.5;
+  Pools pools;
+  for (uint32_t i = 0; i < s.slices(); ++i)
+    pools.push_back(Lines(places[i], seed + i).in_sets(2, 12));
+  Mix mix = random_cases()[0].mix;     // every operation
+  mix.push = 12;
+  uint64_t fills = 0, across = 0;
+  for (uint32_t round = 0; round < 3; ++round) {
+    FillGen g(s, places, b.ledger.golden, pools, mix, 1500, seed * 100 + round);
+    for (uint32_t p = 0; p < s.shape().parts && round < 2; ++p) {
+      b.deaf = p;
+      b.run(g, 1500);
+      b.deaf = ~0u;
+      b.run(g, 20);
+    }
+    if (!b.run(g) || !flush_and_compare(s, b, pools))
+      return;
+    fills += g.fills;
+    across += g.across;
+  }
+  b.check_counters();
+  rep.check(fills > 100 && (across > 100 || s.shape().parts == 1), "too few pushes of a fill value");
+  std::printf("%-20s %8llu cycles, %llu pushes of a fill value, %llu for another partition than the home's\n", "fills across",
+              (unsigned long long)b.cycles, (unsigned long long)fills, (unsigned long long)across);
+}
+
 inline void run_blackbox(System& s, Report& rep, uint64_t seed) {
   run_counters(s, rep, seed);
   run_stopped(s, rep, seed);
   run_begin(s, rep, seed);
+  run_fills(s, rep, seed);
 }
 
 } // namespace part_blackbox

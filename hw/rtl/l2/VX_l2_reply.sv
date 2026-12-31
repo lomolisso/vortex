@@ -16,8 +16,9 @@
 // here at hand, so that a request that is answered never finds the table full
 // behind the decision stage. A place is armed with the header of its reply and
 // is complete when all its sectors have come. One reply goes per cycle, in turn
-// with the answers to I/O and fences and, towards the crossbars, with replies
-// that other partitions send to the SMs of this one.
+// with the answers to I/O and fences, with pushes that carry no data and,
+// towards the crossbars, with replies that other partitions send to the SMs of
+// this one.
 module VX_l2_reply import VX_noc_pkg::*, VX_l2_pkg::*; #(
     parameter OUT = L2_XBAR,
     parameter N   = L2_LANES,
@@ -54,6 +55,10 @@ module VX_l2_reply import VX_noc_pkg::*, VX_l2_pkg::*; #(
     input  l2_answer_t [L2_FENCES-1:0]  fence_answer,
     output wire [L2_FENCES-1:0]         fence_taken,
 
+    input  wire [L2_BLANKS-1:0]         blank_valid,
+    input  l2_blank_t [L2_BLANKS-1:0]   blank,
+    output wire [L2_BLANKS-1:0]         blank_taken,
+
     input  wire                         lrsp_valid,
     input  noc_rsp_flit_t               lrsp,
     output wire                         lrsp_ready,
@@ -63,7 +68,7 @@ module VX_l2_reply import VX_noc_pkg::*, VX_l2_pkg::*; #(
     input  wire                         rsp_ready
 );
     localparam M     = L2_SLOTS;
-    localparam ALL   = L2_SLOTS + L2_IOS + L2_FENCES;
+    localparam ALL   = L2_SLOTS + L2_IOS + L2_FENCES + L2_BLANKS;
     localparam ALLW  = `LOG2UP(ALL);
 
     typedef struct packed {
@@ -262,12 +267,13 @@ module VX_l2_reply import VX_noc_pkg::*, VX_l2_pkg::*; #(
     assign sent        = picked[M-1:0];
     assign io_taken    = picked[M +: L2_IOS];
     assign fence_taken = picked[M + L2_IOS +: L2_FENCES];
+    assign blank_taken = picked[M + L2_IOS + L2_FENCES +: L2_BLANKS];
 
     wire [M-1:0]   complete;
     for (genvar m = 0; m < M; ++m) begin : g_complete
         assign complete[m] = used[m] && armed[m] && (left[m] == '0);
     end
-    wire [ALL-1:0]  asks = {fence_valid, io_valid, complete} & ~picked;
+    wire [ALL-1:0]  asks = {blank_valid, fence_valid, io_valid, complete} & ~picked;
     wire            next_valid;
     wire [ALLW-1:0] next;
     VX_l2_pick #(
@@ -281,11 +287,15 @@ module VX_l2_reply import VX_noc_pkg::*, VX_l2_pkg::*; #(
     );
 
     // the answer to an I/O access or a fence
-    wire [`LOG2UP(L2_IOS + L2_FENCES)-1:0] other = `LOG2UP(L2_IOS + L2_FENCES)'(pick - ALLW'(M));
+    localparam OTHERW = `LOG2UP(L2_IOS + L2_FENCES);
+    wire [OTHERW-1:0] other = OTHERW'(pick - ALLW'(M));
     l2_answer_t [L2_FENCES+L2_IOS-1:0] answers;
     l2_answer_t answer;
     assign answers = {fence_answer, io_answer};
     assign answer  = answers[other];
+
+    l2_blank_t pushed;
+    assign pushed = blank[L2_BLANKW'(pick - ALLW'(M + L2_IOS + L2_FENCES))];
 
     always @(*) begin
         rsp_n = '0;
@@ -294,6 +304,16 @@ module VX_l2_reply import VX_noc_pkg::*, VX_l2_pkg::*; #(
             rsp_n.data = data[pick[L2_SLOTW-1:0]];
         `ifdef SIMULATION
             rsp_n.trace = heads[pick[L2_SLOTW-1:0]].trace;
+        `endif
+        end else if (32'(pick) >= M + L2_IOS + L2_FENCES) begin
+            rsp_n.hdr.op    = NOC_PUSH;
+            rsp_n.hdr.dst   = pushed.push.group;
+            rsp_n.hdr.rmask = pushed.push.rmask;
+            rsp_n.hdr.ux    = pushed.push.ux;
+            rsp_n.hdr.tag   = pushed.tag;
+            rsp_n.hdr.smask = pushed.smask;
+        `ifdef SIMULATION
+            rsp_n.trace     = pushed.trace;
         `endif
         end else begin
             rsp_n.hdr.op    = (answer.smask != '0) ? NOC_DATA : NOC_ACK;

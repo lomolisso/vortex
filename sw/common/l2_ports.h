@@ -108,7 +108,8 @@ struct Perf {
   uint64_t wait[WAITS] = {};
   Bank tags[MAX_LANES], data[2 * MAX_LANES], operands[2 * MAX_LANES], records[2 * MAX_LANES];
   // By the partition of the SM that asked. Forwarded requests are not among
-  // them, so their home is this slice.
+  // them, so their home is this slice, nor are pushes of a fill value, which
+  // read nothing.
   std::vector<uint64_t> reads, writes, atomics;                     // packets
   std::vector<uint64_t> read_bytes, write_bytes, atomic_bytes;
   uint64_t fwd_flits = 0;

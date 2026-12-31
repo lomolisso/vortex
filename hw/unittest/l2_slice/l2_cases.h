@@ -18,6 +18,7 @@
 
 #include "l2_bench.h"
 
+#include <numeric>
 #include <unordered_set>
 
 namespace l2_bench {
@@ -961,6 +962,167 @@ inline void run_blocked_link(Slice& s, Report& rep, uint64_t seed) {
   rep.check(f.count.fwd_flits == 240, "foreign requests are missing");
 }
 
+// A push of a fill value needs neither the line's lane nor memory: it leaves
+// while all lanes are full of misses, and while the other output takes nothing.
+struct Blanks {
+  ListGen& g;
+  Shape    w;
+  uint32_t own;
+
+  Blanks(const Slice& s, ListGen& gen) : g(gen), w(s.shape()), own(s.self().part) {}
+  uint32_t part(uint32_t out) const { return (own + out) % w.parts; }       // whose SMs get what leaves on this side
+
+  Packet& add(uint32_t side, uint64_t line, uint32_t smask, uint32_t out, uint32_t n) {
+    auto& p = g.add(side, RD_PUSH, line, smask, n);
+    p.push.group = {this->part(out), SM, n % (w.part_sms / w.group) * w.group};
+    p.push.rmask = 1 + n % ((uint64_t(1) << w.group) - 1);
+    p.push.ux.cluster = n % 256;
+    p.push.ux.smline = n % (1u << w.smline_width());
+    p.push.ux.fill = 1;
+    p.push.ux.fill_nan = n / 2 % 2;
+    return p;
+  }
+};
+
+inline void run_blanks(Slice& s, Report& rep, uint64_t seed) {
+  Lines lines(s, seed);
+  const uint32_t parts = s.shape().parts;
+
+  // Any line, also one of the I/O range, any sectors, and none.
+  rep.where = "pushes of a fill value";
+  for (double stall : {0.0, 0.5}) {
+    Bench b(s, rep, seed);
+    b.env = env(stall / 2, stall, stall, 0, stall / 4, 64, 20, 0);
+    ListGen g(s);
+    Blanks blanks(s, g);
+    const uint32_t n = 2000;
+    uint64_t away = 0;
+    Perf before = s.perf();
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t side = b.rng() % SIDES;
+      auto& h = blanks.add(side, b.rng() % 4 ? lines.fresh() : lines.line(b.rng() % 4), b.rng() % 16, b.rng() % SIDES, i).a.hdr;
+      if (side == XBAR && parts > 1 && b.rng() % 8 == 0) {
+        h.home.part = blanks.part(LINK);
+        ++away;
+      }
+    }
+    b.run(g);
+    Perf after = s.perf();
+    auto sum = [](const Perf& p) {
+      uint64_t v = p.hits + p.misses + p.mem_reads + p.mem_writes;
+      for (uint64_t x : p.wait)
+        v += x;
+      for (auto* c : {&p.reads, &p.writes, &p.atomics})
+        v += std::accumulate(c->begin(), c->end(), uint64_t(0));
+      auto banks = [&](const auto& all) {
+        for (auto& bank : all)
+          v += bank.reads + bank.writes;
+      };
+      banks(p.tags), banks(p.data), banks(p.operands), banks(p.records);
+      return v;
+    };
+    rep.check(b.count.rd_lines == n - away && b.count.fwd_flits == away, "pushes are missing");
+    rep.check(b.count.mem_rd == 0 && b.count.mem_wr == 0 && sum(before) == sum(after), "a push without data was looked up or counted");
+    if (stall == 0)
+      std::printf("push of a fill value: %llu cycles\n", (unsigned long long)b.latency);
+  }
+
+  // Memory takes nothing and the lanes fill up behind the other input.
+  {
+    rep.where = "pushes of a fill value beside full lanes";
+    Bench b(s, rep, seed);
+    b.env.mem_stall = 1;
+    b.env.mem_latency = 20;
+    ListGen g(s);
+    Blanks blanks(s, g);
+    for (uint32_t n = 0; n < 3000; ++n)
+      g.add(LINK, RD, lines.fresh(), 15, n);
+    b.run(g, 3000);
+    uint64_t in = b.count.flits[LINK];
+    for (uint32_t n = 0; n < 200; ++n)
+      blanks.add(XBAR, lines.fresh(), 15, XBAR, n);
+    b.run(g, 1000);
+    rep.check(b.count.flits[LINK] == in && !g.finished(), "the lanes were not full");
+    rep.check(g.answered[XBAR] == 200, "full lanes held up pushes without data, " + std::to_string(g.answered[XBAR]) + " of 200 answered");
+    b.env.mem_stall = 0;
+    b.run(g);
+  }
+
+  // One output takes nothing: its pushes wait, the hits of the other go on.
+  if (parts == 1) {
+    std::printf("stopped output: every reply here leaves on the same one\n");
+    return;
+  }
+  for (uint32_t stopped : {XBAR, LINK}) {
+    rep.where = std::string("pushes of a fill value, stopped ") + (stopped == LINK ? "link" : "crossbar");
+    const uint32_t open = !stopped;
+    Bench b(s, rep, seed);
+    b.env.mem_latency = 20;
+    ListGen g(s);
+    Blanks blanks(s, g);
+    auto pool = lines.some(50);
+    for (uint64_t x : pool)
+      g.add(open, RD, x, 15);
+    b.run(g);
+    b.env.rsp_stall[stopped] = 1;
+    for (uint32_t n = 0; n < 100; ++n)
+      blanks.add(stopped, lines.fresh(), 15, stopped, n);
+    for (uint32_t n = 0; n < 500; ++n)
+      g.add(open, RD, pool[n % 50], 15, n);
+    b.run(g, 3000);
+    rep.check(g.answered[open] == 550, "a stopped output held up the other, " + std::to_string(g.answered[open] - 50) + " of 500 answered");
+    rep.check(g.answered[stopped] == 0, "a push left through a stopped output");
+    b.env.rsp_stall[stopped] = 0;
+    b.run(g);
+    rep.check(g.answered[stopped] == 100, "pushes are missing");
+  }
+}
+
+// One leaves per cycle, and beside hits for the same output both together use
+// every cycle of it.
+inline void run_blank_rates(Slice& s, Report& rep, uint64_t seed, uint64_t window = 30000) {
+  struct { const char* name; int blanks[SIDES]; int hits; bool shared; } runs[] = {
+    // blanks: output of those of each input, -1 for none; hits: input of the reads, -1 for none
+    {"fill pushes, one input",          {XBAR, -1},   -1,   false},
+    {"fill pushes, two inputs",         {XBAR, LINK}, -1,   false},
+    {"fill pushes beside hits",         {-1, LINK},   XBAR, false},
+    {"fill pushes and hits, one output", {-1, XBAR},  XBAR, true},
+  };
+  for (auto& r : runs) {
+    if (s.shape().parts == 1 && !r.shared && r.blanks[LINK] >= 0)
+      continue;
+    rep.where = r.name;
+    Bench b(s, rep, seed);
+    b.env.mem_latency = 20;
+    ListGen g(s);
+    Blanks blanks(s, g);
+    Lines lines(s, seed);
+    auto pool = lines.some(1024);
+    for (uint64_t x : pool)
+      g.add(XBAR, RD, x, 15);
+    b.run(g);
+    for (uint32_t n = 0; n < window + 2000; ++n) {
+      for (uint32_t i = 0; i < SIDES; ++i) {
+        if (r.blanks[i] >= 0)
+          blanks.add(i, pool[b.rng() % pool.size()], 15, r.blanks[i], n);
+      }
+      if (r.hits >= 0)
+        g.add(r.hits, RD, pool[b.rng() % pool.size()], 15, n);
+    }
+    b.run(g, 1000);
+    uint32_t from[SIDES] = {g.answered[XBAR], g.answered[LINK]};
+    b.run(g, window);
+    double got[SIDES];
+    for (uint32_t i = 0; i < SIDES; ++i)
+      got[i] = double(g.answered[i] - from[i]) / window;
+    std::printf("%-34s %.3f and %.3f replies per cycle to the requests of each input\n", r.name, got[XBAR], got[LINK]);
+    bool both = r.hits >= 0 && !r.shared;     // each has its own output
+    rep.check(got[XBAR] + got[LINK] >= (both ? 1.98 : 0.99), "rate " + std::to_string(got[XBAR] + got[LINK]));
+    rep.check(got[XBAR] > 0 && (r.blanks[LINK] < 0 || got[LINK] > 0), "one input gets no reply");
+    b.run(g);
+  }
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Rates, always on random lines. The four columns behind the bytes count the
 // cycles in which a lane could not take a request for want of a miss entry, a
@@ -1302,8 +1464,10 @@ inline void run_all(Slice& s, Report& rep, uint64_t seed) {
   run_victim_again(s, rep, seed);
   run_few_reads(s, rep, seed);
   run_many_io(s, rep, seed);
+  run_blanks(s, rep, seed);
   run_random(s, rep, seed);
   run_rates(s, rep, seed);
+  run_blank_rates(s, rep, seed);
 }
 
 } // namespace l2_bench

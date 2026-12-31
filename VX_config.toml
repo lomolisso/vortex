@@ -567,6 +567,7 @@ VX_CFG_L2_SLICE_SLOTS = "expr: $VX_CFG_L2_SLICE_HOLD + 4 * $VX_CFG_L2_SLICE_DATA
 VX_CFG_L2_SLICE_RATED = 1            # 0 allows fewer places, for tests of full queues only
 VX_CFG_L2_SLICE_IOS = 4              # accesses to device registers
 VX_CFG_L2_SLICE_FENCES = 4
+VX_CFG_L2_SLICE_BLANKS = 4           # pushes of a fill value on their way out: one per cycle takes 3, the fourth covers a turn of the other replies
 VX_CFG_L2_SLICE_MEM_BYTES = 64       # memory port
 VX_CFG_L2_SLICE_FETCH_BYTES = 64     # a miss reads whole blocks of this size, but for the sectors it has
 # per lane

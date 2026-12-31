@@ -47,6 +47,7 @@ struct L2Config {
   uint32_t forwards     = VX_CFG_L2_SLICE_FORWARDS;     // flits for other partitions
   uint32_t ios          = VX_CFG_L2_SLICE_IOS;
   uint32_t fences       = VX_CFG_L2_SLICE_FENCES;
+  uint32_t blanks       = VX_CFG_L2_SLICE_BLANKS;       // pushes of a fill value
   uint32_t stations     = VX_CFG_L2_SLICE_STATIONS;     // reservations per lane
   uint32_t mem_bytes    = VX_CFG_L2_SLICE_MEM_BYTES;    // memory port
   uint32_t fetch_bytes  = VX_CFG_L2_SLICE_FETCH_BYTES;  // block that a miss reads
@@ -212,6 +213,14 @@ private:
     bool passed() const { return lanes == 0 && ios == 0; }
   };
 
+  // A push whose receivers fill their bytes with a constant: it needs no line.
+  struct Blank {
+    bool     valid = false;
+    ReqHdr   hdr;
+    packet_ref::Push push;
+    uint64_t trace = 0;
+  };
+
   // A packet between its flits.
   struct Packet {
     uint32_t count = 0, need = 0, held = 0;
@@ -225,7 +234,7 @@ private:
     bool room = true;
   };
 
-  enum Source : uint32_t { NOTHING, FROM_SLOT, FROM_IO, FROM_FENCE };
+  enum Source : uint32_t { NOTHING, FROM_SLOT, FROM_IO, FROM_FENCE, FROM_BLANK };
   enum FlushState : uint32_t { IDLE, DRAIN, WALKING, FLUSHED };
 
   enum EventKind : uint32_t { SLOT_SECTOR, LINE_SECTOR, BEAT_SECTOR };
@@ -252,6 +261,8 @@ private:
   bool forward(uint32_t i);
   bool to_lane(uint32_t i);
   bool to_io(uint32_t i);
+  bool to_blank(uint32_t i, const packet_ref::Push& push);
+  packet_ref::Push push_of(const l2_ports::ReqFlit& f) const;
   bool fence(uint32_t i);
   int  store_operand(Lane& lane, const l2_ports::ReqFlit& f, uint32_t bytes);
   void enqueue(uint32_t i, Lane& lane, Op op);
@@ -303,6 +314,9 @@ private:
   bool     io_open_ = false;            // the next one was free when this cycle began
   uint32_t io_busy_ = 0;                // as this cycle began
   uint32_t io_in_ = 0, io_out_ = 0;
+  std::vector<Blank> blanks_;
+  bool     blank_open_ = false;         // as io_open_
+  uint32_t blank_in_ = 0;
   std::vector<Fence> fences_;
   int      fence_open_ = -1;
   FlushState flush_ = IDLE, flush_next_ = IDLE;

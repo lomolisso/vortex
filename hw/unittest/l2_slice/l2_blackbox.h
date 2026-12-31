@@ -170,6 +170,7 @@ struct Op {
   Line     data{};
   uint32_t hart = 0;                 // of LR and SC, small
   bool     io = false, foreign = false, snapshot = false;
+  bool     blank = false;            // a push of a fill value: it touches no line
   std::vector<ReqFlit> flits;
 
   uint64_t acc = NEVER;              // the last flit went in
@@ -244,7 +245,7 @@ struct Setup {
   std::string name;
   uint32_t packets = 3000;           // per side
   uint32_t sets = 2, lines = 14;     // that the lines fall into, and how many there are
-  double   rd = 30, push = 4, wr = 30, at = 24, fence = 4, flush = 0.5, io = 3, foreign = 3, lrsc = 2;
+  double   rd = 30, push = 4, blank = 4, wr = 30, at = 24, fence = 4, flush = 0.5, io = 3, foreign = 3, lrsc = 2;
   double   full = 0.3;               // stores of whole sectors
   double   same = 0;                 // the other side's line again
   double   idle[2] = {0, 0};
@@ -297,6 +298,7 @@ public:
         return {now_, {longest_[0], longest_[1]}, gap};
     }
     v_.check(live_.empty() && lrsp_.empty() && fwd_.empty(), "requests without an answer at the end");
+    v_.check(blanks_[0] == blanks_[1] && (blanks_[0] != 0 || c_.packets < 1000), "pushes of a fill value lost, doubled or never sent");
     this->check_device();
     this->check_order();
     this->check_counters();
@@ -383,7 +385,7 @@ private:
     h.hint = upto(8) == 0 ? HINT_NO_KEEP : HINT_NONE;
     h.aux.warp = upto(64);
     h.aux.thread = upto(32);
-    double all = c_.rd + c_.push + c_.wr + c_.at + c_.fence + c_.flush + c_.io + (w_.parts > 1 ? c_.foreign : 0) + c_.lrsc;
+    double all = c_.rd + c_.push + c_.blank + c_.wr + c_.at + c_.fence + c_.flush + c_.io + (w_.parts > 1 ? c_.foreign : 0) + c_.lrsc;
     double x = chance() * all;
     auto pick = [&](double p) { bool hit = x < p; x -= p; return hit; };
     uint32_t some = 1 + upto(15);
@@ -397,6 +399,8 @@ private:
       o->push.rmask = 1 + upto((1u << std::min(w_.group, 16u)) - 1);
       o->push.ux.cluster = upto(256);
       o->push.ux.layer = upto(8);
+    } else if (pick(c_.blank)) {
+      this->blank(*o);
     } else if (pick(c_.wr)) {
       this->store(*o, some);
     } else if (pick(c_.at)) {
@@ -423,6 +427,8 @@ private:
       h.home = {(self_.part + 1 + upto(w_.parts - 1)) % w_.parts, upto(w_.part_slices)};
       if (upto(2)) {
         this->store(*o, some);
+      } else if (upto(3) == 0) {
+        this->blank(*o);
       } else {
         h.op = upto(3) ? RD : FENCE;
         h.smask = some;
@@ -446,6 +452,28 @@ private:
       h.ackw = upto(2);
     this->finish(*o);
     return o;
+  }
+
+  // Any sectors or none, of any line, one of a device too, for any SMs.
+  void blank(Op& o) {
+    o.blank = true;
+    o.hdr.op = RD_PUSH;
+    o.hdr.smask = upto(16);
+    if (upto(4) == 0)
+      o.hdr.addr = upto(IO_LINES);
+    o.push.group = {upto(w_.parts), SM, upto(w_.part_sms)};
+    o.push.rmask = 1 + upto((1u << std::min(w_.group, 16u)) - 1);
+    auto& x = o.push.ux;
+    x.cluster = upto(256);
+    x.gen = upto(16);
+    x.layer = upto(8);
+    x.swizzle = upto(4);
+    x.shift = upto(LINE_SIZE);
+    x.first = upto(32);
+    x.last = upto(32);
+    x.fill = 1;
+    x.fill_nan = upto(2);
+    x.esize = upto(4);
   }
 
   // The narrowest form of the mask, or now and then a wider one that is legal too.
@@ -742,6 +770,10 @@ private:
         fwd_.erase(i);
       return;
     }
+    if (o->blank) {                  // nobody counts it, and no access is before or after it
+      ++blanks_[0];
+      return;
+    }
     by_sm_[sm(*o)].push_back(o);
     if (o->io) {
       io_[i].push_back(o);
@@ -779,6 +811,10 @@ private:
     if (!v_.check(o->acc < now_, "answered before it was asked: " + this->text(*o)))
       return;
     bool data = o->open != 0;
+    if (o->blank) {
+      ++blanks_[1];
+      v_.check(h.smask == o->hdr.smask && h.tag == o->hdr.tag, "a push of a fill value has other sectors: " + this->text(*o));
+    }
     v_.check(h.op == (o->hdr.op == RD_PUSH ? PUSH : data ? DATA : ACK), "wrong kind of reply: " + this->text(*o));
     if (h.op == PUSH)
       v_.check(h.rmask == o->push.rmask && values(w_, h.ux) == values(w_, o->push.ux), "a push lost its receivers: " + this->text(*o));
@@ -1225,6 +1261,7 @@ private:
   uint64_t io_seen_ = 0, io_matched_ = 0, accesses_ = 0;
   size_t   widest_ = 0, undecided_ = 0;
   uint64_t flushes_ = 0;
+  uint64_t blanks_[2] = {};          // pushes of a fill value in, out
   uint32_t sc_[2] = {};               // how many, how many succeeded
   Perf     mine_;
 };
@@ -1236,6 +1273,8 @@ struct Want {
   uint32_t op = RD, rqst = 0, smask = 15, aop = A_ADD, ekind = ELEM_UNSIGNED;
   uint64_t line = 0;
   bool     ackw = false, partial = false;
+  bool     fill = false;             // of a push
+  uint32_t out = XBAR;               // of a push: the side its receivers are at
 };
 
 class Flow {
@@ -1306,6 +1345,15 @@ private:
       f.trace = trace_ + 1;
       for (uint32_t b = 0; b < SECTOR_SIZE; ++b)
         f.data[b] = uint8_t(trace_ >> (b % 4 * 8));
+      if (w.op == RD_PUSH) {
+        Push x;
+        x.group = {w.out == XBAR ? self_.part : (self_.part + 1) % w_.parts, SM, w.rqst};
+        x.rmask = 1;
+        x.ux.fill = w.fill;
+        x.ux.bar = h.tag;
+        auto bits = pack(w_, x);
+        std::memcpy(f.data.data(), bits.data(), bits.size() * 4);
+      }
       p.f.push_back(f);
     }
     ++trace_;
@@ -1322,7 +1370,7 @@ private:
           this->build(i, lone_w_[i], cur_[i]);
           cur_[i].lone = true;
           offered_ = now;
-          lone_key_ = {i, cur_[i].f[0].hdr.tag};
+          lone_trace_ = cur_[i].f[0].trace;
           lone_[i] = false;
         } else if (next(i, w)) {
           this->build(i, w, cur_[i]);
@@ -1363,7 +1411,7 @@ private:
       moved = now;
       ++answers[i];
       reads += out.rsp[i].hdr.op == DATA || out.rsp[i].hdr.op == PUSH;
-      if (offered_ != NEVER && lone_key_ == std::make_pair(i, out.rsp[i].hdr.tag)) {
+      if (offered_ != NEVER && lone_trace_ == out.rsp[i].trace) {
         answered = true;
         took = now - offered_;
         offered_ = NEVER;
@@ -1416,7 +1464,7 @@ private:
   Packet   cur_[2];
   bool     lone_[2] = {};
   Want     lone_w_[2];
-  std::pair<uint32_t, uint32_t> lone_key_;
+  uint64_t lone_trace_ = 0;
   std::deque<std::pair<uint64_t, MemRsp>> back_;
 };
 
@@ -1957,6 +2005,12 @@ void run_lone(Slice& s, Rep& rep, uint64_t seed, uint32_t records, uint32_t entr
 // SMs have asked for as much as the slice lets in. What do the SMs here still
 // get? Requests that hit must not feel it. The other rows are printed only:
 // their misses, fences and I/O share places with those of the link.
+//
+// The last rows are pushes: of lines, and of a fill value, which wait beside the
+// lanes. A push stays in its partition and one of a fill value has its home there
+// (pkg/multicast/note.md, sections 2 and 5), so it never leaves by the link: here
+// they must not feel it either. If they did leave there, the few places for them
+// would stand full and hold up those of this partition: printed only.
 template <typename Rep>
 void run_link_stopped(Slice& s, Rep& rep, uint64_t seed) {
   if (s.shape().parts < 2)
@@ -1970,6 +2024,16 @@ void run_link_stopped(Slice& s, Rep& rep, uint64_t seed) {
     if (r() % 8 == 0) { w.op = FENCE; w.smask = 0; }
   };
   Set devices = [&](Want& w, auto& r) { w.line = r() % 8 ? s.own_line(1000 + r() % 500) : 8 + r() % 100; };
+  auto push = [&](bool fill, uint32_t out, uint32_t each) -> Set {
+    return [=, &s](Want& w, auto& r) {
+      w.line = s.own_line(1000 + r() % 500);
+      if (r() % each == 0) {
+        w.op = RD_PUSH;
+        w.fill = fill;
+        w.out = out;
+      }
+    };
+  };
   struct { const char* name; Set link, local; bool must; } runs[] = {
     {"hits, here hits",             hit, hit, true},
     {"misses, here hits",           miss, hit, false},
@@ -1978,6 +2042,15 @@ void run_link_stopped(Slice& s, Rep& rep, uint64_t seed) {
     {"10 % misses, both",           some, some, false},
     {"1/8 fences, both",            fences, fences, false},
     {"1/8 I/O reads, both",         devices, devices, false},
+    {"pushes, here hits",           push(false, LINK, 1), hit, true},
+    {"pushes, here 1/8 pushes",     push(false, LINK, 1), push(false, XBAR, 8), true},
+    {"hits, here 1/8 fills",        hit, push(true, XBAR, 8), true},
+    {"hits, here fills",            hit, push(true, XBAR, 1), true},
+    {"fills, here hits",            push(true, LINK, 1), hit, true},
+    {"1/8 fills, here 1/8 pushes",  push(true, LINK, 8), push(false, XBAR, 8), true},
+    {"1/8 fills, here 1/8 fills",   push(true, LINK, 8), push(true, XBAR, 8), false},
+    {"fills, here 1/8 fills",       push(true, LINK, 1), push(true, XBAR, 8), false},
+    {"fills, here fills",           push(true, LINK, 1), push(true, XBAR, 1), false},
   };
   std::printf("%-30s %8s %8s %8s %8s %8s %8s\n", "link asks for; answers here", "alone", "every 1", "every 2", "every 4", "every 16", "never");
   for (auto& r : runs) {
@@ -2008,6 +2081,56 @@ void run_link_stopped(Slice& s, Rep& rep, uint64_t seed) {
       rep.check(!r.must || got >= 0.9 * alone, "the SMs of this partition get " + std::to_string(got) + " answers per cycle");
     }
     std::printf("\n");
+  }
+}
+
+// One push of a fill value beside hits that use every cycle of its output, and
+// one hit beside such pushes. The replies of an output take turns: the lone one
+// waits behind one reply of each other place at most, and after the pushes
+// behind those that were given a place before it.
+template <typename Rep>
+void run_turns(Slice& s, Rep& rep, uint64_t seed) {
+  if (s.shape().parts < 2)
+    return;
+  const uint32_t turn = 40;          // no output has as many places for replies
+  std::printf("%-46s %8s %8s\n", "one alone, worst of 300 beside others", "alone", "beside");
+  for (bool fill : {true, false}) {
+    uint64_t worst[2] = {};
+    for (bool crowd : {false, true}) {
+      std::mt19937_64 rng(seed);
+      Flow f(s);
+      uint64_t at = 0;               // every line once, then all are there
+      auto set = [&](Want& w, bool push) {
+        w.line = s.own_line(1000 + (at < 500 ? at++ : rng() % 500));
+        w.rqst = rng() % 8;
+        w.op = push ? RD_PUSH : RD;
+        w.fill = push;
+        w.out = XBAR;
+      };
+      bool warm = true;
+      f.next = [&](uint32_t i, Want& w) {
+        if (i != XBAR || !(crowd || warm))
+          return false;
+        set(w, !warm && !fill);
+        return true;
+      };
+      f.run(4000);
+      warm = false;
+      f.run(500);
+      for (uint32_t n = 0; n < 300; ++n) {
+        Want w;
+        set(w, fill);
+        w.op = RD_PUSH;              // a read of the link would leave there
+        f.lone(LINK, w);
+        f.run(200 + rng() % 7);
+        rep.where = fill ? "a push of a fill value beside hits" : "a push of a line beside those of a fill value";
+        if (!rep.check(f.answered, "no answer after 200 cycles"))
+          break;
+        worst[crowd] = std::max(worst[crowd], f.took);
+      }
+    }
+    std::printf("%-46s %8llu %8llu\n", rep.where.c_str(), (unsigned long long)worst[0], (unsigned long long)worst[1]);
+    rep.check(worst[1] <= worst[0] + turn, "it waits " + std::to_string(worst[1]) + " cycles, alone " + std::to_string(worst[0]));
   }
 }
 
@@ -2156,6 +2279,8 @@ inline std::vector<Setup> setups(uint32_t ways) {
   add("everything stalls", [&](Setup& c) {
     c.idle[0] = c.idle[1] = 0.3; c.stall[0] = c.stall[1] = 0.6; c.fwd_stall = 0.8; c.mem_stall = 0.7; c.lrsp = 0.3; c.lines = 20; c.sets = 3; });
   add("many lines, hash over all sets", [](Setup& c) { c.sets = 0; c.lines = 600; c.mem_latency = 300; c.mem_jitter = 300; c.packets = 6000; });
+  add("pushes of fill values, the link stops", [](Setup& c) { c.blank = 60; c.push = 20; c.block[1] = 700; c.lrsp = 0.3; });
+  add("pushes of fill values, both stop", [](Setup& c) { c.blank = 60; c.fence = 10; c.flush = 2; c.block[0] = 300; c.block[1] = 1100; c.lrsp = 0.3; c.fwd_stall = 0.8; c.packets = 2000; });
   add("one side alone", [&](Setup& c) { c.idle[1] = 0.98; c.packets = 1500; c.lines = ways + 4; c.sets = 1; });
   add("reservations", [](Setup& c) { c.lrsc = 60; c.rd = 5; c.wr = 2; c.at = 2; c.flush = 0; c.fence = 1; c.sets = 1; c.lines = 2; });
   return v;

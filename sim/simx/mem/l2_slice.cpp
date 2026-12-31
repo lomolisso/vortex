@@ -41,6 +41,7 @@ L2Slice::L2Slice(const L2Config& config, const Shape& shape, const Node& self)
   , banks_(config.groups * SECTORS)
   , wheel_(32)
   , ios_(config.ios)
+  , blanks_(config.blanks)
   , fences_(config.fences) {
   __assert(config.lanes % config.groups == 0 && config.lanes <= MAX_LANES, "L2 slice: " << config.lanes << " lanes in " << config.groups << " groups");
   __assert(config.records >= config.entries, "L2 slice: a miss needs a record");
@@ -92,6 +93,7 @@ void L2Slice::tick() {
   }
   forwarded_  = false;
   io_open_    = !ios_[io_in_].valid;
+  blank_open_ = !blanks_[blank_in_].valid;
   io_busy_    = 0;
   for (uint32_t k = 0; k < ios_.size(); ++k)
     io_busy_ |= uint32_t(ios_[k].busy()) << k;
@@ -173,6 +175,7 @@ bool L2Slice::idle() const {
       && flush_ == IDLE && flush_next_ == IDLE && flying_.empty()
       && std::none_of(std::begin(commit_), std::end(commit_), valid)
       && std::none_of(ios_.begin(), ios_.end(), valid) && std::none_of(fences_.begin(), fences_.end(), valid)
+      && std::none_of(blanks_.begin(), blanks_.end(), valid)
       && std::all_of(lanes_.begin(), lanes_.end(), [](const Lane& l) { return l.idle(); })
       && std::all_of(banks_.begin(), banks_.end(), [](const Bank& b) { return b.booked == 0 && !b.past; })
       && std::all_of(wheel_.begin(), wheel_.end(), [](const std::vector<Event>& e) { return e.empty(); });
@@ -189,9 +192,9 @@ void L2Slice::skip(uint64_t cycles) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// Inputs: every flit goes to the partition link, to the I/O entries, or to a
-// lane, where its data wait as operands and the packet enters the queue with
-// its last flit.
+// Inputs: every flit goes to the partition link, to the I/O entries, to those of
+// pushes without data, or to a lane, where its data wait as operands and the
+// packet enters the queue with its last flit.
 
 void L2Slice::inputs() {
   for (auto& l : lanes_) {
@@ -218,9 +221,15 @@ void L2Slice::inputs() {
 }
 
 bool L2Slice::input(uint32_t i) {
-  const auto& h = inputs_[i].flits.front().hdr;
+  const auto& f = inputs_[i].flits.front();
+  const auto& h = f.hdr;
   if (route(self_, h.home, false).leave)
     return this->forward(i);
+  if (h.op == packet_ref::RD_PUSH) {
+    auto push = this->push_of(f);
+    if (push.ux.fill)
+      return this->to_blank(i, push);
+  }
   if (h.op == packet_ref::FENCE || h.op == packet_ref::INV || h.op == packet_ref::FLUSH)
     return this->fence(i);
   if (h.smask && l2_ref::is_io(h.addr, h.smask))
@@ -237,6 +246,12 @@ bool L2Slice::forward(uint32_t i) {
   forward_lock_ = f.tail ? -1 : int(i);
   forwarded_ = true;
   return true;
+}
+
+packet_ref::Push L2Slice::push_of(const ReqFlit& f) const {
+  Bits bits((width<Push>(shape_) + 31) / 32);
+  std::memcpy(bits.data(), f.data.data(), bits.size() * 4);
+  return unpack<Push>(shape_, bits);
 }
 
 int L2Slice::store_operand(Lane& lane, const ReqFlit& f, uint32_t bytes) {
@@ -322,9 +337,7 @@ bool L2Slice::to_lane(uint32_t i) {
     uint32_t s = kth_sector(h.smask, 0);
     p.operand[s] = at;
     p.held = 1u << s;
-    Bits bits((width<Push>(shape_) + 31) / 32);
-    std::memcpy(bits.data(), f.data.data(), bits.size() * 4);
-    op.push = unpack<Push>(shape_, bits);
+    op.push = this->push_of(f);
   }
   if (!f.tail)
     return true;
@@ -375,6 +388,25 @@ bool L2Slice::to_io(uint32_t i) {
     }
   }
   e.full = f.tail;
+  return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// The receivers of these pushes take no data, so neither tags nor memory are
+// asked, and no counter counts them. They keep no order with other requests.
+
+bool L2Slice::to_blank(uint32_t i, const packet_ref::Push& push) {
+  if (!blank_open_)
+    return false;
+  blank_open_ = false;
+  const auto& f = inputs_[i].flits.front();
+  assert(f.tail);
+  auto& e = blanks_[blank_in_];
+  e.valid = true;
+  e.hdr   = f.hdr;
+  e.push  = push;
+  e.trace = f.trace;
+  blank_in_ = (blank_in_ + 1) % blanks_.size();
   return true;
 }
 
@@ -668,6 +700,13 @@ void L2Slice::order(Lane& lane, Op& op) {
     this->arm(op, 0);
 }
 
+static void to_receivers(RspHdr& h, const packet_ref::Push& push) {
+  h.op    = packet_ref::PUSH;
+  h.dst   = push.group;
+  h.rmask = push.rmask;
+  h.ux    = push.ux;
+}
+
 // The reply is complete when the sectors in `left` have arrived.
 void L2Slice::arm(const Op& op, uint32_t left) {
   auto& s = slots_[op.out][op.slot];
@@ -686,12 +725,8 @@ void L2Slice::arm(const Op& op, uint32_t left) {
     s.flit.hdr.op    = packet_ref::DATA;
     s.flit.hdr.smask = h.smask;
   }
-  if (h.op == packet_ref::RD_PUSH) {
-    s.flit.hdr.op    = packet_ref::PUSH;
-    s.flit.hdr.dst   = op.push.group;
-    s.flit.hdr.rmask = op.push.rmask;
-    s.flit.hdr.ux    = op.push.ux;
-  }
+  if (h.op == packet_ref::RD_PUSH)
+    to_receivers(s.flit.hdr, op.push);
 }
 
 // What had to wait in D2 a cycle ago goes into the record memory, into the bank
@@ -1061,6 +1096,11 @@ void L2Slice::replies() {
           from_header(e.hdr, e.trace, e.hdr.op == packet_ref::RD ? e.hdr.smask : 0);
           rsp_[o].data = e.data;
           e.valid = false;
+        } else if (pick.from == FROM_BLANK) {
+          auto& e = blanks_[pick.index];
+          from_header(e.hdr, e.trace, e.hdr.smask);
+          to_receivers(rsp_[o].hdr, e.push);
+          e.valid = false;
         } else {
           auto& e = fences_[pick.index];
           from_header(e.hdr, e.trace, 0);
@@ -1074,7 +1114,7 @@ void L2Slice::replies() {
     }
     if (pick.from != NOTHING)
       continue;
-    uint32_t n = slots_[o].size(), all = n + ios_.size() + fences_.size();
+    uint32_t n = slots_[o].size(), all = n + ios_.size() + fences_.size() + blanks_.size();
     for (uint32_t k = 0; k < all && pick.from == NOTHING; ++k) {
       uint32_t i = (k + reply_turn_[o]) % all;
       if (i < n) {
@@ -1085,6 +1125,10 @@ void L2Slice::replies() {
         const auto& e = ios_[i - n];
         if (e.valid && e.done && this->side_of(e.hdr.ret) == o)
           pick = {FROM_IO, uint32_t(i - n)};
+      } else if (i >= n + ios_.size() + fences_.size()) {
+        uint32_t j = i - n - ios_.size() - fences_.size();
+        if (blanks_[j].valid && this->side_of(blanks_[j].push.group) == o)
+          pick = {FROM_BLANK, j};
       } else {
         uint32_t j = i - n - ios_.size();
         const auto& e = fences_[j];

@@ -245,14 +245,16 @@ int main(int argc, char** argv) {
     {"victim",  [&] { run_victim_again(s, rep, seed); }},
     {"reads",   [&] { run_few_reads(s, rep, seed); }},
     {"io",      [&] { run_many_io(s, rep, seed); }},
+    {"blanks",  [&] { run_blanks(s, rep, seed); }},
     {"random",  [&] { run_random(s, rep, seed, scale); }},
     {"outside", [&] { l2_blackbox::run(s, rep, seed, scale, only == ALL ? -1 : int(only)); }},
-    {"lone",    [&] { l2_blackbox::run_lone(s, rep, seed, VX_CFG_L2_SLICE_RECORDS, VX_CFG_L2_SLICE_ENTRIES); l2_blackbox::run_link_stopped(s, rep, seed); l2_blackbox::run_flush_cost(s, rep, seed); }},
+    {"lone",    [&] { l2_blackbox::run_lone(s, rep, seed, VX_CFG_L2_SLICE_RECORDS, VX_CFG_L2_SLICE_ENTRIES); l2_blackbox::run_link_stopped(s, rep, seed); l2_blackbox::run_turns(s, rep, seed); l2_blackbox::run_flush_cost(s, rep, seed); }},
     {"halves",  [&] { l2_blackbox::run_halves(s, rep, seed); }},
     {"harts",   [&] { l2_blackbox::run_harts(s, rep, seed); }},
     {"loads",   [&] { l2_blackbox::run_loads(s, rep, seed, window); }},
     {"reads_beside_stores", [&] { l2_blackbox::run_loads(s, rep, seed, window, true); }},
     {"rates",   [&] { run_rates(s, rep, seed, window); }},
+    {"blank_rates", [&] { run_blank_rates(s, rep, seed, window); }},
     {"trace",   [&] { run_trace(s, rep, seed, trace, from, records); }},
   };
   for (auto& name : cases) {

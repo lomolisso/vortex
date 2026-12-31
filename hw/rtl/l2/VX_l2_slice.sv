@@ -96,13 +96,13 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     assign rsp_tail = 2'b11;
 
     ///////////////////////////////////////////////////////////////////////////
-    // Inputs, I/O and fences
+    // Inputs, I/O, pushes without data, and fences
 
     wire                          first_side;
     noc_req_flit_t [1:0]          flit;
     wire [1:0]                    flit_tail;
     wire [1:0][NOC_LEN_WIDTH-1:0] flit_count;
-    wire [1:0]                    io_valid, io_take;
+    wire [1:0]                    io_valid, io_take, blank_valid, blank_take;
     wire [1:0]                    fence_valid, fence_all_room, fence_lane_room, fence_take, fence_mark, fence_look;
     wire [L2_FENCEW-1:0]          fence_mark_id;
     wire [N-1:0][1:0]             lane_push, lane_room;
@@ -131,6 +131,8 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
         .count           (flit_count),
         .io_valid        (io_valid),
         .io_take         (io_take),
+        .blank_valid     (blank_valid),
+        .blank_take      (blank_take),
         .fence_valid     (fence_valid),
         .fence_all_room  (fence_all_room),
         .fence_lane_room (fence_lane_room),
@@ -186,6 +188,23 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
         .answer       (io_answer),
         .data         (io_answer_data),
         .answer_taken (io_answer_taken)
+    );
+
+    wire [1:0][L2_BLANKS-1:0]     blank_answer_valid, blank_answer_taken;
+    l2_blank_t [L2_BLANKS-1:0]    blank_answer;
+
+    VX_l2_blank blank (
+        .clk          (clk),
+        .reset        (reset),
+        .self         (self),
+        .first_side   (first_side),
+        .valid        (blank_valid),
+        .flit         (flit),
+        .tail         (flit_tail),
+        .take         (blank_take),
+        .answer_valid (blank_answer_valid),
+        .answer       (blank_answer),
+        .answer_taken (blank_answer_taken)
     );
 
     wire [N-1:0]                  mark_valid, coherent, drained, walked;
@@ -390,6 +409,9 @@ module VX_l2_slice import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
             .fence_valid     (fence_answer_valid[o]),
             .fence_answer    (fence_answer),
             .fence_taken     (fence_answer_taken[o]),
+            .blank_valid     (blank_answer_valid[o]),
+            .blank           (blank_answer),
+            .blank_taken     (blank_answer_taken[o]),
             .lrsp_valid      (lrsp_valid && (o == L2_XBAR)),
             .lrsp            (lrsp),
             .lrsp_ready      (lrsp_readies[o]),

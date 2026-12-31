@@ -1101,14 +1101,14 @@ endef
 run-l2-slice:
 ifeq ($(XLEN),64)
 	$(call l2_slice_case,$(call L2_SHAPE,2),,)
-	$(call l2_slice_case,$(call L2_SHAPE,1),MEM_BYTES=32,part=0 index=3 link waiting halves victim io random outside)
-	$(call l2_slice_case,$(call L2_SHAPE,4),MEM_BYTES=128 FETCH_BYTES=128,part=3 index=5 link waiting halves victim io random outside)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1 FETCH_BYTES=32,link waiting halves random outside rates reads_beside_stores)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting random outside rates reads_beside_stores)
-	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting random outside rates reads_beside_stores)
-	$(call l2_slice_case,$(call L2_SHAPE,4),ENTRIES=2 RECORDS=4 LINES=2 FETCHES=1 LANE_QUEUE=1 BANK_QUEUE=2 SLOTS=8 RATED=0 IOS=1 BEATS=1 WRITES=1,part=2 index=7 link waiting random outside)
-	$(call l2_slice_case,$(call L2_SHAPE,2),,part=1 index=2 victim io random outside,-DVX_CFG_HASH_L2_SET=0 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
-	$(call l2_slice_case,$(call L2_SHAPE,4),,part=1 index=6 victim io random outside rates,-DVX_CFG_HASH_L2_SET=2 -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2)
+	$(call l2_slice_case,$(call L2_SHAPE,1),MEM_BYTES=32,part=0 index=3 link waiting blanks halves victim io random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,4),MEM_BYTES=128 FETCH_BYTES=128,part=3 index=5 link waiting blanks halves victim io random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=1 DATA_LATENCY=1 OPER_LATENCY=1 FETCH_BYTES=32,link waiting blanks halves random outside rates blank_rates reads_beside_stores)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting blanks random outside rates blank_rates reads_beside_stores)
+	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting blanks random outside rates blank_rates reads_beside_stores)
+	$(call l2_slice_case,$(call L2_SHAPE,4),ENTRIES=2 RECORDS=4 LINES=2 FETCHES=1 LANE_QUEUE=1 BANK_QUEUE=2 SLOTS=8 RATED=0 IOS=1 BLANKS=1 BEATS=1 WRITES=1,part=2 index=7 link waiting blanks random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,2),,part=1 index=2 blanks victim io random outside,-DVX_CFG_HASH_L2_SET=0 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
+	$(call l2_slice_case,$(call L2_SHAPE,4),,part=1 index=6 blanks victim io random outside rates,-DVX_CFG_HASH_L2_SET=2 -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2)
 	$(MAKE) -C l2_slice clean
 else
 	@echo "run-l2-slice: the H100 path is RV64 only (skipped at XLEN $(XLEN))"

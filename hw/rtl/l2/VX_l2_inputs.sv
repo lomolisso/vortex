@@ -14,7 +14,8 @@
 
 // The inputs of a slice. A flit goes to the partition link if its line has its
 // home elsewhere, which its header alone tells; else to the fences, to the I/O
-// entries or to the lane of its line. There the data wait as operands, and the
+// entries, to those of pushes without data (VX_l2_blank) or to the lane of its
+// line. There the data wait as operands, and the
 // packet enters the lane's queue with its last flit. The two inputs take turns
 // in being served first.
 module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
@@ -43,6 +44,9 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
 
     output wire [1:0]                   io_valid,
     input  wire [1:0]                   io_take,
+
+    output wire [1:0]                   blank_valid,
+    input  wire [1:0]                   blank_take,
 
     output wire [1:0]                   fence_valid,
     output wire [1:0]                   fence_all_room,
@@ -74,6 +78,7 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
         logic                leaves;    // to the partition link; else one of
         logic                fence;
         logic                io;
+        logic                blank;
         logic                look;      // to its lane
         logic                payload;
         logic                masked;    // the first flit is the byte mask
@@ -137,8 +142,12 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
         assign op_n = req[i].hdr.op;
         wire [S-1:0] smask_n = req[i].hdr.smask;
         assign way_n.fence   = ~way_n.leaves && ((op_n == NOC_FENCE) || (op_n == NOC_INV) || (op_n == NOC_FLUSH));
-        assign way_n.io      = ~way_n.leaves && ~way_n.fence && (smask_n != '0) && noc_is_io({req[i].hdr.addr, noc_kth_sector(smask_n, '0), {NOC_BYTE_WIDTH{1'b0}}});
-        assign way_n.look    = ~way_n.leaves && ~way_n.fence && ~way_n.io;
+        noc_push_t push_n;
+        assign push_n = req[i].data[$bits(noc_push_t)-1:0];
+        `UNUSED_VAR (push_n)
+        assign way_n.blank   = ~way_n.leaves && (op_n == NOC_RD_PUSH) && push_n.ux.xform.fill;
+        assign way_n.io      = ~way_n.leaves && ~way_n.fence && ~way_n.blank && (smask_n != '0) && noc_is_io({req[i].hdr.addr, noc_kth_sector(smask_n, '0), {NOC_BYTE_WIDTH{1'b0}}});
+        assign way_n.look    = ~way_n.leaves && ~way_n.fence && ~way_n.blank && ~way_n.io;
         assign way_n.payload = noc_has_payload(op_n) && (smask_n != '0);
         assign way_n.masked  = way_n.payload && noc_has_mask_flit(op_n, req[i].hdr.bytes);
         // The receivers of a push wait as its operand.
@@ -174,6 +183,7 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
         assign leaves[i]      = way.leaves;
         assign fence_valid[i] = valid[i] && way.fence;
         assign io_valid[i]    = valid[i] && way.io;
+        assign blank_valid[i] = valid[i] && way.blank;
 
         wire keep;
         VX_l2_alloc alloc (
@@ -211,7 +221,8 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
         wire [S-1:0] need_n = need_r | (here & {S{way.payload && ~is_mask && (is_atomic || (bytes != '1))}});
         wire [S-1:0] held_n = held_r | (here & {S{has_operand}});
 
-        assign take[i]     = forwards[i] || (io_valid[i] && io_take[i]) || (fence_valid[i] && fence_take[i]) || lane_take;
+        assign take[i]     = forwards[i] || (io_valid[i] && io_take[i]) || (fence_valid[i] && fence_take[i])
+                          || (blank_valid[i] && blank_take[i]) || lane_take;
         assign sends[i]    = (lane_take && tail[i]) || fence_look[i];
 
         always @(posedge clk) begin
@@ -289,7 +300,7 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
         assign fence_all_room[i]  = (& rooms);
         assign fence_lane_room[i] = rooms[lane[i]];
 
-        // once per request that this slice serves
+        // once per request that this slice serves, but for those that read nothing
         assign event_count[i].valid   = (lane_take && tail[i]) || fence_look[i] || (io_valid[i] && io_take[i] && (count_r == '0));
         assign event_count[i].part    = hdr.rqst.part;
         assign event_count[i].kind    = is_atomic ? L2_ATOMICS : (hdr.op == NOC_WR) ? L2_WRITES : L2_READS;

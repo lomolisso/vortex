@@ -26,6 +26,7 @@ package VX_l2_pkg;
     localparam L2_SLOTS         = `VX_CFG_L2_SLICE_SLOTS;
     localparam L2_IOS           = `VX_CFG_L2_SLICE_IOS;
     localparam L2_FENCES        = `VX_CFG_L2_SLICE_FENCES;
+    localparam L2_BLANKS        = `VX_CFG_L2_SLICE_BLANKS;
     localparam L2_MEM_BYTES     = `VX_CFG_L2_SLICE_MEM_BYTES;
 
     localparam L2_SETS          = `VX_CFG_L2_SLICE_SETS;
@@ -69,6 +70,7 @@ package VX_l2_pkg;
     localparam L2_SLOTW         = `LOG2UP(L2_SLOTS);
     localparam L2_IOW           = `LOG2UP(L2_IOS);
     localparam L2_FENCEW        = `LOG2UP(L2_FENCES);
+    localparam L2_BLANKW        = `LOG2UP(L2_BLANKS);
     localparam L2_HARTW         = NOC_PART_WIDTH + NOC_INDEX_WIDTH + NOC_WARP_WIDTH + NOC_THREAD_WIDTH;
 
     // Inputs and outputs that exist twice.
@@ -183,6 +185,14 @@ package VX_l2_pkg;
         logic [NOC_SECTORS-1:0] smask;
     } l2_answer_t;
 
+    // A push of a fill value on its way out.
+    typedef struct packed {
+        `L2_TRACE_FIELD
+        noc_push_t              push;
+        logic [NOC_TAG_WIDTH-1:0] tag;
+        logic [NOC_SECTORS-1:0] smask;
+    } l2_blank_t;
+
     typedef struct packed {
         logic [NOC_ADDR_WIDTH-1:0] addr;
         logic [NOC_SECTORS-1:0]    smask;
@@ -266,7 +276,7 @@ package VX_l2_pkg;
         l2_bank_perf_t [L2_BANKS-1:0]     data;
         l2_bank_perf_t [2*L2_LANES-1:0]   operands;
         l2_bank_perf_t [2*L2_LANES-1:0]   records;
-        l2_ctr_t [L2_CLASSES-1:0][NOC_PARTITIONS-1:0] requests;   // by l2_class_e and the requester's partition
+        l2_ctr_t [L2_CLASSES-1:0][NOC_PARTITIONS-1:0] requests;   // by l2_class_e and the requester's partition, without pushes of a fill value
         l2_ctr_t [L2_CLASSES-1:0][NOC_PARTITIONS-1:0] bytes;
         l2_ctr_t                          fwd_flits;
         l2_ctr_t                          hits;

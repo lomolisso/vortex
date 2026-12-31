@@ -83,7 +83,7 @@ uint32_t others(Report& rep, uint64_t seed, double scale) {
     {"interval 2, 8 lanes",          {2, 0, 1},  [](L2Config& c) { c.tag_interval = c.data_interval = 2; c.lanes = 8; c.groups = 4; c.sets = 64; }},
     {"half the entries",             {2, 0, 1},  [](L2Config& c) { c.entries = 32; }},
     {"256 records",                  {2, 0, 1},  [](L2Config& c) { c.records = 256; }},
-    {"tables of the least size",     {4, 3, 0},  [](L2Config& c) { c.entries = 2; c.records = 4; c.lines = 2; c.fetches = 1; c.lane_queue = 1; c.bank_queue = 2; c.slots = 8; c.ios = 1; c.beats = 1; c.writes = 1; }},
+    {"tables of the least size",     {4, 3, 0},  [](L2Config& c) { c.entries = 2; c.records = 4; c.lines = 2; c.fetches = 1; c.lane_queue = 1; c.bank_queue = 2; c.slots = 8; c.ios = 1; c.blanks = 1; c.beats = 1; c.writes = 1; }},
   };
   for (auto& r : runs) {
     L2Config c;
@@ -95,6 +95,7 @@ uint32_t others(Report& rep, uint64_t seed, double scale) {
     run_behind_store(s, rep, seed);
     run_blocks(s, rep, seed);
     run_few_reads(s, rep, seed);
+    run_blanks(s, rep, seed);
     run_random(s, rep, seed, scale);
     l2_blackbox::run_halves(s, rep, seed);
     l2_blackbox::run(s, rep, seed, scale);
@@ -162,7 +163,7 @@ int main(int argc, char** argv) {
     {"lanes", &c.lanes}, {"groups", &c.groups}, {"sets", &c.sets}, {"ways", &c.ways}, {"entries", &c.entries},
     {"records", &c.records}, {"operands", &c.operands}, {"lane_queue", &c.lane_queue}, {"bank_queue", &c.bank_queue},
     {"fetches", &c.fetches}, {"lines", &c.lines}, {"beats", &c.beats}, {"slots", &c.slots}, {"forwards", &c.forwards},
-    {"ios", &c.ios}, {"fences", &c.fences}, {"mem_bytes", &c.mem_bytes}, {"fetch_bytes", &c.fetch_bytes}, {"tag_latency", &c.tag_latency},
+    {"ios", &c.ios}, {"fences", &c.fences}, {"blanks", &c.blanks}, {"mem_bytes", &c.mem_bytes}, {"fetch_bytes", &c.fetch_bytes}, {"tag_latency", &c.tag_latency},
     {"tag_interval", &c.tag_interval}, {"data_latency", &c.data_latency}, {"data_interval", &c.data_interval},
     {"oper_latency", &c.oper_latency}, {"float_latency", &c.float_latency}, {"set_hash", &c.set_hash},
     {"parts", &place.parts}, {"part", &place.part}, {"index", &place.index},
@@ -196,9 +197,10 @@ int main(int argc, char** argv) {
     {"victim",  [&] { run_victim_again(s, rep, seed); }},
     {"reads",   [&] { run_few_reads(s, rep, seed); }},
     {"io",      [&] { run_many_io(s, rep, seed); }},
+    {"blanks",  [&] { run_blanks(s, rep, seed); }},
     {"random",  [&] { run_random(s, rep, seed, scale); }},
     {"outside", [&] { l2_blackbox::run(s, rep, seed, scale, only == ALL ? -1 : int(only)); }},
-    {"lone",    [&] { l2_blackbox::run_lone(s, rep, seed, c.records, c.entries); l2_blackbox::run_link_stopped(s, rep, seed); l2_blackbox::run_flush_cost(s, rep, seed); }},
+    {"lone",    [&] { l2_blackbox::run_lone(s, rep, seed, c.records, c.entries); l2_blackbox::run_link_stopped(s, rep, seed); l2_blackbox::run_turns(s, rep, seed); l2_blackbox::run_flush_cost(s, rep, seed); }},
     {"movement", [&] { l2_blackbox::run_movement(s, rep, seed); }},
     {"hash",    [&] { hash(rep, seed); }},
     {"halves",  [&] { l2_blackbox::run_halves(s, rep, seed); }},
@@ -206,6 +208,7 @@ int main(int argc, char** argv) {
     {"loads",   [&] { l2_blackbox::run_loads(s, rep, seed, window); }},
     {"reads_beside_stores", [&] { l2_blackbox::run_loads(s, rep, seed, window, true); }},
     {"rates",   [&] { run_rates(s, rep, seed, window); }},
+    {"blank_rates", [&] { run_blank_rates(s, rep, seed, window); }},
     {"trace",   [&] { run_trace(s, rep, seed, trace, from, records); }},
     {"others",  [&] { others(rep, seed, 0.3 * scale); }},
   };
