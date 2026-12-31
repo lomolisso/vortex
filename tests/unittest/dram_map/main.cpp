@@ -1,8 +1,9 @@
 // vx_dram_map.h against the H100's measured DRAM map (dram_hu_vectors.csv, doc 07 model, 5000 lines),
-// against the generalised map at the preset and other geometries (golden_presets.csv), then the interim
+// against the generalised map at the preset and other geometries (golden_presets.csv), then the
 // channel select and the Ramulator field packing.
 
 #include <vx_dram_map.h>
+#include <vx_hash.h>
 
 #include <cinttypes>
 #include <cstdio>
@@ -32,7 +33,7 @@ void expect(const char* what, uint64_t got, uint64_t want) {
   }
 }
 
-const uint64_t HB[] = VX_DRAM_HB_H100;
+const uint64_t HB[] = VX_HASH_DRAM_BANK_2;
 
 std::vector<std::map<std::string, std::string>> read_csv(const std::string& path) {
   std::vector<std::map<std::string, std::string>> rows;
@@ -102,7 +103,7 @@ void h2_golden_presets() {
               g_fail - fail0);
 }
 
-void h3_interim_select() {
+void h3_channel_select() {
   std::mt19937_64 rnd(17);
   const int fail0 = g_fail;
   for (uint32_t lg_line : {6u, 7u}) {
@@ -112,18 +113,18 @@ void h3_interim_select() {
       int bad_inv = 0, bad_line = 0, bad_range = 0, bad_rot = 0, bad_local = 0;
       for (int i = 0; i < 100000; ++i) {
         const uint64_t a = rnd() & ((1ull << addr_bits) - 1);
-        const uint32_t ch = vx_dram_interim_channel(a, lg_line, lg_c);
-        const uint64_t loc = vx_dram_interim_local(a, lg_line, lg_c);
-        bad_inv += vx_dram_interim_addr(ch, loc, lg_line, lg_c) != a;
+        const uint32_t ch = vx_dram_channel(a, lg_line, lg_c);
+        const uint64_t loc = vx_dram_local(a, lg_line, lg_c);
+        bad_inv += vx_dram_addr(ch, loc, lg_line, lg_c) != a;
         bad_range += ch >= C || loc >= (1ull << (addr_bits - lg_c));
         seen.insert({ch, loc});
         const uint64_t base = a & ~(line - 1), last = base + line - 1;
-        bad_line += vx_dram_interim_channel(base, lg_line, lg_c) != ch ||
-                    vx_dram_interim_channel(last, lg_line, lg_c) != ch ||
-                    vx_dram_interim_local(last, lg_line, lg_c) - vx_dram_interim_local(base, lg_line, lg_c) != line - 1;
-        bad_rot += vx_dram_interim_channel(a + line, lg_line, lg_c) != ((ch + 1) & (C - 1));
+        bad_line += vx_dram_channel(base, lg_line, lg_c) != ch ||
+                    vx_dram_channel(last, lg_line, lg_c) != ch ||
+                    vx_dram_local(last, lg_line, lg_c) - vx_dram_local(base, lg_line, lg_c) != line - 1;
+        bad_rot += vx_dram_channel(a + line, lg_line, lg_c) != ((ch + 1) & (C - 1));
         // C consecutive lines fill one line of every channel: the next line in a channel is C lines away.
-        bad_local += vx_dram_interim_local(a + C * line, lg_line, lg_c) != loc + line;
+        bad_local += vx_dram_local(a + C * line, lg_line, lg_c) != loc + line;
       }
       char w[64];
       std::snprintf(w, sizeof(w), "H3 line %u C %" PRIu64, 1u << lg_line, C);
@@ -135,11 +136,11 @@ void h3_interim_select() {
       expect((s + " local stride").c_str(), bad_local, 0);
       std::set<uint64_t> addrs;
       for (const auto& e : seen)
-        addrs.insert(vx_dram_interim_addr(e.first, e.second, lg_line, lg_c));
+        addrs.insert(vx_dram_addr(e.first, e.second, lg_line, lg_c));
       expect((s + " no collision").c_str(), addrs.size(), seen.size());
     }
   }
-  std::printf("H3 interim select: %d failures\n", g_fail - fail0);
+  std::printf("H3 channel select: %d failures\n", g_fail - fail0);
 }
 
 struct Unpacked { uint32_t pc, bg, ba, column, atom; uint64_t row; };
@@ -205,7 +206,7 @@ void h4_pack() {
 int main() {
   h1_h100_vectors();
   h2_golden_presets();
-  h3_interim_select();
+  h3_channel_select();
   h4_pack();
   std::printf("dram_map: %d checks passed, %d failed\n", g_pass, g_fail);
   if (g_fail) {

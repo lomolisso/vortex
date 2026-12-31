@@ -12,7 +12,7 @@ L2_BENCH_DIR := $(VORTEX_HOME)/hw/unittest/l2_slice
 
 # Partitions of 16 SMs and 4 slices.
 PARTS ?= 2
-SHAPE ?= -DVX_CFG_NUM_PARTITIONS=$(PARTS) -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_MPS_PER_PARTITION=1
+SHAPE ?= -DVX_CFG_NUM_PARTITIONS=$(PARTS) -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_MPS_PER_L2_BLOCK=1
 # Of the links between them.
 LINKS ?=
 CONFIGS ?=
@@ -30,7 +30,7 @@ DBG_TRACE_FLAGS :=
 RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_part_pkg.sv $(RTL_DIR)/l2/VX_l2_pkg.sv
 
 RTL_INCLUDE := -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(RTL_DIR) -I$(DPI_DIR) -I$(RTL_DIR)/libs
-RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/mem -I$(RTL_DIR)/cache -I$(RTL_DIR)/noc -I$(RTL_DIR)/l2 -I$(L2_BENCH_DIR) -I$(SRC_DIR)
+RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/mem -I$(RTL_DIR)/cache -I$(RTL_DIR)/noc -I$(RTL_DIR)/hash -I$(RTL_DIR)/l2 -I$(L2_BENCH_DIR) -I$(SRC_DIR)
 
 PERF := 1
 

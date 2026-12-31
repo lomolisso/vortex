@@ -106,7 +106,7 @@ inline uint64_t bit(uint32_t i) { return uint64_t(1) << i; }
 inline uint32_t seq_add(uint32_t a, uint32_t b) { return (a + b) & SEQ_MASK; }
 
 inline uint32_t set_of(uint64_t line) {
-  return l1_slot_ref::l1_set(line, SETS, VX_CFG_L1_INDEX_HASH);
+  return l1_slot_ref::l1_set(line, SETS, VX_CFG_HASH_L1_SET);
 }
 inline uint32_t bank_of(uint32_t set) { return l1_slot_ref::l1_tag_bank(set, TB); }
 inline uint32_t trow_of(uint32_t set) { return l1_slot_ref::l1_tag_row(set, TB); }

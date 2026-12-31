@@ -1898,7 +1898,8 @@ package VX_gpu_pkg;
     localparam L1_SETS_PER_BANK        = L1_TAG_SETS / L1_TAG_BANKS;
     localparam L1_VALID_BITS           = `VX_CFG_DCACHE_LINE_SIZE / `VX_CFG_L1_VALID_BYTES;
     localparam L1_SECTOR_VALID_BITS    = `VX_CFG_DCACHE_SECTOR_SIZE / `VX_CFG_L1_VALID_BYTES;
-    localparam L1_TAG_W                = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(`VX_CFG_DCACHE_LINE_SIZE) - `CLOG2(L1_TAG_SETS);
+    // The whole line address: any set function works, also one that does not give address bits back.
+    localparam L1_TAG_W                = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(`VX_CFG_DCACHE_LINE_SIZE);
     localparam L1_TAG_WAY_BITS         = 1 + L1_TAG_W + L1_SLOT_W;
     // Tag-side macros are L1_SETS_PER_BANK rows deep and at most SRAM_MACRO_MAX_BITS wide, split by ways.
     localparam L1_TAG_WAYS_PER_MACRO   = 1 << `FLOG2(`MAX(1, `MIN(L1_TAG_WAYS, `VX_CFG_SRAM_MACRO_MAX_BITS / L1_TAG_WAY_BITS)));

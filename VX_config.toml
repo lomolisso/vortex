@@ -31,6 +31,17 @@ VX_CFG_MPS_PER_L2_BLOCK = 1
 VX_CFG_LTCS_PER_MP = 1
 VX_CFG_SLICES_PER_LTC = 1
 
+# The functions that spread addresses, one per place (docs/address_hashing.md). 0: the low bits;
+# 1: the rule for powers of two, each select bit an XOR of address bits; 2: derived from the H100
+# (home, slice, bank) or the sum of the address digits (sets).
+VX_CFG_HASH_HOME = 0
+VX_CFG_HASH_SLICE = 0
+VX_CFG_HASH_L2_SET = 1
+VX_CFG_HASH_L1_SET = 1
+VX_CFG_HASH_DRAM_BANK = 2                        # SimX and the DRAM model only
+VX_CFG_HASH_GRANULE = 4096                       # bytes that share a home partition in value 1
+VX_CFG_HASH_SEED = 499                           # draws the functions of value 1
+
 VX_CFG_NUM_GPCS = "expr: $VX_CFG_NUM_PARTITIONS * $VX_CFG_GPCS_PER_PARTITION"
 VX_CFG_SMS_PER_GPC = "expr: $VX_CFG_CPCS_PER_GPC * $VX_CFG_TPCS_PER_CPC * $VX_CFG_SMS_PER_TPC"
 VX_CFG_MPS_PER_PARTITION = "expr: $VX_CFG_L2_BLOCKS_PER_PARTITION * $VX_CFG_MPS_PER_L2_BLOCK"
@@ -47,6 +58,13 @@ MPS_PER_L2_BLOCK_POW2 = ["expr: is_pow2($VX_CFG_MPS_PER_L2_BLOCK)", "VX_CFG_MPS_
 MPS_PER_PARTITION_DERIVED = ["expr: $VX_CFG_MPS_PER_PARTITION == $VX_CFG_L2_BLOCKS_PER_PARTITION * $VX_CFG_MPS_PER_L2_BLOCK", "VX_CFG_MPS_PER_PARTITION is derived: set VX_CFG_L2_BLOCKS_PER_PARTITION and VX_CFG_MPS_PER_L2_BLOCK"]
 LTCS_PER_MP_POW2 = ["expr: is_pow2($VX_CFG_LTCS_PER_MP)", "VX_CFG_LTCS_PER_MP must be a power of two >= 1"]
 SLICES_PER_LTC_POW2 = ["expr: is_pow2($VX_CFG_SLICES_PER_LTC)", "VX_CFG_SLICES_PER_LTC must be a power of two >= 1"]
+HASH_HOME_KNOWN = ["expr: $VX_CFG_HASH_HOME >= 0 and $VX_CFG_HASH_HOME <= 2", "unknown VX_CFG_HASH_HOME (0 to 2)"]
+HASH_SLICE_KNOWN = ["expr: $VX_CFG_HASH_SLICE >= 0 and $VX_CFG_HASH_SLICE <= 2", "unknown VX_CFG_HASH_SLICE (0 to 2)"]
+HASH_L2_SET_KNOWN = ["expr: $VX_CFG_HASH_L2_SET >= 0 and $VX_CFG_HASH_L2_SET <= 2", "unknown VX_CFG_HASH_L2_SET (0 to 2)"]
+HASH_L1_SET_KNOWN = ["expr: $VX_CFG_HASH_L1_SET >= 0 and $VX_CFG_HASH_L1_SET <= 2", "unknown VX_CFG_HASH_L1_SET (0 to 2)"]
+HASH_DRAM_BANK_KNOWN = ["expr: $VX_CFG_HASH_DRAM_BANK >= 0 and $VX_CFG_HASH_DRAM_BANK <= 2", "unknown VX_CFG_HASH_DRAM_BANK (0 to 2)"]
+HASH_GRANULE_OK = ["expr: is_pow2($VX_CFG_HASH_GRANULE) and $VX_CFG_HASH_GRANULE >= 128 and $VX_CFG_HASH_GRANULE <= 1073741824", "VX_CFG_HASH_GRANULE must be a power of two from one 128-B line to 1 GB"]
+HASH_SHAPE = ["expr: $VX_CFG_HASH_HOME + $VX_CFG_HASH_SLICE == 0 or ($VX_CFG_NUM_PARTITIONS <= 8 and $VX_CFG_MPS_PER_PARTITION <= 8 and $VX_CFG_LTCS_PER_MP * $VX_CFG_SLICES_PER_LTC <= 8)", "VX_CFG_HASH_HOME and VX_CFG_HASH_SLICE take up to 8 partitions, 8 MPs per partition and 8 slices per MP"]
 E12_SM_XLEN64 = ["expr: $VX_CFG_XLEN == 64", "the SM memory path requires XLEN 64"]
 SM_LANES_SPAN_LINE = ["expr: $VX_CFG_NUM_LSU_LANES * ($VX_CFG_XLEN / 8) >= $VX_CFG_DCACHE_LINE_SIZE", "the SM memory path needs the LSU lanes to cover an L1 line (NUM_LSU_LANES x XLEN/8 >= DCACHE_LINE_SIZE)"]
 SM_DATAPATH_POW2 = ["expr: is_pow2($VX_CFG_SM_DATAPATH_BYTES) and $VX_CFG_SM_DATAPATH_BYTES >= 4", "VX_CFG_SM_DATAPATH_BYTES must be a power of two >= 4"]
@@ -155,8 +173,6 @@ VX_CFG_L1_MAX_LINES = "expr: ($VX_CFG_SM_SRAM_BYTES - $VX_CFG_L1_RESERVE_BYTES -
 VX_CFG_L1_TAG_BANKS = 4                          # US 10,459,861; lookups per cycle
 VX_CFG_L1_TAG_WAYS = 16
 VX_CFG_L1_TAG_SETS = "expr: 1 << clog2(($VX_CFG_L1_MAX_LINES + $VX_CFG_L1_TAG_WAYS - 1) / $VX_CFG_L1_TAG_WAYS)"
-# 0: line mod sets; 1: XOR fold of every line-address bit.
-VX_CFG_L1_INDEX_HASH = 1                         # 05/spec.md §4.6
 VX_CFG_L1_VALID_BYTES = "expr: $VX_CFG_LMEM_BANK_BYTES"
 # Widest tag-side SRAM macro; tag and valid macros are split by ways to stay within it.
 VX_CFG_SRAM_MACRO_MAX_BITS = 256
@@ -191,7 +207,6 @@ L1_RESERVE_ROWS_OK = ["expr: $VX_CFG_L1_RESERVE_BYTES >= 0 and $VX_CFG_L1_RESERV
 L1_LFSR_RANGE = ["expr: $VX_CFG_L1_MAX_LINES < 65536", "the L1 must hold fewer than 65536 lines (16-bit victim draw)"]
 L1_TAG_BANKS_OK = ["expr: is_pow2($VX_CFG_L1_TAG_BANKS) and $VX_CFG_L1_TAG_BANKS < 2 * (($VX_CFG_L1_MAX_LINES + $VX_CFG_L1_TAG_WAYS - 1) / $VX_CFG_L1_TAG_WAYS)", "VX_CFG_L1_TAG_BANKS must be a power of two no larger than VX_CFG_L1_TAG_SETS"]
 L1_TAG_WAYS_POW2 = ["expr: is_pow2($VX_CFG_L1_TAG_WAYS)", "VX_CFG_L1_TAG_WAYS must be a power of two"]
-L1_INDEX_HASH_OK = ["expr: $VX_CFG_L1_INDEX_HASH >= 0 and $VX_CFG_L1_INDEX_HASH <= 1", "VX_CFG_L1_INDEX_HASH must be 0 or 1"]
 L1_VALID_BYTES_OK = ["expr: $VX_CFG_L1_VALID_BYTES >= 1 and is_pow2($VX_CFG_L1_VALID_BYTES) and $VX_CFG_DCACHE_SECTOR_SIZE % $VX_CFG_L1_VALID_BYTES == 0", "VX_CFG_L1_VALID_BYTES must be a power of two dividing the sector"]
 SRAM_MACRO_BITS_OK = ["expr: $VX_CFG_SRAM_MACRO_MAX_BITS >= $VX_CFG_DCACHE_LINE_SIZE / $VX_CFG_L1_VALID_BYTES", "VX_CFG_SRAM_MACRO_MAX_BITS must hold one way's valid bits"]
 SM_SRAM_PRI_RANGE = ["expr: $VX_CFG_SM_SRAM_RD_PRI_TCU >= 0 and $VX_CFG_SM_SRAM_RD_PRI_TCU <= 3 and $VX_CFG_SM_SRAM_RD_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_RD_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_RD_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_RD_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_RD_PRI_AMO >= 0 and $VX_CFG_SM_SRAM_RD_PRI_AMO <= 3 and $VX_CFG_SM_SRAM_RD_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_RD_PRI_LSU <= 3 and $VX_CFG_SM_SRAM_WR_PRI_L1FILL >= 0 and $VX_CFG_SM_SRAM_WR_PRI_L1FILL <= 3 and $VX_CFG_SM_SRAM_WR_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_WR_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_WR_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_WR_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_WR_PRI_CPASYNC >= 0 and $VX_CFG_SM_SRAM_WR_PRI_CPASYNC <= 3 and $VX_CFG_SM_SRAM_WR_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_WR_PRI_LSU <= 3 and $VX_CFG_SM_SRAM_WF_PRI_SHARED >= 0 and $VX_CFG_SM_SRAM_WF_PRI_SHARED <= 3 and $VX_CFG_SM_SRAM_WF_PRI_GLOBAL >= 0 and $VX_CFG_SM_SRAM_WF_PRI_GLOBAL <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_DXA >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_DXA <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_DSMEM >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_DSMEM <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_MBAR >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_MBAR <= 3 and $VX_CFG_SM_SRAM_AMO_PRI_LSU >= 0 and $VX_CFG_SM_SRAM_AMO_PRI_LSU <= 3", "every VX_CFG_SM_SRAM_*_PRI_* level must be 0..3"]
@@ -557,7 +572,6 @@ VX_CFG_L2_SLICE_FETCH_BYTES = 64     # a miss reads whole blocks of this size, b
 # per lane
 VX_CFG_L2_SLICE_SETS = 128
 VX_CFG_L2_SLICE_WAYS = 8
-VX_CFG_HASH_L2_SET = 1               # lane and set of a line, in hw/rtl/l2/VX_l2_set.sv: 0 low bits, 1 remainder over GF(2)
 VX_CFG_L2_SLICE_ENTRIES = 64         # lines with a miss
 VX_CFG_L2_SLICE_RECORDS = 128        # requests that wait for them
 VX_CFG_L2_SLICE_OPERANDS = 128       # sectors of stores and atomics
@@ -583,7 +597,6 @@ L2_SLICE_RECORDS_ENTRIES = ["expr: $VX_CFG_L2_SLICE_RECORDS >= $VX_CFG_L2_SLICE_
 L2_SLICE_MOST = ["expr: $VX_CFG_L2_SLICE_LANES <= 16 and $VX_CFG_L2_SLICE_GROUPS <= 8", "an L2 slice has at most 16 lanes and 8 data groups"]
 L2_SLICE_RECORDS_BANKS = ["expr: $VX_CFG_L2_SLICE_RECORDS >= 4", "an L2 slice needs at least 4 records per lane, two in each of its two banks"]
 L2_SLICE_SETS_RANGE = ["expr: $VX_CFG_L2_SLICE_SETS >= 2 and $VX_CFG_L2_SLICE_LANES * $VX_CFG_L2_SLICE_SETS <= 4096", "an L2 slice has at least 2 sets per lane and at most 4096 in all"]
-HASH_L2_SET_OK = ["expr: $VX_CFG_HASH_L2_SET >= 0 and $VX_CFG_HASH_L2_SET <= 1", "VX_CFG_HASH_L2_SET must be 0 (low bits) or 1 (remainder)"]
 L2_SLICE_MEM_PORT = ["expr: $VX_CFG_L2_SLICE_MEM_BYTES == 32 or $VX_CFG_L2_SLICE_MEM_BYTES == 64 or $VX_CFG_L2_SLICE_MEM_BYTES == 128", "VX_CFG_L2_SLICE_MEM_BYTES must be 32, 64 or 128"]
 L2_SLICE_FETCH_BLOCK = ["expr: $VX_CFG_L2_SLICE_FETCH_BYTES == 32 or $VX_CFG_L2_SLICE_FETCH_BYTES == 64 or $VX_CFG_L2_SLICE_FETCH_BYTES == 128", "VX_CFG_L2_SLICE_FETCH_BYTES must be 32, 64 or 128"]
 

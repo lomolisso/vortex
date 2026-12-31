@@ -109,7 +109,9 @@ make -C tests/opencl     run-rtlsim
 
 ### Architecture overrides
 
-`blackbox.sh` exposes the common knobs directly: `--clusters=`, `--cores=`, `--warps=`, `--threads=`, `--l2cache`, `--l3cache`, `--debug=`, `--vcd`, `--perf=`. For anything not exposed as a flag, use `CONFIGS="-D..."` (all parameters take the `VX_CFG_*` prefix — e.g. `-DVX_CFG_NUM_THREADS=16`, `-DVX_CFG_EXT_DXA_ENABLE`); a `-D` without it does nothing. Baseline parameters live in `VX_config.toml` and `VX_types.toml` at the repo root — edit those only when an override is needed for *all* builds, and re-`configure` afterward.
+`blackbox.sh` exposes the common knobs directly: `--clusters=`, `--cores=`, `--warps=`, `--threads=`, `--l2cache`, `--l3cache`, `--debug=`, `--vcd`, `--perf=`.
+`--preset=2x1x1x1x2` selects one of the GPU shapes in [ci/preset.py](ci/preset.py); other options and `CONFIGS` override it.
+For anything not exposed as a flag, use `CONFIGS="-D..."` (all parameters take the `VX_CFG_*` prefix — e.g. `-DVX_CFG_NUM_THREADS=16`, `-DVX_CFG_EXT_DXA_ENABLE`); a `-D` without it does nothing. Baseline parameters live in `VX_config.toml` and `VX_types.toml` at the repo root — edit those only when an override is needed for *all* builds, and re-`configure` afterward.
 
 ```bash
 ./ci/blackbox.sh --driver=simx --app=sgemm --clusters=1 --cores=2 --warps=8 --threads=16 --l2cache

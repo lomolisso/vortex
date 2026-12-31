@@ -280,6 +280,16 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `endif
 
 `ifndef VX_CFG_NOC_XBAR_ENABLE
+    // The same buses with each address turned into its place: the L2 and all below it see no others.
+    VX_mem_bus_if #(
+        .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
+        .TAG_WIDTH (L2_TAG_WIDTH)
+    ) l2_core_bus_if[L2_NUM_REQS]();
+
+    for (genvar i = 0; i < L2_NUM_REQS; ++i) begin : g_hash_place
+        `ASSIGN_VX_MEM_BUS_HASH_IF (l2_core_bus_if[i], per_socket_mem_bus_if[i], `VX_CFG_L1_LINE_SIZE);
+    end
+
     VX_mem_bus_if #(
         .DATA_SIZE (L2_SECTOR_SIZE),
         .TAG_WIDTH (L2_MEM_TAG_WIDTH)
@@ -320,7 +330,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     `ifdef PERF_ENABLE
         .cache_perf     (l2_perf),
     `endif
-        .core_bus_if    (per_socket_mem_bus_if),
+        .core_bus_if    (l2_core_bus_if),
         .mem_bus_if     (l2_mem_bus_if)
     );
 `endif

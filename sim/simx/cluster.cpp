@@ -34,6 +34,7 @@
 #include "cta_gang.h"
 #include "launch_tree.h"
 #include "dlmem/dlmem_xbar.h"
+#include "hash_place.h"
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
 #include "noc_adapter.h"
 #endif
@@ -190,12 +191,13 @@ public:
       (VX_CFG_L2_ENABLED != 0) && (VX_CFG_L3_ENABLED == 0) && (VX_CFG_NUM_CLUSTERS == 1),
     });
 
-    // The L2's demand port and what the requesters above it bind to.
-    auto l2_req_in = [&](uint32_t port) -> SimChannel<MemReq>* {
+    // The L2's demand port and what the requesters above it bind to. Packets
+    // carry plain addresses; they become places where a request enters the L2.
+    auto bind_l2_req = [&](SimChannel<MemReq>& src, uint32_t port) {
     #ifdef VX_CFG_NOC_ADAPTER_ENABLE
-      return &noc_paths.at(port)->req_in(0);
+      src.bind(&noc_paths.at(port)->req_in(0));
     #else
-      return &l2cache_->core_req_in.at(port);
+      bind_placed(src, &l2cache_->core_req_in.at(port));
     #endif
     };
     auto l2_rsp_out = [&](uint32_t port) -> SimChannel<MemRsp>& {
@@ -209,7 +211,7 @@ public:
     for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
       auto& path = noc_paths.at(i);
       path->create_reply();
-      path->req_out(0).bind(&l2cache_->core_req_in.at(i));
+      bind_placed(path->req_out(0), &l2cache_->core_req_in.at(i));
       l2cache_->core_rsp_out.at(i).bind(&path->rsp_in(0));
     }
     noc_paths_ = noc_paths;
@@ -244,14 +246,14 @@ public:
     }
     // L2 arb outputs → l2cache (after all rows are bound).
     for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
-      l2arb->ReqOut.at(i).bind(l2_req_in(i));
+      bind_l2_req(l2arb->ReqOut.at(i), i);
       l2_rsp_out(i).bind(&l2arb->RspIn.at(i));
     }
 #else
     // No cluster-resident gfx caches: direct sockets → L2.
     for (uint32_t i = 0; i < sockets_per_cluster; ++i) {
       for (uint32_t j = 0; j < VX_CFG_L1_MEM_PORTS; ++j) {
-        sockets_.at(i)->mem_req_out.at(j).bind(l2_req_in(i * VX_CFG_L1_MEM_PORTS + j));
+        bind_l2_req(sockets_.at(i)->mem_req_out.at(j), i * VX_CFG_L1_MEM_PORTS + j);
         l2_rsp_out(i * VX_CFG_L1_MEM_PORTS + j).bind(&sockets_.at(i)->mem_rsp_in.at(j));
       }
     }
@@ -264,6 +266,9 @@ public:
     uint32_t num_tlb_clients = sockets_per_cluster * VX_CFG_SOCKET_SIZE * 2;
     snprintf(sname, 100, "%s-l2tlb", name.c_str());
     l2tlb_ = L2Tlb::Create(sname, num_tlb_clients);
+    if constexpr (PTW_ON_L2 != 0) {
+      bind_placed(ptw_mem_req_in_, &l2cache_->core_req_in.at(VX_CFG_L2_PTW_IDX));
+    }
 
     for (uint32_t s = 0; s < sockets_per_cluster; ++s) {
       for (uint32_t c = 0; c < VX_CFG_SOCKET_SIZE; ++c) {
@@ -598,7 +603,7 @@ public:
   }
 
   SimChannel<MemReq>& ptw_mem_req_in() {
-    return l2cache_->core_req_in.at(VX_CFG_L2_PTW_IDX);
+    return ptw_mem_req_in_;
   }
 
   SimChannel<MemRsp>& ptw_mem_rsp_out() {
@@ -768,6 +773,7 @@ private:
 #endif
 #ifdef VX_CFG_VM_ENABLE
   L2Tlb::Ptr                  l2tlb_;
+  SimChannel<MemReq>          ptw_mem_req_in_{simobject_}; // the walker's port, plain addresses
 #endif
   CtaGang::Ptr                cta_gang_;
   SimChannel<kmu_req_t>*      direct_lane_ = nullptr;

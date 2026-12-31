@@ -11,7 +11,7 @@ SOFTFLOAT := $(THIRD_PARTY_DIR)/softfloat
 SRCS := $(SRC_DIR)/main.cpp $(SIMX_SRC)/mem/l2_slice.cpp
 DEPS := $(SRCS) $(addprefix $(SIMX_SRC)/mem/,l2_slice.h l2_decide.h l2_reserve.h)
 DEPS += $(BENCH_DIR)/l2_bench.h $(BENCH_DIR)/l2_cases.h $(BENCH_DIR)/l2_blackbox.h
-DEPS += $(addprefix $(SW_COMMON_DIR)/,l2_ports.h l2_ref.h l2_set.h packet_ref.h)
+DEPS += $(addprefix $(SW_COMMON_DIR)/,l2_ports.h l2_ref.h packet_ref.h vx_hash.h)
 
 CXXFLAGS := -std=c++17 -Wall -Wextra -Wfatal-errors -Werror -O2
 CXXFLAGS += -I$(SIMX_SRC) -I$(SIM_COMMON_DIR) -I$(SW_COMMON_DIR) -I$(BENCH_DIR)

@@ -24,7 +24,6 @@
 
 #include <l2_blackbox.h>
 #include <l2_cases.h>
-#include <l2_set.h>
 
 #include <functional>
 #include <map>
@@ -48,8 +47,7 @@ public:
   uint32_t sets() const override { return config_.lanes * config_.sets; }
   uint32_t ways() const override { return config_.ways; }
   uint32_t set_of(uint64_t line) const override {
-    auto p = l2_ref::SetHash(config_.lanes, config_.sets, shape_.parts * shape_.part_slices, config_.set_hash)(line);
-    return p.lane * config_.sets + p.set;
+    return config_.index_of(line, this->slices());
   }
 
   Out  eval(const In& in) override { return slice_->eval(in); }
@@ -131,23 +129,20 @@ void hash(Report& rep, uint64_t seed) {
     for (uint32_t lanes = 1; lanes <= 16 && lanes < (1u << bits); lanes *= 2) {
       const uint32_t sets = (1u << bits) / lanes;
       for (uint32_t slices : {1u, 16u, 32u, 64u}) {
-        l2_ref::SetHash low(lanes, sets, slices, 0), rest(lanes, sets, slices, 1);
+        const uint32_t slice_bits = clog2(slices);
         bool ok = true;
         for (uint32_t i = 0; i < 2000; ++i) {
           uint64_t line = rng() & all, n = line / slices % (lanes * sets), m = divide(line);
-          auto a = low(line), b = rest(line);
-          ok &= a.lane == n % lanes && a.set == n / lanes && b.lane == m % lanes && b.set == m / lanes;
+          ok &= vx_hash_l2_set(line, bits, 0, slice_bits) == n && vx_hash_l2_set(line, bits, 1, slice_bits) == m;
         }
         rep.check(ok, "a wrong lane or set with " + std::to_string(lanes) + " lanes of " + std::to_string(sets) + " sets");
       }
       // Any stride of a power of two takes every set of every lane in turn.
-      l2_ref::SetHash rest(lanes, sets, 32, 1);
       for (uint32_t s = 0; s + bits <= ADDR_WIDTH; ++s) {
         uint64_t base = rng() & all & ~(((uint64_t(1) << bits) - 1) << s);
         std::vector<uint32_t> seen(lanes * sets);
         for (uint64_t i = 0; i < seen.size(); ++i) {
-          auto p = rest(base | (i << s));
-          ++seen.at(p.lane * sets + p.set);
+          ++seen.at(vx_hash_l2_set(base | (i << s), bits, 1, 5));
         }
         rep.check(std::count(seen.begin(), seen.end(), 1u) == long(seen.size()), "a stride leaves sets empty");
       }

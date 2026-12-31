@@ -135,10 +135,10 @@ int main(int argc, char* argv[]) {
   RT_CHECK(vx_module_get_kernel(module_, "main", &kernel));
 
   const uint64_t l0 = (data_addr + LINE - 1) / LINE, lend = (data_addr + DATA_BYTES) / LINE;
-  const uint32_t set = sr::l1_set(l0, VX_CFG_L1_TAG_SETS, VX_CFG_L1_INDEX_HASH);
+  const uint32_t set = sr::l1_set(l0, VX_CFG_L1_TAG_SETS, VX_CFG_HASH_L1_SET);
   std::vector<uint64_t> ls;
   for (uint64_t l = l0; l < lend && ls.size() < lanes; ++l) {
-    if (sr::l1_set(l, VX_CFG_L1_TAG_SETS, VX_CFG_L1_INDEX_HASH) == set)
+    if (sr::l1_set(l, VX_CFG_L1_TAG_SETS, VX_CFG_HASH_L1_SET) == set)
       ls.push_back(l);
   }
   if (ls.size() < lanes) {
@@ -148,7 +148,7 @@ int main(int argc, char* argv[]) {
   }
   const uint32_t n = lanes;
   printf("%u lanes on %u lines of tag set %u (%u sets x %u ways, hash %u)\n", n, n, set,
-         (uint32_t)VX_CFG_L1_TAG_SETS, (uint32_t)VX_CFG_L1_TAG_WAYS, (uint32_t)VX_CFG_L1_INDEX_HASH);
+         (uint32_t)VX_CFG_L1_TAG_SETS, (uint32_t)VX_CFG_L1_TAG_WAYS, (uint32_t)VX_CFG_HASH_L1_SET);
   std::vector<uint64_t> img(LINE / 8), starts(SO_LANES, 0);
   for (uint32_t i = 0; i < n; ++i) {
     img.assign(LINE / 8, 0);

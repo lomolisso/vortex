@@ -25,6 +25,7 @@
 #include <unordered_map>
 #include <vector>
 #include "l1_ref.h"
+#include "vx_hash.h"
 
 namespace vortex {
 namespace l1_slot_ref {
@@ -45,11 +46,9 @@ inline uint32_t log2_ceil(uint32_t x) {
   return n;
 }
 
-// hash 0: line mod sets; hash 1: every line-address bit XOR-folded into the set field.
+// hash: VX_CFG_HASH_L1_SET
 inline uint32_t l1_set(uint64_t line, uint32_t sets, uint32_t hash) {
-  if (hash == 0)
-    return uint32_t(line & (sets - 1));
-  return l1_ref::l1_set_index(line, log2_ceil(sets));
+  return vx_hash_l1_set(line, log2_ceil(sets), hash);
 }
 
 // XOR of the set's bank-width groups: for a fixed bank, set -> set / banks is a bijection.

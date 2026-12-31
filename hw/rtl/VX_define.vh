@@ -449,6 +449,25 @@
     assign src.rsp_data   = dst.rsp_data; \
     assign dst.rsp_ready  = src.rsp_ready
 
+// The same connection with the address turned into its place in memory (docs/address_hashing.md).
+`define ASSIGN_VX_MEM_BUS_HASH_IF(dst, src, SIZE) \
+    assign dst.req_valid       = src.req_valid; \
+    assign dst.req_data.rw     = src.req_data.rw; \
+    assign dst.req_data.data   = src.req_data.data; \
+    assign dst.req_data.byteen = src.req_data.byteen; \
+    assign dst.req_data.attr   = src.req_data.attr; \
+    assign dst.req_data.tag    = src.req_data.tag; \
+    VX_hash_place #( \
+        .DATA_SIZE (SIZE) \
+    ) hash_place ( \
+        .addr_in  (src.req_data.addr), \
+        .addr_out (dst.req_data.addr) \
+    ); \
+    assign src.req_ready       = dst.req_ready; \
+    assign src.rsp_valid       = dst.rsp_valid; \
+    assign src.rsp_data        = dst.rsp_data; \
+    assign dst.rsp_ready       = src.rsp_ready
+
 `define ASSIGN_VX_MEM_BUS_RO_IF(dst, src) \
     assign dst.req_valid = src.req_valid; \
     assign dst.req_data.rw = 0; \

@@ -256,7 +256,7 @@ static sr::L1SlotCfg slot_cfg(uint32_t s_bytes) {
   c.tag_sets = VX_CFG_L1_TAG_SETS;
   c.tag_ways = VX_CFG_L1_TAG_WAYS;
   c.tag_banks = VX_CFG_L1_TAG_BANKS;
-  c.index_hash = VX_CFG_L1_INDEX_HASH;
+  c.index_hash = VX_CFG_HASH_L1_SET;
   c.protect_pct = VX_CFG_L1_REPL_PROTECT_PCT;
   c.mshr_lines = VX_CFG_SM_MAX_READ_LINES;
   c.max_lines = VX_CFG_L1_MAX_LINES;

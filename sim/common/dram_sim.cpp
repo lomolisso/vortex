@@ -14,6 +14,7 @@
 #include "dram_sim.h"
 #include <VX_config.h>
 #include <vx_dram_map.h>
+#include <vx_hash.h>
 #include "vx_dram_config.h"
 #include "vx_dram_visit.h"
 
@@ -90,7 +91,7 @@ static_assert(VX_DRAM_PCS == VX_CFG_DRAM_PCS && VX_DRAM_BGS == VX_CFG_DRAM_BGS
               && VX_DRAM_BANKS_PER_BG == VX_CFG_DRAM_BANKS_PER_BG && VX_DRAM_ROWS == VX_CFG_DRAM_ROWS_PER_BANK,
               "vx_dram_config.h was generated for another organisation");
 
-constexpr uint64_t kHashMasks[] = VX_DRAM_HB_H100;
+constexpr uint64_t kHashMasks[] = VX_HASH_DRAM_BANK;
 constexpr vx_dram_geom_t kGeom = {log2_exact(VX_CFG_DRAM_ROW_BYTES / VX_CFG_DRAM_LINE_BYTES),
                                   log2_exact(VX_CFG_DRAM_BANKS), kHashMasks};
 #else

@@ -15,6 +15,7 @@
 #include "processor_impl.h"
 #include "core.h"
 #include "scheduler.h"
+#include "hash_place.h"
 #include "ram_stats.h"
 #include <VX_types.h>
 
@@ -236,7 +237,7 @@ ProcessorImpl::ProcessorImpl()
     this->gpc_domain(0).stage("cluster0-ptwreq", dev_ptw_->MemReqOut, clusters_.at(0)->ptw_mem_req_in(), true);
     this->gpc_domain(0).stage("cluster0-ptwrsp", clusters_.at(0)->ptw_mem_rsp_out(), dev_ptw_->MemRspIn, false);
   } else {
-    dev_ptw_->MemReqOut.bind(&l3cache_->core_req_in.at(VX_CFG_L3_PTW_IDX));
+    bind_placed(dev_ptw_->MemReqOut, &l3cache_->core_req_in.at(VX_CFG_L3_PTW_IDX));
     l3cache_->core_rsp_out.at(VX_CFG_L3_PTW_IDX).bind(&dev_ptw_->MemRspIn);
   }
 #endif

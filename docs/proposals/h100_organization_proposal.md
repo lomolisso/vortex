@@ -117,6 +117,8 @@ Roadmap task E11. Not committed: it lands with the first lane-B code sub-task (E
 - **DRAM** runs at 2619 MHz through the DRAM clock ratio (`19/spec.md §6`).
 
 ## 3. L2 address hashing: the H100 chain as a function of the configuration
+**State of the repository:** the golden reference that this section, §3.9 and §9 name (`vortex_hash.py`, `mask_table.json`, `gen_masks.py`, `check_all.py`, `stride.py`, `results.txt`, `vectors/`, `reference/`) and the header `sw/common/vx_l2_hash.h` are no longer there. The functions in use are described in `docs/address_hashing.md`; their C++ form is `sw/common/vx_hash.h`, their independent model `hw/hash_golden/address_hash.py`, their benches `hw/unittest/hash` and `hw/unittest/hash_config`. The text below is the record of the H100 analysis.
+
 Revision 7 (user, 2026-11-15). Reviewed four times by the agent that wrote doc 09, which then built the **golden reference** of this section: `hw/hash_golden/` (README.txt; `vortex_hash.py`; frozen `mask_table.json`; `gen_masks.py`; `check_all.py` → `results.txt` ALL PASS; `vectors/<preset>.csv.gz`). The golden reference is the ground truth for this section; where this text and the code disagree, the code wins. Its checks are in §3.9. The hash supports any power-of-two P; coherence and the fabric are defined for P ≤ 2 only (§2.2).
 
 **Goal (user):** understand why each H100 function is built the way it is, and write it so that it works for every configuration.
@@ -346,6 +348,8 @@ Revision 7 (user, 2026-11-15). Reviewed four times by the agent that wrote doc 0
 There is no bit-exact H100 path. It would only re-test `h100_hash.py` and would put dead-slot code in the repo; the structural tests above prove faithfulness instead (doc 09 agent, user 2026-11-15).
 
 ### 3.9 Checks the doc 09 agent ran (2026-11-15)
+The files named here were removed (see the start of §3).
+
 - **The golden reference** (`hw/hash_golden/results.txt`, OVERALL: ALL PASS):
   - presets h100, small, mid, p4, p8 pass tests 1–7;
   - bit-exact against the H100's own functions on 50,000 lines wherever the generalisation keeps them: home, DRAM row/column/bank, directory set and key, inner set, and the `h100` local bits (PA7, PA9, PA16);
@@ -533,6 +537,8 @@ Each sub-task uses the policy the spec measured. Where the spec only assumes one
 - **E21 adds a static check:** every knob carries its citation, and every capacity knob equals share × sharers.
 
 ## 9. Reference code in the repo
+**Replaced:** the golden and the header below were removed; `docs/address_hashing.md` names what is used now (see the start of §3).
+
 - **The L2 hash golden reference** `hw/hash_golden/` (from the doc 09 agent, 2026-11-15, sha256 of the archive d5045e66…22ec8b; never edited in the repo):
   - the chain of §3 in Python;
   - the frozen masks and g per configuration;

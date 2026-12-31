@@ -19,13 +19,14 @@ ROOT_DIR=$SCRIPT_DIR/..
 show_usage()
 {
     echo "Vortex BlackBox Test Driver v1.0"
-    echo "Usage: $0 [[--clusters=#n] [--cores=#n] [--warps=#n] [--threads=#n] [--l2cache] [--l3cache] [[--driver=#name] [--target=#name] [--app=#app] [--args=#args] [--debug=#level] [--scope] [--vcd] [--saif[=#block][@#start:#stop]] [--ram_stats[=#file]] [--perf=#class] [--vcd_file=#file] [--saif_file=#file] [--log=logfile] [--nohup] [--help]]"
+    echo "Usage: $0 [[--preset=#name] [--clusters=#n] [--cores=#n] [--warps=#n] [--threads=#n] [--l2cache] [--l3cache] [[--driver=#name] [--target=#name] [--app=#app] [--args=#args] [--debug=#level] [--scope] [--vcd] [--saif[=#block][@#start:#stop]] [--ram_stats[=#file]] [--perf=#class] [--vcd_file=#file] [--saif_file=#file] [--log=logfile] [--nohup] [--help]]"
 }
 
 show_help()
 {
     show_usage
     echo "  where"
+    echo "--preset: a GPU shape of ci/preset.py, e.g. 2x1x1x1x2; other options and CONFIGS override it"
     echo "--driver: gpu, simx, rtlsim, opae, xrt, aved"
     echo "--target: aved driver only -- avedsim (default), sim, hw"
     echo "--app: any subfolder test under regression, graphics, mpi, opencl, or hip"
@@ -58,6 +59,7 @@ DEFAULTS() {
     HAS_NP=0
     PERF_CLASS=0
     CONFIGS="$CONFIGS"
+    PRESET=
     TEMPBUILD=0
     LOGFILE=run.log
     VCD_FILE=$PWD/trace.vcd
@@ -73,6 +75,7 @@ parse_args() {
             --driver=*) DRIVER=${i#*=} ;;
             --target=*) TARGET=${i#*=} ;;
             --app=*)    APP=${i#*=} ;;
+            --preset=*) PRESET=${i#*=} ;;
             --clusters=*) CONFIGS=$(add_option "$CONFIGS" "-DVX_CFG_NUM_CLUSTERS=${i#*=}") ;;
             --cores=*)  CONFIGS=$(add_option "$CONFIGS" "-DVX_CFG_NUM_CORES=${i#*=}") ;;
             --warps=*)  CONFIGS=$(add_option "$CONFIGS" "-DVX_CFG_NUM_WARPS=${i#*=}") ;;
@@ -98,6 +101,9 @@ parse_args() {
             *)          show_usage; exit 1 ;;
         esac
     done
+    if [ -n "$PRESET" ]; then
+        CONFIGS=$(python3 "$SCRIPT_DIR/preset.py" "$PRESET" $CONFIGS) || exit 1
+    fi
 }
 
 set_driver_path() {

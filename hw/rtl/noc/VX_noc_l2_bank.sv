@@ -115,8 +115,10 @@ module VX_noc_l2_bank import VX_gpu_pkg::*, VX_noc_pkg::*; #(
 
     `RUNTIME_ASSERT(~(req_valid[0] && req_head[0]) || req[0].hdr.dst == self, ("%t: *** %s: a request of another slice", $time, INSTANCE_ID))
 
-    // Lines of one slice differ above its index. The cache picks its set with the
-    // low bits, so the index moves to the top while the line is inside.
+    // Packets carry plain addresses. The slice and the memory below it work on a line's
+    // place, whose low bits are the slice's index whatever function spreads the lines.
+    // Lines of one slice differ above that index. The cache picks its set with the low
+    // bits, so the index moves to the top while the line is inside.
     localparam IN_AW   = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(DATA_SIZE);
     localparam IN_LSB  = `CLOG2(NOC_LINE_SIZE / DATA_SIZE);
     localparam OUT_AW  = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(L2_SECTOR_SIZE);
@@ -138,6 +140,16 @@ module VX_noc_l2_bank import VX_gpu_pkg::*, VX_noc_pkg::*; #(
         return (line << OUT_LSB) | offs;
     endfunction
 
+    wire [IN_AW-1:0] place;
+    VX_hash_place #(
+        .DATA_SIZE (DATA_SIZE)
+    ) hash_place (
+        .addr_in  (req_bus_if.req_data.addr),
+        .addr_out (place)
+    );
+    // A fence visits every slice, wherever it points.
+    `RUNTIME_ASSERT(~req_bus_if.req_valid || req_bus_if.req_data.attr[MEM_ATTR_FLUSH_OFFS] || (32'(place >> IN_LSB) % NOC_PART_SLICES) == 32'(self.index), ("%t: *** %s: a line of another slice", $time, INSTANCE_ID))
+
 `ifdef NOC_TEST_SLOW_SLICE
     // For the tests of the order between slices: the last slice takes a request
     // each NOC_TEST_SLOW_SLICE cycles.
@@ -151,7 +163,7 @@ module VX_noc_l2_bank import VX_gpu_pkg::*, VX_noc_pkg::*; #(
 `endif
 
     assign core_bus_if[0].req_data.rw     = req_bus_if.req_data.rw;
-    assign core_bus_if[0].req_data.addr   = inner(req_bus_if.req_data.addr);
+    assign core_bus_if[0].req_data.addr   = inner(place);
     assign core_bus_if[0].req_data.data   = req_bus_if.req_data.data;
     assign core_bus_if[0].req_data.byteen = req_bus_if.req_data.byteen;
     assign core_bus_if[0].req_data.attr   = req_bus_if.req_data.attr;

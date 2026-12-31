@@ -22,7 +22,6 @@
 
 #include <VX_config.h>
 #include <l2_ports.h>
-#include <l2_set.h>
 
 #include <deque>
 #include <vector>
@@ -50,12 +49,17 @@ struct L2Config {
   uint32_t stations     = VX_CFG_L2_SLICE_STATIONS;     // reservations per lane
   uint32_t mem_bytes    = VX_CFG_L2_SLICE_MEM_BYTES;    // memory port
   uint32_t fetch_bytes  = VX_CFG_L2_SLICE_FETCH_BYTES;  // block that a miss reads
-  uint32_t set_hash     = VX_CFG_HASH_L2_SET;           // l2_ref::SetHash::Func
+  uint32_t set_hash     = VX_CFG_HASH_L2_SET;           // docs/address_hashing.md
   // latency of a memory and cycles between its accesses, apart
   uint32_t tag_latency  = VX_CFG_L2_SLICE_TAG_LATENCY,  tag_interval  = VX_CFG_L2_SLICE_TAG_INTERVAL;
   uint32_t data_latency = VX_CFG_L2_SLICE_DATA_LATENCY, data_interval = VX_CFG_L2_SLICE_DATA_INTERVAL;
   uint32_t oper_latency = VX_CFG_L2_SLICE_OPER_LATENCY;
   uint32_t float_latency = VX_CFG_L2_SLICE_FLOAT_LATENCY; // of an atomic on floats, the next one on its sector starts a cycle later; an integer one takes a cycle
+
+  // {set, lane} of a line in a GPU of so many slices
+  uint32_t index_of(uint64_t line, uint32_t slices) const {
+    return vx_hash_l2_set(line, packet_ref::clog2(lanes) + packet_ref::clog2(sets), set_hash, packet_ref::clog2(slices));
+  }
 };
 
 class L2Slice {
@@ -245,6 +249,9 @@ private:
   Sector atomic(const Access& a, const Operand& o, Sector& data) const;
   void later(uint32_t cycles, const Event& e) { wheel_[(cycle_ + cycles) % wheel_.size()].push_back(e); }
   uint32_t side_of(const Node& n) const { return n.part == self_.part ? l2_ports::XBAR : l2_ports::LINK; }
+  uint32_t index_of(uint64_t addr) const { return config_.index_of(addr, shape_.parts * shape_.part_slices); }
+  uint32_t lane_of(uint64_t addr) const { return index_of(addr) & (config_.lanes - 1); }
+  uint32_t set_of(uint64_t addr) const { return index_of(addr) >> packet_ref::clog2(config_.lanes); }
   uint32_t block(uint32_t smask) const;
   uint32_t block_mask(uint32_t b) const;
   void count(const ReqHdr& h);
@@ -253,7 +260,6 @@ private:
   packet_ref::Shape shape_;
   Node     self_;
   packet_ref::Home home_;
-  l2_ref::SetHash place_of_;
   uint64_t cycle_ = 0;
   l2_ports::In   in_;
   l2_ports::Perf perf_;

@@ -66,7 +66,7 @@ CONFIGS ?= $(shell python3 $(VORTEX_HOME)/ci/gen_config.py --config=$(VORTEX_HOM
 # VX_config.vh and VX_types.vh are generated into the build tree, so those come
 # from ROOT_DIR while the RTL itself comes from VORTEX_HOME.
 RTL_INCLUDE := -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(RTL_DIR) -I$(RTL_DIR)/libs \
-               -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/core -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm \
+               -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/core -I$(RTL_DIR)/hash -I$(RTL_DIR)/mem -I$(RTL_DIR)/vm \
                -I$(RTL_DIR)/cache -I$(RTL_DIR)/fpu -I$(RTL_DIR)/afu/xrt -I$(RTL_DIR)/afu/firesim
 
 # Only XLEN and the TCU/FPU selectors are passed. Every other scalar is computed

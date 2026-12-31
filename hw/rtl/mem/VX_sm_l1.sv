@@ -97,7 +97,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
 
     `STATIC_ASSERT(LINE == SM_SRAM_ROW_BYTES, ("an L1 line must be one array row"))
     `STATIC_ASSERT(LINE_W >= SET_BITS + 1, ("invalid parameter"))
-    `STATIC_ASSERT(L1_TAG_W == LINE_W - SET_BITS, ("tag width"))
+    `STATIC_ASSERT(L1_TAG_W == LINE_W, ("a tag must hold the whole line address"))
     `STATIC_ASSERT(SETS % TB == 0, ("tag sets must spread evenly over the tag banks"))
     `STATIC_ASSERT(`IS_POW2(SETS) && `IS_POW2(TB), ("tag sets and banks must be powers of two"))
     `STATIC_ASSERT(IDX_W >= ID_W && IDX_W >= KEY_W + LWORD_W + LANE_W, ("miss-bus tag too narrow"))
@@ -110,21 +110,6 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     localparam KIND_AGE = 3'd4;
     localparam WAIT_VICTIM_IN_FLIGHT = 3'd3, WAIT_DRAW_PENDING = 3'd4;
     localparam ALQ = 2;
-
-    function automatic [SET_W-1:0] set_of(input [LINE_W-1:0] line);
-        reg [SET_W-1:0] idx;
-        idx = '0;
-        if (SET_BITS != 0) begin
-            if (`VX_CFG_L1_INDEX_HASH == 0) begin
-                idx = SET_W'(line);
-            end else begin
-                for (integer i = 0; i < LINE_W; i += `MAX(SET_BITS, 1)) begin
-                    idx = idx ^ SET_W'(line >> i);
-                end
-            end
-        end
-        return idx;
-    endfunction
 
     function automatic [TB_W-1:0] bank_of(input [SET_W-1:0] set);
         reg [TB_W-1:0] b;
@@ -139,10 +124,6 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
 
     function automatic [TROW_W-1:0] trow_of(input [SET_W-1:0] set);
         return TROW_W'(set >> TBB);
-    endfunction
-
-    function automatic [L1_TAG_W-1:0] tag_of(input [LINE_W-1:0] line);
-        return L1_TAG_W'(line >> SET_BITS);
     endfunction
 
     // a line read: no atomic or fence flags
@@ -646,6 +627,26 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     for (genvar k = 0; k < TB; ++k) begin : g_t2_line
         assign t2_line[k] = LINE_W'(t2_r.addr[t2_bl[k]] >> LWORD_W);
     end
+
+    // tag sets of the lanes waiting for issue and of the lines in the tag stage
+    wire [LANES-1:0][SET_W-1:0] in_set;
+    for (genvar i = 0; i < LANES; ++i) begin : g_in_set
+        VX_hash_l1_set #(
+            .LINE_WIDTH (LINE_W)
+        ) hash_l1_set (
+            .line (LINE_W'(in_r.addr[i] >> LWORD_W)),
+            .set  (in_set[i])
+        );
+    end
+    wire [TB-1:0][SET_W-1:0] t2_set;
+    for (genvar k = 0; k < TB; ++k) begin : g_t2_set
+        VX_hash_l1_set #(
+            .LINE_WIDTH (LINE_W)
+        ) hash_l1_set (
+            .line (t2_line[k]),
+            .set  (t2_set[k])
+        );
+    end
     `UNUSED_VAR (t2_r.lead)
 
     // per batch line: what its lanes need; a word-select crossbar per line
@@ -708,7 +709,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
             th[k] = 1'b0; tway[k] = '0; tslot[k] = '0; tvm[k] = '0;
             tinv[k] = 1'b0; tinv_way[k] = '0;
             for (integer w = WAYS-1; w >= 0; --w) begin
-                if (rd_valid[k][w] && (rd_tag[k][w] == tag_of(t2_line[k]))) begin
+                if (rd_valid[k][w] && (rd_tag[k][w] == t2_line[k])) begin
                     th[k] = 1'b1; tway[k] = WAY_W'(w); tslot[k] = rd_slot[k][w]; tvm[k] = rd_vmask[k][w];
                 end
                 if (~rd_valid[k][w]) begin
@@ -764,7 +765,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     end
 
     wire [LINE_W-1:0] a_line   = t2_line[act_k];
-    wire [SET_W-1:0]  a_set    = set_of(a_line);
+    wire [SET_W-1:0]  a_set    = t2_set[act_k];
     wire [TROW_W-1:0] a_row    = trow_of(a_set);
     wire [LANE_W-1:0] a_lane   = t2_bl[act_k];
     wire [MEM_ATTR_WIDTH-1:0] a_attr = t2_r.attr[a_lane];
@@ -1238,7 +1239,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
             iss_v[k] = 1'b0;
             iss_l[k] = '0;
             for (integer i = LANES-1; i >= 0; --i) begin
-                if (in_todo[i] && (bank_of(set_of(LINE_W'(in_r.addr[i] >> LWORD_W))) == TB_W'(k))) begin
+                if (in_todo[i] && (bank_of(in_set[i]) == TB_W'(k))) begin
                     iss_v[k] = 1'b1;
                     iss_l[k] = LANE_W'(i);
                 end
@@ -1261,10 +1262,10 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
         for (integer k = 0; k < TB; ++k) begin
             if (t1_issue) begin
                 lk_v[k] = iss_v[k];
-                lk_r[k] = trow_of(set_of(LINE_W'(in_r.addr[iss_l[k]] >> LWORD_W)));
+                lk_r[k] = trow_of(in_set[iss_l[k]]);
             end else begin
                 lk_v[k] = held[k];
-                lk_r[k] = trow_of(set_of(t2_line[k]));
+                lk_r[k] = trow_of(t2_set[k]);
             end
         end
     end
@@ -1518,7 +1519,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
                             alq_bank[q]  <= act_k;
                             alq_row[q]   <= a_row;
                             alq_way[q]   <= act_al_way;
-                            alq_tag[q]   <= tag_of(a_line);
+                            alq_tag[q]   <= a_line;
                             alq_slot[q]  <= act_al_slot;
                             alq_vmask[q] <= act_al_vm;
                         end

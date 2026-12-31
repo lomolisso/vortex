@@ -425,6 +425,23 @@ tests:
     shape: {l2cache: true}
     args: "-n8"
     touches: *xbar4_touches
+  # The same with the lines spread over the slices by a hash: the slice that a packet
+  # names must be the one whose place the line has, or both models stop.
+  - id: xbar-4sm-mix-hash
+    app: mem_mix
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_HASH_SLICE=1"
+    shape: {l2cache: true}
+    args: "-n8"
+    touches: &xbar4_hash_touches [hw/rtl/hash, sw/common/vx_hash.h, hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_ltc.sv, hw/rtl/Vortex.sv,
+              sw/common/packet_ref.h, sim/simx/mem, sim/simx/ltc.cpp, sim/simx/processor.cpp, sim/rtlsim/processor.cpp, tests/regression/mem_mix]
+  - id: xbar-4sm-mix-h100hash
+    app: mem_mix
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2"
+    shape: {l2cache: true}
+    args: "-n8"
+    touches: *xbar4_hash_touches
   # Every level of the GPU is a module in the RTL and an object in SimX: both
   # print a line per instance (HIER_TABLE) with its index, its parent and its
   # children, and the two tables must be the same.

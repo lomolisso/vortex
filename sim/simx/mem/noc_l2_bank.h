@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vx_hash.h>
 #include "cache.h"
 #include "noc_adapter.h"
 
@@ -27,7 +28,7 @@ public:
   SimChannel<MemReq> In;
   SimChannel<MemReq> Out;
 
-  NocReaddress(const SimContext& ctx, const char* name, std::function<uint64_t(uint64_t)> map, uint32_t every = 1)
+  NocReaddress(const SimContext& ctx, const char* name, std::function<uint64_t(const MemReq&)> map, uint32_t every = 1)
     : SimObject<NocReaddress>(ctx, name)
     , In(this)
     , Out(this)
@@ -45,13 +46,13 @@ protected:
     if (Out.full() || SimPlatform::instance().cycles() % every_ != 0)
       return;
     MemReq req(In.peek());
-    req.addr = map_(req.addr);
+    req.addr = map_(req);
     Out.send(req, 0);
     In.pop();
   }
 
 private:
-  std::function<uint64_t(uint64_t)> map_;
+  std::function<uint64_t(const MemReq&)> map_;
   uint32_t every_;
 
   friend class SimObject<NocReaddress>;
@@ -66,12 +67,17 @@ public:
     const uint32_t top  = VX_CFG_MEM_ADDR_WIDTH - sel;
     auto open = std::make_shared<NocOpen>();
     recv_ = NocReqRecv::Create((name + "-req-recv").c_str(), credits, open);
-    // Lines of one slice differ above its index: below, it would leave sets unused.
-    auto inner = [=](uint64_t addr) -> uint64_t {
+    // Packets carry plain addresses, the cache and the memory below it a line's place. Lines
+    // of one slice differ above the slice's index: below, it would leave sets unused.
+    auto inner = [=](const MemReq& req) -> uint64_t {
+      const uint64_t addr = vx_hash_place(req.addr);
+      // A fence visits every slice, wherever it points.
+      __assert(req.flags.fence || req.op == MemOp::FLUSH || ((addr >> line) & (slices - 1)) == index, "a line of another slice");
       uint64_t offs = addr & ((uint64_t(1) << line) - 1), at = addr >> line;
       return ((at >> sel) << line) | offs | (sel ? ((at & (slices - 1)) << top) : 0);
     };
-    auto outer = [=](uint64_t addr) -> uint64_t {
+    auto outer = [=](const MemReq& req) -> uint64_t {
+      const uint64_t addr = req.addr;
       uint64_t offs = addr & ((uint64_t(1) << line) - 1);
       uint64_t idx  = sel ? (addr >> top) : 0;
       uint64_t at   = (addr & ((uint64_t(1) << top) - 1)) >> line;
@@ -81,8 +87,6 @@ public:
   #ifdef NOC_TEST_SLOW_SLICE   // as in VX_noc_l2_bank.sv
     if (index == slices - 1)
       every = NOC_TEST_SLOW_SLICE;
-  #else
-    __unused(index);
   #endif
     in_ = NocReaddress::Create((name + "-inner").c_str(), inner, every);
     cache_ = Cache::Create((name + "-cache").c_str(), Cache::Config{

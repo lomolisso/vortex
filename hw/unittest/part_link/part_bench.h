@@ -22,7 +22,6 @@
 #include <mem/part_link.h>
 
 #include <l2_cases.h>
-#include <l2_set.h>
 
 #include <map>
 #include <set>
@@ -146,8 +145,7 @@ public:
   uint32_t sets() const override { return config_.lanes * config_.sets; }
   uint32_t ways() const override { return config_.ways; }
   uint32_t set_of(uint64_t line) const override {
-    auto p = l2_ref::SetHash(config_.lanes, config_.sets, shape_.parts * shape_.part_slices, config_.set_hash)(line);
-    return p.lane * config_.sets + p.set;
+    return config_.index_of(line, this->slices());
   }
   Out  eval(const In&) override { std::abort(); }
   void tick() override { std::abort(); }

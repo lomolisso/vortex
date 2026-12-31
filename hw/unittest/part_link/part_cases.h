@@ -121,7 +121,7 @@ inline bool flush_and_compare(System& s, PartBench& b, const Pools& pools) {
   QueueGen g(s);
   Shape w = s.shape();
   for (uint32_t i = 0; i < s.slices(); ++i)
-    g.add(b.rng() % w.parts, FLUSH, (uint64_t(1000) * w.parts + s.node(i).part) * w.part_slices + s.node(i).index, 0, 0, HUB);
+    g.add(b.rng() % w.parts, FLUSH, packet_ref::line_at(w, {s.node(i).part, s.node(i).index}, 1000), 0, 0, HUB);
   if (!b.run(g))
     return false;
   b.ledger.compare_memory();
@@ -174,10 +174,10 @@ class MessageGen : public SystemGen {
 public:
   MessageGen(const System& s, uint32_t from, uint32_t rounds, uint64_t seed)
     : system_(s), w_(s.shape()), from_(from), rounds_(rounds), queue_(s.slices()), readers_(w_.parts) {
-    uint64_t base = uint64_t(5000 + seed % 1000) * w_.parts * w_.part_slices;
+    const uint64_t n = 5000 + seed % 1000;
     for (uint32_t i = 0; i < s.slices(); ++i)
-      data_.push_back(base + i);
-    flag_ = base + s.slices();
+      data_.push_back(packet_ref::line_at(w_, {s.node(i).part, s.node(i).index}, n));
+    flag_ = packet_ref::line_at(w_, {0, 0}, n + 1);
     for (uint64_t l : data_)
       this->store(l, 0);
     this->fences();
@@ -544,7 +544,7 @@ inline void run_latency(System& s, Report& rep) {
   uint32_t edges = (req.clk_div - 1) + (rsp.clk_div - 1);
   uint64_t local = 0;
   for (uint32_t home = 0; home < w.parts; ++home) {
-    uint64_t line = (uint64_t(3000) * w.parts + home) * w.part_slices + 1 % w.part_slices;
+    uint64_t line = packet_ref::line_at(w, {home, 1 % w.part_slices}, 3000);
     for (uint32_t n = 0; n < w.parts; ++n) {
       uint32_t part = (home + n) % w.parts;
       PartBench b(s, rep, 1);

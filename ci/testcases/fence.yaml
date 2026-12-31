@@ -65,8 +65,15 @@ tests:
     shape: {cores: 2, l2cache: true}
     args: "-torder"
     touches: &fence_noc_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv,
-              sw/common/packet_ref.h, sw/common/link_ref.h, sim/simx/mem, sim/simx/cluster.cpp,
+              sw/common/packet_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/link_ref.h, sim/simx/mem, sim/simx/cluster.cpp,
               tests/regression/fence]
+  - id: order-1x2-l2-noc-hash
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NOC_ADAPTER_ENABLE -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2"
+    shape: {cores: 2, l2cache: true}
+    args: "-torder"
+    touches: *fence_noc_touches
   - id: order-1x2-l2-noc-slow
     app: fence
     drivers: [simx, rtlsim]

@@ -181,6 +181,8 @@ def _merge_configs(default, entry):
 
 def _shape_flags(shape):
     flags = []
+    if shape.get("preset"):
+        flags.append("--preset=" + shape["preset"])
     for knob in ("clusters", "cores", "warps", "threads"):
         if shape.get(knob):
             flags.append("--{}={}".format(knob, shape[knob]))

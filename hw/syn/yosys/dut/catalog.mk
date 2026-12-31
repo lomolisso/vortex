@@ -124,7 +124,7 @@ noc_mp_CFG := $(NOC_SYN_CFG)
 
 # One slice of the L2, of a GPU with two partitions of 16 SMs and 16 slices.
 l2_slice_TOP := VX_l2_slice
-l2_slice_INC := -I$(VORTEX_HOME)/hw/rtl/noc -I$(VORTEX_HOME)/hw/rtl/l2
+l2_slice_INC := -I$(VORTEX_HOME)/hw/rtl/noc -I$(VORTEX_HOME)/hw/rtl/hash -I$(VORTEX_HOME)/hw/rtl/l2
 l2_slice_CFG := -DVX_CFG_NUM_THREADS=32 \
                 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_CPCS_PER_GPC=2 \
                 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 \

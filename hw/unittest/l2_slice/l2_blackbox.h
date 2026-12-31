@@ -355,7 +355,9 @@ private:
     std::set<uint64_t> have;
     while (have.size() < c_.lines) {
       uint64_t span = chance() < 0.5 ? 1u << 16 : uint64_t(1) << ADDR_WIDTH;
-      uint64_t line = IO_LINES + rng_() % (span - IO_LINES);
+      uint64_t line = s_.own_line(rng_() % (span / s_.slices()));
+      if (line < IO_LINES)
+        continue;
       if (c_.sets == 0 || s_.set_of(line) == sets[have.size() % sets.size()])
         have.insert(line);
     }
@@ -1475,8 +1477,8 @@ void run_halves(Slice& s, Rep& rep, uint64_t seed) {
 inline std::vector<uint64_t> lines_of_set(const Slice& s, uint32_t set, uint32_t n, std::mt19937_64& rng) {
   std::vector<uint64_t> v;
   while (v.size() < n) {
-    uint64_t line = IO_LINES + rng() % ((uint64_t(1) << 32) - IO_LINES);
-    if (s.set_of(line) == set)
+    uint64_t line = s.own_line(rng() % ((uint64_t(1) << 32) / s.slices()));
+    if (line >= IO_LINES && s.set_of(line) == set)
       v.push_back(line);
   }
   return v;
@@ -1833,13 +1835,6 @@ void run_harts(Slice& s, Rep& rep, uint64_t seed) {
   }
 }
 
-// The n-th line of this slice when the slice number is the low bits. Lines in a
-// row would fill few sets with a function that leaves these bits out.
-inline uint64_t own_line(const Slice& s, uint64_t n) {
-  Shape w = s.shape();
-  return (n * w.parts + s.self().part) * w.part_slices + s.self().index;
-}
-
 // One packet beside an endless stream at the other input that wants the same
 // bank, set, line or sector. The bound: the inputs take turns at a lane, so
 // only what is already inside can be in front of the packet. That is at most
@@ -1868,7 +1863,7 @@ void run_lone(Slice& s, Rep& rep, uint64_t seed, uint32_t records, uint32_t entr
     {"atomics in its bank",         [&](Want& w) { w.op = AT; w.line = line(s.ways() - 2); w.smask = 1; }},
     {"misses in its set",           [&](Want& w) { w.line = line(2 * s.ways()); w.smask = 1; }},
     {"partial stores that miss",    [&](Want& w) { w.op = WR; w.line = line(2 * s.ways()); w.smask = 1; w.partial = true; }},
-    {"new lines everywhere",        [&](Want& w) { w.line = IO_LINES + (++count << 8 | (rng() & 255)); }},
+    {"new lines everywhere",        [&](Want& w) { w.line = s.own_line(IO_LINES + (++count << 8 | (rng() & 255))); }},
     {"atomics that miss",           [&](Want& w) { w.op = AT; w.line = line(2 * s.ways()); }},
   };
   struct Lone { const char* name; Want w; };
@@ -1947,14 +1942,14 @@ void run_link_stopped(Slice& s, Rep& rep, uint64_t seed) {
   if (s.shape().parts < 2)
     return;
   using Set = std::function<void(Want&, std::mt19937_64&)>;
-  Set hit = [&](Want& w, auto& r) { w.line = own_line(s, 1000 + r() % 500); };
-  Set miss = [&](Want& w, auto& r) { w.line = own_line(s, 1000 + r() % 100000000); };
-  Set some = [&](Want& w, auto& r) { w.line = own_line(s, 1000 + (r() % 10 ? r() % 500 : r() % 100000000)); };
+  Set hit = [&](Want& w, auto& r) { w.line = s.own_line(1000 + r() % 500); };
+  Set miss = [&](Want& w, auto& r) { w.line = s.own_line(1000 + r() % 100000000); };
+  Set some = [&](Want& w, auto& r) { w.line = s.own_line(1000 + (r() % 10 ? r() % 500 : r() % 100000000)); };
   Set fences = [&](Want& w, auto& r) {
-    w.line = own_line(s, 1000 + r() % 500);
+    w.line = s.own_line(1000 + r() % 500);
     if (r() % 8 == 0) { w.op = FENCE; w.smask = 0; }
   };
-  Set devices = [&](Want& w, auto& r) { w.line = r() % 8 ? own_line(s, 1000 + r() % 500) : 8 + r() % 100; };
+  Set devices = [&](Want& w, auto& r) { w.line = r() % 8 ? s.own_line(1000 + r() % 500) : 8 + r() % 100; };
   struct { const char* name; Set link, local; bool must; } runs[] = {
     {"hits, here hits",             hit, hit, true},
     {"misses, here hits",           miss, hit, false},
@@ -2008,7 +2003,7 @@ void run_flush_cost(Slice& s, Rep& rep, uint64_t seed) {
     if (i != XBAR || at == 541 || (at == 540 && f.now < 20000))
       return false;
     uint32_t n = at++;
-    w.line = own_line(s, 5000 + (n < 500 ? n : (n - 500) * 11) + (seed << 20));
+    w.line = s.own_line(5000 + (n < 500 ? n : (n - 500) * 11) + (seed << 20));
     if (n >= 500) {
       w.op = n < 540 ? WR : FLUSH;
       w.smask = n < 540 ? 1u << (n % 4) : 0;
@@ -2043,7 +2038,7 @@ void run_loads(Slice& s, Rep& rep, uint64_t seed, uint64_t window, bool beside =
   struct Load { const char* name; double rate; std::function<void(uint32_t, Want&, std::mt19937_64&)> set; double reads, stores, atomics, fill; uint32_t inputs; };
   // Independent random lines: the multiples of a constant leave a quarter of the
   // sets empty when these are plain address bits.
-  auto anew = [&](std::mt19937_64& r) { return IO_LINES + (r() >> (64 - ADDR_WIDTH + 1)); };
+  auto anew = [&](std::mt19937_64& r) { return s.own_line(IO_LINES + (r() >> (64 - ADDR_WIDTH + 1)) / s.slices()); };
   std::vector<uint64_t> pool(1500), big(16384);
   std::mt19937_64 rng(seed);
   for (auto& l : pool) l = anew(rng);

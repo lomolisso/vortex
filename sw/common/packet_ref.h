@@ -18,6 +18,7 @@
 #include <bitset>
 #include <cstdint>
 #include <vector>
+#include "vx_hash.h"
 
 // The packets that travel between SMs, L2 slices and GPU partitions: the C++
 // form of hw/rtl/noc/VX_noc_pkg.sv, whose header explains the fields. Both
@@ -380,9 +381,15 @@ inline bool is_remote(const Node& rqst, const Home& home) {
 // The four policies of VX_addr_map, VX_noc_route, VX_l2_alloc and VX_l2_coh.
 // Each may change without the other three.
 
-// Bit select until the address hash; the slice counts are powers of two.
+// The place of a line is {local number, home partition, slice}.
 inline Home addr_map(const Shape& w, uint64_t line) {
+  line = vx_hash_place(line * LINE_SIZE) / LINE_SIZE;
   return {uint32_t(line / w.part_slices) % w.parts, uint32_t(line % w.part_slices)};
+}
+
+// The n-th line of a slice.
+inline uint64_t line_at(const Shape& w, const Home& h, uint64_t n) {
+  return vx_hash_unplace(((n * w.parts + h.part) * w.part_slices + h.slice) * LINE_SIZE) / LINE_SIZE;
 }
 
 struct Route {

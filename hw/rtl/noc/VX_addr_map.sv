@@ -14,20 +14,28 @@
 `include "VX_define.vh"
 
 // Address map: the home of a line, computed once, at the SM's edge. Any
-// function of the address will do as long as every SM uses the same one; this
-// one selects bits and needs power-of-two slice counts.
+// function of the address will do as long as every SM uses the same one
+// (docs/address_hashing.md). The packet keeps the plain address.
 module VX_addr_map import VX_noc_pkg::*; (
     input  wire [NOC_ADDR_WIDTH-1:0] line,
     output noc_home_t                home
 );
-    localparam SLICE_BITS = `CLOG2(NOC_PART_SLICES);
-    localparam PART_BITS  = `CLOG2(NOC_PARTITIONS);
+    wire [`UP(`CLOG2(NOC_PART_SLICES))-1:0] slice;
 
-    if (!`IS_POW2(NOC_PART_SLICES)) begin : g_refuse
-        $error("%0d slices per partition need an address map that divides", NOC_PART_SLICES);
-    end
+    VX_hash_home #(
+        .LINE_WIDTH (NOC_ADDR_WIDTH)
+    ) hash_home (
+        .line (line),
+        .home (home.part)
+    );
 
-    assign home.slice = NOC_INDEX_WIDTH'(line & NOC_ADDR_WIDTH'(NOC_PART_SLICES - 1));
-    assign home.part  = NOC_PART_WIDTH'((line >> SLICE_BITS) & NOC_ADDR_WIDTH'((1 << PART_BITS) - 1));
+    VX_hash_slice #(
+        .LINE_WIDTH (NOC_ADDR_WIDTH)
+    ) hash_slice (
+        .line  (line),
+        .slice (slice)
+    );
+
+    assign home.slice = NOC_INDEX_WIDTH'(slice);
 
 endmodule

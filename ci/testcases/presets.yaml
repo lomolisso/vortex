@@ -1,0 +1,67 @@
+# The GPU shapes of ci/preset.py: compute, tensor unit with bulk copies, and
+# SM-to-SM traffic on each, the smallest also in RTL.
+category: presets
+defaults:
+  xlen: [64]
+  tier: nightly
+  touches: [ci/preset.py, ci/blackbox.sh, hw/rtl, sim/simx, sim/common, sw/kernel, sw/runtime, sw/common, VX_config.toml, VX_types.toml]
+tests:
+  - id: sgemm-4sm
+    app: sgemm
+    drivers: [simx, rtlsim]
+    args: "-n64"
+    shape: &s4 {preset: 2x1x1x1x2}
+  - id: wgmma-4sm
+    app: wgmma_h100
+    drivers: [simx, rtlsim]
+    configs: "-DWGMMA_SS"
+    args: "-l 128 -t f16f32 -n 64 -c 2 -r 2"
+    shape: *s4
+  - id: dlmem_load-4sm
+    app: dlmem_load
+    drivers: [simx, rtlsim]
+    args: "-k 2 -l 1024 -n 3"
+    shape: *s4
+  # Compare-and-swap is an instruction in every preset, not an lr/sc loop.
+  - id: cas-4sm
+    app: amo
+    drivers: [simx]
+    args: "-t cas-global"
+    shape: *s4
+  - id: sgemm-16sm
+    app: sgemm
+    drivers: [simx]
+    args: "-n128"
+    shape: &s16 {preset: 1x1x4x2x2}
+  - id: wgmma-16sm
+    app: wgmma_h100
+    drivers: [simx]
+    configs: "-DWGMMA_SS"
+    args: "-l 128 -t f16f32 -n 64 -c 2 -r 2"
+    shape: *s16
+  - id: dlmem_load-16sm
+    app: dlmem_load
+    drivers: [simx]
+    args: "-k 16 -l 1024 -n 2"
+    shape: *s16
+  - id: sgemm-32sm
+    app: sgemm
+    drivers: [simx]
+    args: "-n128"
+    shape: &s32 {preset: 2x1x4x2x2}
+  - id: wgmma-32sm
+    app: wgmma_h100
+    drivers: [simx]
+    configs: "-DWGMMA_SS"
+    args: "-l 128 -t f16f32 -n 64 -c 2 -r 2"
+    shape: *s32
+  - id: dlmem_load-32sm
+    app: dlmem_load
+    drivers: [simx]
+    args: "-k 16 -l 1024 -n 2"
+    shape: *s32
+  - id: sgemm-128sm
+    app: sgemm
+    drivers: [simx]
+    args: "-n128"
+    shape: {preset: 2x4x4x2x2}

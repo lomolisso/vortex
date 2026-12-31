@@ -155,7 +155,7 @@ inline L1SlotCfg knob_l1_cfg() {
   c.tag_sets = VX_CFG_L1_TAG_SETS;
   c.tag_ways = VX_CFG_L1_TAG_WAYS;
   c.tag_banks = VX_CFG_L1_TAG_BANKS;
-  c.index_hash = VX_CFG_L1_INDEX_HASH;
+  c.index_hash = VX_CFG_HASH_L1_SET;
   c.upd_depth = 6;
   c.protect_pct = VX_CFG_L1_REPL_PROTECT_PCT;
   c.mshr_lines = VX_CFG_SM_MAX_READ_LINES;
@@ -175,7 +175,7 @@ public:
   int run(uint32_t seed, uint32_t nrand) {
     rng_.seed(seed);
     std::printf("L1 on the array: %u lines at the reset carve-out (protect %u), %u sets x %u ways, hash %u\n",
-                dir_.lines(), dir_.protect(), VX_CFG_L1_TAG_SETS, VX_CFG_L1_TAG_WAYS, VX_CFG_L1_INDEX_HASH);
+                dir_.lines(), dir_.protect(), VX_CFG_L1_TAG_SETS, VX_CFG_L1_TAG_WAYS, VX_CFG_HASH_L1_SET);
     this->outcomes();
     this->directed();
     this->random(nrand);

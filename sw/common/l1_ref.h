@@ -13,26 +13,12 @@
 
 #pragma once
 
-// The SM L1's XOR-folded set index and its replacement LFSR, shared by the
-// slot golden (l1_slot_ref.h). Shapes come from arguments, never VX_config.h.
+// The SM L1's replacement LFSR, shared by the slot golden (l1_slot_ref.h).
 
 #include <cstdint>
 
 namespace vortex {
 namespace l1_ref {
-
-// Every line-address bit above the set field folded (XOR) into it.
-inline uint32_t l1_set_index(uint64_t line_addr, uint32_t sets_log2) {
-  if (sets_log2 == 0)
-    return 0;
-  uint64_t mask = (uint64_t(1) << sets_log2) - 1;
-  uint64_t idx = 0;
-  while (line_addr != 0) {
-    idx ^= line_addr & mask;
-    line_addr >>= sets_log2;
-  }
-  return uint32_t(idx);
-}
 
 // 16-bit Galois LFSR, x^16 + x^14 + x^13 + x^11 + 1, one per bank.
 constexpr uint32_t L1_LFSR_SEED = 0xACE1;

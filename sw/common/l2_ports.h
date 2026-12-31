@@ -137,6 +137,13 @@ public:
   virtual void reset() = 0;
 
   virtual Perf perf() const = 0;                      // since the last reset
+
+  // The n-th line of this slice. A line of another slice may fall into any set,
+  // since a set function may leave out what all lines of a slice have in common.
+  uint64_t own_line(uint64_t n) const {
+    return packet_ref::line_at(this->shape(), {this->self().part, this->self().index}, n);
+  }
+  uint32_t slices() const { return this->shape().parts * this->shape().part_slices; }
 };
 
 } // namespace l2_ports

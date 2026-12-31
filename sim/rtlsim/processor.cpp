@@ -41,6 +41,7 @@
 #include <unordered_map>
 
 #include <dram_sim.h>
+#include <vx_hash.h>
 #include <vl_options.h>
 #include <util.h>
 
@@ -383,7 +384,7 @@ private:
         continue;
 
       uint64_t local_addr = uint64_t(device_->mem_req_addr[b]) * VX_CFG_DRAM_PORT_DATA_SIZE;
-      uint64_t byte_addr = DramSim::global_addr(b, local_addr);
+      uint64_t byte_addr = vx_hash_unplace(DramSim::global_addr(b, local_addr));
       uint64_t byteen = ~uint64_t(0);
       if (rw) {
         byteen = device_->mem_req_byteen[b];

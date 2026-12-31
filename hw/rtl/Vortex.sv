@@ -371,7 +371,8 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
     );
 
     if (PTW_ON_L2 == 0) begin : g_ptw_llc_client
-        `ASSIGN_VX_MEM_BUS_IF (per_cluster_mem_bus_if[L3_PTW_IDX], dev_ptw_mem_if);
+        // the walker's own edge: it enters below the clusters' address hash
+        `ASSIGN_VX_MEM_BUS_HASH_IF (per_cluster_mem_bus_if[L3_PTW_IDX], dev_ptw_mem_if, PTW_MEM_DATA_SIZE);
         for (genvar c = 0; c < `VX_CFG_NUM_CLUSTERS; ++c) begin : g_ptw_mem_legs
             `INIT_VX_MEM_BUS_IF (per_cluster_ptw_mem_if[c])
         end

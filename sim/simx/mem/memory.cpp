@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <VX_config.h>
 #include <VX_types.h>
 #include "memory.h"
 #include <vector>
@@ -21,13 +22,13 @@
 #include <iostream>
 #include <stdlib.h>
 #include <dram_sim.h>
+#include <vx_hash.h>
 #include <memory>
 
 #include "mem_block_pool.h"
 #include "constants.h"
 #include "types.h"
 #include "debug.h"
-#include "VX_config.h"
 
 using namespace vortex;
 
@@ -140,7 +141,7 @@ public:
 
 			std::shared_ptr<mem_block_t> rsp_data;
 			if (ram_) {
-				uint64_t line_addr = mem_req.addr & ~uint64_t(VX_CFG_MEM_BLOCK_SIZE - 1);
+				uint64_t line_addr = vx_hash_unplace(mem_req.addr) & ~uint64_t(VX_CFG_MEM_BLOCK_SIZE - 1);
 				// Cache fills/writebacks are simulator-internal traffic and
 				// don't carry the kernel's intent (e.g. a write-back cache
 				// reads a write-only buffer to fill the line on write-miss,
@@ -168,7 +169,9 @@ public:
 			}
 
 			if (pre_send_hook_) {
-				pre_send_hook_(mem_req);
+				MemReq req(mem_req);
+				req.addr = vx_hash_unplace(mem_req.addr);
+				pre_send_hook_(req);
 			}
 
 			uint64_t block_addr = mem_req.addr & ~uint64_t(VX_CFG_MEM_BLOCK_SIZE - 1);

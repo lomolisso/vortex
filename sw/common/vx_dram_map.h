@@ -16,9 +16,8 @@
 
 #include <stdint.h>
 
-// Row-bit masks of the H100's five DRAM bank functions; a narrower geometry uses the first lg_banks of them,
-// a wider one leaves the bank bits above them unhashed (no H100 data).
-#define VX_DRAM_HB_H100 {0xe2eull, 0x1e7dull, 0x1c8full, 0x1919ull, 0xa3aull}
+// `hb` holds the row-bit masks of the bank function (VX_HASH_DRAM_BANK in vx_hash.h). A narrower geometry uses the
+// first lg_banks of them, a wider one leaves the bank bits above them unhashed.
 #define VX_DRAM_HB_MAX 5
 
 typedef struct { uint32_t lg_lines_per_row, lg_banks; const uint64_t* hb; } vx_dram_geom_t;
@@ -48,16 +47,17 @@ static inline vx_dram_loc_t vx_dram_map(uint64_t lc, const vx_dram_geom_t* g) {
   return loc;
 }
 
-// Interim channel select (until the L2 slice hash): channel = the address bits right above one DRAM line.
-static inline uint32_t vx_dram_interim_channel(uint64_t addr, uint32_t lg_line, uint32_t lg_channels) {
+// Channel select on the place of an address (vx_hash_place): channel = the address bits right above one DRAM line,
+// home partition and slice label with one channel per L2 slice.
+static inline uint32_t vx_dram_channel(uint64_t addr, uint32_t lg_line, uint32_t lg_channels) {
   return (uint32_t)((addr >> lg_line) & ((1ull << lg_channels) - 1));
 }
 
-static inline uint64_t vx_dram_interim_local(uint64_t addr, uint32_t lg_line, uint32_t lg_channels) {
+static inline uint64_t vx_dram_local(uint64_t addr, uint32_t lg_line, uint32_t lg_channels) {
   return ((addr >> (lg_line + lg_channels)) << lg_line) | (addr & ((1ull << lg_line) - 1));
 }
 
-static inline uint64_t vx_dram_interim_addr(uint32_t channel, uint64_t local, uint32_t lg_line, uint32_t lg_channels) {
+static inline uint64_t vx_dram_addr(uint32_t channel, uint64_t local, uint32_t lg_line, uint32_t lg_channels) {
   return ((local >> lg_line) << (lg_line + lg_channels)) | ((uint64_t)channel << lg_line) |
          (local & ((1ull << lg_line) - 1));
 }

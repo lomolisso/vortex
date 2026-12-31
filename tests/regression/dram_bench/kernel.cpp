@@ -1,6 +1,5 @@
 #include <vx_spawn2.h>
 #include <vx_intrinsics.h>
-#include <vx_dram_map.h>
 #include "common.h"
 
 #define WRITE_MARK 0x5a5a5a5a5a5a5a5aull
@@ -65,17 +64,29 @@ static void pair(kernel_arg_t* arg) {
   reinterpret_cast<uint64_t*>(arg->out_addr + 4ull * ((arg->count + 1) & ~1u))[lane] = sum;
 }
 
-static inline uint64_t line_addr(const kernel_arg_t* arg, uint32_t place, uint64_t j, uint64_t lines) {
-  if (place == PLACE_ONE)
-    return arg->buf_addr + vx_dram_interim_addr(0, j << arg->lg_sel, arg->lg_sel, arg->lg_channels);
-  return arg->buf_addr + ((lines << arg->lg_channels) << arg->lg_sel) + (j << arg->lg_sel);
+// The address hash scatters one channel's lines over a chunk in a few patterns: a table in shared memory holds the
+// patterns (32-bit offsets), then for every chunk the entry where its pattern starts (16 bits).
+static inline uint64_t line_addr(const kernel_arg_t* arg, uint32_t place, uint64_t j) {
+  if (place == PLACE_ONE) {
+    auto one = reinterpret_cast<const uint32_t*>(__local_mem());
+    auto row = reinterpret_cast<const uint16_t*>(one + arg->one_rows);
+    uint64_t chunk = j >> arg->lg_one;
+    return arg->buf_addr + (chunk << arg->one_chunk) + one[row[chunk] + (j & ((1u << arg->lg_one) - 1))];
+  }
+  return arg->all_addr + (j << arg->lg_sel);
 }
 
 static void stream(kernel_arg_t* arg, uint64_t gid, uint64_t nthreads) {
-  uint64_t lines = uint64_t(arg->count) * nthreads;
   uint32_t nw = arg->param;
   uint64_t sum = 0;
   auto out = reinterpret_cast<uint64_t*>(arg->out_addr) + gid * LINES_OUT_WORDS;
+  if (arg->phases & (1u << PLACE_ONE)) {
+    // every warp writes the whole table, so none waits for another
+    auto one = reinterpret_cast<volatile uint32_t*>(__local_mem());
+    auto list = reinterpret_cast<const uint32_t*>(arg->list_addr);
+    for (uint32_t i = vx_thread_id(); i < arg->one_words; i += vx_num_threads())
+      one[i] = list[i];
+  }
   for (uint32_t place = PLACE_ONE; place <= PLACE_ALL; ++place) {
     if (!(arg->phases & (1u << place)))
       continue;
@@ -84,7 +95,7 @@ static void stream(kernel_arg_t* arg, uint64_t gid, uint64_t nthreads) {
       uint64_t a[BENCH_ILP], v[BENCH_ILP];
       bool w[BENCH_ILP];
       for (uint32_t k = 0; k < BENCH_ILP; ++k) {
-        a[k] = line_addr(arg, place, uint64_t(i + k) * nthreads + gid, lines);
+        a[k] = line_addr(arg, place, uint64_t(i + k) * nthreads + gid);
         uint32_t slot = (i + k) % 8;
         w[k] = nw && ((slot * nw) % 8) < nw;
       }
@@ -105,14 +116,13 @@ static void stream(kernel_arg_t* arg, uint64_t gid, uint64_t nthreads) {
 }
 
 static void sparse(kernel_arg_t* arg, uint64_t gid, uint64_t nthreads) {
-  uint64_t lines = uint64_t(arg->count) * nthreads;
   uint64_t sum = 0;
   auto out = reinterpret_cast<uint64_t*>(arg->out_addr) + gid * LINES_OUT_WORDS;
   out[1 + 2 * PLACE_ALL] = vx_rdcycle();
   for (uint32_t i = 0; i < arg->count; i += BENCH_ILP) {
     uint64_t a[BENCH_ILP], v[BENCH_ILP] = {0};
     for (uint32_t k = 0; k < BENCH_ILP; ++k)
-      a[k] = line_addr(arg, PLACE_ALL, uint64_t(i + k) * nthreads + gid, lines);
+      a[k] = line_addr(arg, PLACE_ALL, uint64_t(i + k) * nthreads + gid);
     for (uint32_t k = 0; k < BENCH_ILP; ++k) {
       switch (arg->param) {
       case SP_LD64: v[k] = ld(a[k]) + ld(a[k] + 32); break;

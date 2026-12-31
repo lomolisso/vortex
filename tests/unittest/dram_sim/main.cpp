@@ -8,6 +8,7 @@
 #include <dram_sim.h>
 #include <vx_dram_config.h>
 #include <vx_dram_map.h>
+#include <vx_hash.h>
 
 #include <algorithm>
 #include <chrono>
@@ -135,7 +136,7 @@ double struct_interval_ps(uint32_t sectors, bool write) {
 
 // --- golden map ---------------------------------------------------------------------------------------------------
 
-const uint64_t g_hb[] = VX_DRAM_HB_H100;
+const uint64_t g_hb[] = VX_HASH_DRAM_BANK;
 const vx_dram_geom_t g_geom = {log2u(VX_CFG_DRAM_ROW_BYTES / LINE), log2u(VX_CFG_DRAM_BANKS), g_hb};
 
 #ifdef VX_CFG_DRAM_MODEL_H100
@@ -802,10 +803,10 @@ void case_map() {
   std::vector<uint64_t> tags;
   while (sent < 10000) {
     uint64_t addr = (g_rng() % (uint64_t(VX_CFG_GLOBAL_MEM_SIZE) / ATOM)) * ATOM;
-    uint32_t ch = vx_dram_interim_channel(addr, lg_line, lg_ch);
+    uint32_t ch = vx_dram_channel(addr, lg_line, lg_ch);
     if (ch >= SYS_CHANNELS)
       continue;
-    uint64_t local = vx_dram_interim_local(addr, lg_line, lg_ch);
+    uint64_t local = vx_dram_local(addr, lg_line, lg_ch);
     uint64_t lc = local / LINE;
     uint32_t sector = (local % LINE) / ATOM;
     uint32_t n = 1u << (g_rng() % 3);

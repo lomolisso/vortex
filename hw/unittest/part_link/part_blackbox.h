@@ -26,8 +26,7 @@ using namespace part_bench;
 
 // A line of slice `index` of partition `part`.
 inline uint64_t line_at(const System& s, uint32_t part, uint32_t index, uint64_t n) {
-  Shape w = s.shape();
-  return (n * w.parts + part) * w.part_slices + index;
+  return packet_ref::line_at(s.shape(), {part, index}, n);
 }
 
 ///////////////////////////////////////////////////////////////////////////////

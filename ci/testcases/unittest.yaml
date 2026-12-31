@@ -22,7 +22,7 @@ tests:
     run: "make -C tests/unittest/join_check run"
     touches: [ci/join_check.py, sw/kernel/scripts/vxbin.py, tests/unittest/join_check]
   # The golden DRAM map: the 5000 lines measured on the H100, the golden presets'
-  # lines, the interim channel select and the Ramulator field packing.
+  # lines, the channel select and the Ramulator field packing.
   - id: sw-dram-map
     via: script
     run: "make -C tests/unittest/dram_map run"
@@ -39,6 +39,20 @@ tests:
     run: "make -C tests/unittest/dram_sim run"
     touches: [sim/common/dram_sim.h, sim/common/dram_sim.cpp, sim/common/dram, sw/common/vx_dram_map.h,
               third_party/ramulator, tests/unittest/dram_sim, VX_config.toml]
+  # The address functions (docs/address_hashing.md): RTL, the C++ header and the
+  # model agree for every value of every VX_CFG_HASH_* setting on every memory
+  # tree, each line has a place of its own and comes back from it, and a function
+  # that gives two lines one place is refused.
+  - id: hw-hash
+    via: script
+    run: "make -C hw/unittest/hash run-all"
+    touches: [hw/rtl/hash, sw/common/vx_hash.h, hw/hash_golden, hw/unittest/hash, VX_config.toml]
+  # Place and inverse as a build is configured, address width, granule and seed
+  # included: every line of the whole range has a place of its own in memory.
+  - id: hw-hash-config
+    via: script
+    run: "make -C hw/unittest/hash_config run-all"
+    touches: [hw/rtl/hash, sw/common/vx_hash.h, hw/unittest/hash_config, VX_config.toml]
   - id: hw
     via: script
     run: "make -C hw/unittest"
@@ -344,7 +358,7 @@ tests:
   - id: sw-l1-victim
     via: script
     run: "make -C tests/unittest/l1_victim run"
-    touches: [sw/common/l1_slot_ref.h, sw/common/l1_ref.h, tests/unittest/l1_victim]
+    touches: [sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/l1_ref.h, tests/unittest/l1_victim]
   # The DXA golden model: the PTX §5.5.7 swizzle tables cell for cell, the
   # three §5.5.4 im2col examples pixel for pixel, the complete_tx counts,
   # per-element fill with signed coordinates and element strides, the
@@ -433,7 +447,7 @@ tests:
     via: script
     run: "make -C hw/unittest run-lmem-banks"
     touches: &e12_smem_touches [hw/rtl/mem/VX_sm_sram.sv, hw/rtl/mem/VX_lsu_mem_if.sv, hw/rtl/VX_gpu_pkg.sv,
-              hw/rtl/libs, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, hw/unittest/sm_sram, hw/unittest/Makefile,
+              hw/rtl/libs, sw/common/smem_bank_ref.h, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash, hw/unittest/sm_sram, hw/unittest/Makefile,
               sim/simx/mem/sm_sram.h, sim/simx/mem/sm_sram.cpp, sim/simx/types.h, tests/unittest/smem_bank, VX_config.toml,
               sw/common/mbar_ref.h, hw/rtl/cache/VX_amo_alu.sv]
   - id: sw-smem-bank
@@ -456,12 +470,12 @@ tests:
   # word-valid store allocate, in-set and age-list victims, atomic clears,
   # borrowed non-cacheable slots, whole-L1 invalidation, one line request per
   # miss with its sector mask, every sequential outcome against l1_slot_ref.h;
-  # overlapped store/evict/fill hazards against a flat memory; both index hashes.
+  # overlapped store/evict/fill hazards against a flat memory; every set function.
   - id: hw-cache-l1h100
     via: script
     run: "make -C hw/unittest run-l1h100"
     touches: &e12_l1_touches [hw/rtl/mem/VX_sm_l1.sv, hw/rtl/mem/VX_sm_l1_tags.sv, hw/rtl/mem/VX_sm_l1_slots.sv,
-              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h,
+              hw/rtl/mem/VX_sm_sram.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
               hw/unittest/l1h100, hw/unittest/sm_sram/VX_sm_sram_top.sv, hw/unittest/Makefile,
               sim/simx/mem/sm_l1.h, sim/simx/mem/sm_l1.cpp, sim/simx/mem/sm_sram.h, sim/simx/mem/sm_sram.cpp,
               tests/unittest/l1_sector, VX_config.toml]
@@ -495,7 +509,7 @@ tests:
     run: "make -C hw/unittest run-l2-slice"
     touches: &l2_slice_touches [hw/rtl/l2, hw/rtl/noc, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_add.sv, hw/rtl/libs,
               hw/unittest/l2_slice, hw/unittest/Makefile, sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp,
-              sim/simx/mem/l2_decide.h, sim/simx/mem/l2_reserve.h, sw/common/l2_ports.h, sw/common/l2_ref.h, sw/common/l2_set.h,
+              sim/simx/mem/l2_decide.h, sim/simx/mem/l2_reserve.h, sw/common/l2_ports.h, sw/common/l2_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
               sw/common/packet_ref.h, tests/unittest/l2_slice, VX_config.toml]
   - id: sw-l2-slice
     via: script
@@ -512,7 +526,7 @@ tests:
     touches: &part_link_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv, hw/rtl/cache/VX_amo_fpu_add.sv,
               hw/rtl/libs, hw/unittest/part_link, hw/unittest/l2_slice, hw/unittest/Makefile, sim/simx/mem/part_link.h,
               sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp, sim/simx/mem/l2_decide.h, sim/simx/mem/l2_reserve.h, sw/common/l2_ports.h, sw/common/l2_ref.h,
-              sw/common/l2_set.h, sw/common/link_ref.h, sw/common/packet_ref.h, tests/unittest/part_link, VX_config.toml]
+              sw/common/vx_hash.h, hw/rtl/hash, sw/common/link_ref.h, sw/common/packet_ref.h, tests/unittest/part_link, VX_config.toml]
   - id: sw-part-link
     via: script
     xlen: [64]
@@ -530,12 +544,12 @@ tests:
   - id: hw-noc-packet
     via: script
     run: "make -C hw/unittest run-noc-packet"
-    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h,
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, sw/common/vx_hash.h, hw/rtl/hash,
               hw/unittest/noc_packet, hw/unittest/Makefile, VX_config.toml]
   - id: hw-noc-adapter
     via: script
     run: "make -C hw/unittest run-noc-adapter"
-    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, hw/unittest/noc_adapter,
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, sw/common/vx_hash.h, hw/rtl/hash, hw/unittest/noc_adapter,
               hw/unittest/Makefile, VX_config.toml, sim/simx/mem/noc_adapter.h, sim/simx/mem/noc_link.h, tests/unittest/noc_adapter]
   - id: hw-noc-xbar
     via: script
@@ -552,7 +566,7 @@ tests:
   - id: hw-noc-fence
     via: script
     run: "make -C hw/unittest run-noc-fence"
-    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, sw/common/fence_ref.h,
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, sw/common/vx_hash.h, sw/common/fence_ref.h,
               hw/unittest/noc_fence, hw/unittest/Makefile, VX_config.toml]
   # An L2 slice's memory packets on a memory bus of 64, 32 and 128 bytes.
   - id: hw-noc-mem-bus

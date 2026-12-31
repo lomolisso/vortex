@@ -166,3 +166,40 @@ tests:
     configs: *h8
     shape: {l2cache: true}
     args: "stream -w 4 -c both -n 512"
+  # The same shape with the L2 address hash, in both models: the chase, one
+  # channel's lines found through the hash, a kernel whose stride puts every
+  # access on a few channels without it (lbm) and one with a regular stride.
+  - id: chase-h8-hash
+    app: dram_bench
+    drivers: [simx, rtlsim]
+    configs: &h8hash "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_ENABLE -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1"
+    shape: {l2cache: true}
+    args: "chase"
+  - id: chase-h8-hash-h100
+    app: dram_bench
+    drivers: [simx, rtlsim]
+    configs: "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_ENABLE -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2"
+    shape: {l2cache: true}
+    args: "chase"
+  - id: stream-mix4-h8-hash
+    via: script
+    driver: simx
+    configs: *h8hash
+    env: {DRIVER: simx, ARGS: "stream -w 4 -c both -n 512", NEED: "ooo_rsps bp_stalls"}
+    run: *counters_run
+  - id: stream-mix4-h8-hash
+    via: script
+    driver: rtlsim
+    configs: *h8hash
+    env: {DRIVER: rtlsim, ARGS: "stream -w 4 -c both -n 512", NEED: "ooo_rsps bp_stalls"}
+    run: *counters_run
+  - id: lbm-h8-hash
+    app: lbm
+    drivers: [simx, rtlsim]
+    configs: *h8hash
+    shape: {l2cache: true, warps: 16, threads: 32}
+  - id: transpose-h8-hash
+    app: transpose
+    drivers: [simx, rtlsim]
+    configs: *h8hash
+    shape: {l2cache: true, warps: 16, threads: 32}

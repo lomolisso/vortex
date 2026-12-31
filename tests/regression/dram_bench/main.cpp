@@ -17,6 +17,7 @@
 #include <vector>
 #include <vortex2.h>
 #include <VX_types.h>
+#include <vx_hash.h>
 #include <vx_dram_map.h>
 #include "common.h"
 
@@ -40,6 +41,7 @@ constexpr uint32_t LG_LINE = log2u(LINE);
 constexpr uint32_t LG_CH = log2u(VX_CFG_DRAM_CHANNELS);
 constexpr uint32_t LG_SEL = log2u(VX_CFG_DRAM_PORT_DATA_SIZE) + VX_CFG_DRAM_INTERLEAVE_SHIFT;
 constexpr uint64_t SEL = uint64_t(1) << LG_SEL;
+constexpr uint64_t CHUNK = uint64_t(1) << std::max(17u, vx_hash_chunk_bits());
 
 const char* kernel_file = "kernel.vxbin";
 std::string mode_name;
@@ -100,7 +102,7 @@ struct Buf {
   uint64_t size = 0;   // allocation size
 };
 
-// A buffer whose start is aligned to `align` (the channel-select period), so a channel-local placement holds.
+// A buffer whose start is aligned to `align`; one of whole chunks holds the places of its lines.
 Buf alloc(uint64_t size, uint64_t align) {
   Buf b;
   b.size = size + align;
@@ -145,9 +147,14 @@ uint32_t pct(std::vector<uint32_t> v, uint32_t p) {
 }
 
 // Channel-local DRAM line of a device address and its (bank, row, col).
-const uint64_t g_hb[] = VX_DRAM_HB_H100;
+const uint64_t g_hb[] = VX_HASH_DRAM_BANK;
 const vx_dram_geom_t g_geom = {log2u(VX_CFG_DRAM_ROW_BYTES / LINE), log2u(VX_CFG_DRAM_BANKS), g_hb};
-uint64_t local_line(uint64_t addr) { return vx_dram_interim_local(addr, LG_SEL, LG_CH) >> LG_LINE; }
+uint64_t local_line(uint64_t addr) { return vx_dram_local(vx_hash_place(addr), LG_SEL, LG_CH) >> LG_LINE; }
+// Address of byte `local` of channel 0 in the chunk-aligned buffer at `base`.
+uint64_t channel0(uint64_t base, uint64_t local) {
+  return vx_hash_unplace(base + vx_dram_addr(0, local, LG_SEL, LG_CH));
+}
+uint64_t whole_chunks(uint64_t bytes) { return (bytes + CHUNK - 1) / CHUNK * CHUNK; }
 vx_dram_loc_t loc_of(uint64_t addr) { return vx_dram_map(local_line(addr), &g_geom); }
 
 int run_chase(kernel_arg_t& arg) {
@@ -199,8 +206,9 @@ int run_pair(kernel_arg_t& arg) {
   // 4096 DRAM lines of channel 0 (16 rows of every bank); aligned so line j's row group is j's
   const uint64_t ch_lines = 4096;
   const uint64_t row_lines = uint64_t(1) << (g_geom.lg_lines_per_row + g_geom.lg_banks);
-  Buf b = alloc((ch_lines * LINE) << LG_CH, (row_lines * LINE) << LG_CH);
-  auto line = [&](uint64_t j) { return b.addr + vx_dram_interim_addr(0, j * LINE, LG_SEL, LG_CH); };
+  const uint64_t bytes = whole_chunks((ch_lines * LINE) << LG_CH);
+  Buf b = alloc(bytes, std::max(CHUNK, (row_lines * LINE) << LG_CH));
+  auto line = [&](uint64_t j) { return channel0(b.addr, j * LINE); };
   std::mt19937_64 rng(11);
   std::set<uint64_t> used;
   auto key = [](vx_dram_loc_t l) { return (l.row << 8) | l.bank; };
@@ -233,7 +241,7 @@ int run_pair(kernel_arg_t& arg) {
       seq.push_back(r);
     }
   }
-  std::vector<uint64_t> data((ch_lines * LINE << LG_CH) / 8, 0);
+  std::vector<uint64_t> data(bytes / 8, 0);
   for (auto a : list) data[(a - b.addr) / 8] = a;
   upload(b, data);
   Buf lb = alloc(list.size() * 8, 64);
@@ -313,8 +321,8 @@ int run_lines(kernel_arg_t& arg, bool is_stream) {
   }
   arg.phases = phases;
   // region of the one-channel placement, then the every-channel one
-  const uint64_t one_bytes = (lines << LG_CH) << LG_SEL, all_bytes = lines << LG_SEL;
-  Buf b = alloc(one_bytes + all_bytes, SEL << LG_CH);
+  const uint64_t one_bytes = whole_chunks((lines << LG_CH) << LG_SEL), all_bytes = lines << LG_SEL;
+  Buf b = alloc(one_bytes + all_bytes, CHUNK);
   // only the regions the phases touch hold data: the one-channel region is the channel count times larger
   const uint64_t first = (phases & (1u << PLACE_ONE)) ? 0 : one_bytes;
   const uint64_t bytes = ((phases & (1u << PLACE_ALL)) ? one_bytes + all_bytes : one_bytes) - first;
@@ -327,15 +335,50 @@ int run_lines(kernel_arg_t& arg, bool is_stream) {
   }
   Buf out = alloc(8 * T * LINES_OUT_WORDS, 64);
   arg.buf_addr = b.addr;
+  arg.all_addr = b.addr + one_bytes;
   arg.out_addr = out.addr;
-  auto ev = launch(arg, grid, block, 0);
+  uint32_t lmem = 0;
+  std::vector<uint64_t> table; // the queue reads it after upload() returns
+  if (phases & (1u << PLACE_ONE)) {
+    // the patterns depend on the address bits above the chunk, so each chunk names its own
+    const uint32_t per_chunk = uint32_t(CHUNK >> (LG_SEL + LG_CH));
+    const uint64_t chunks = one_bytes / CHUNK;
+    std::map<std::vector<uint32_t>, uint32_t> patterns;
+    std::vector<uint32_t> words;
+    std::vector<uint16_t> rows(chunks);
+    for (uint64_t c = 0; c < chunks; ++c) {
+      std::vector<uint32_t> pat(per_chunk);
+      for (uint32_t j = 0; j < per_chunk; ++j)
+        pat[j] = uint32_t(channel0(b.addr, (c * per_chunk + j) << LG_SEL) - (b.addr + c * CHUNK));
+      auto it = patterns.emplace(pat, uint32_t(words.size()));
+      if (it.second) words.insert(words.end(), pat.begin(), pat.end());
+      rows[c] = uint16_t(it.first->second);
+    }
+    if (words.size() > 65536) {
+      printf("error: %zu one-channel patterns do not fit the table\n", patterns.size());
+      return 1;
+    }
+    arg.one_chunk = log2u(CHUNK);
+    arg.lg_one = log2u(per_chunk);
+    arg.one_rows = words.size();
+    const uint64_t head = words.size() * 4;
+    table.resize((head + chunks * 2 + 7) / 8);
+    memcpy(table.data(), words.data(), head);
+    memcpy(reinterpret_cast<char*>(table.data()) + head, rows.data(), chunks * 2);
+    arg.one_words = table.size() * 2;
+    Buf lb = alloc(table.size() * 8, 64);
+    upload(lb, table);
+    arg.list_addr = lb.addr;
+    lmem = table.size() * 8;
+  }
+  auto ev = launch(arg, grid, block, lmem);
   auto mem = download(b, bytes, ev, first);
   auto res = download(out, 8 * T * LINES_OUT_WORDS, nullptr);
   vx_event_release(ev);
 
   auto addr_of = [&](uint32_t pl, uint64_t j) {
-    if (pl == PLACE_ONE) return b.addr + vx_dram_interim_addr(0, j << LG_SEL, LG_SEL, LG_CH);
-    return b.addr + ((lines << LG_CH) << LG_SEL) + (j << LG_SEL);
+    if (pl == PLACE_ONE) return channel0(b.addr, j << LG_SEL);
+    return b.addr + one_bytes + (j << LG_SEL);
   };
   int errors = 0;
   uint64_t reads = 0, writes = 0;
@@ -446,7 +489,6 @@ int run_top(kernel_arg_t& arg) {
 int main(int argc, char* argv[]) {
   parse_args(argc, argv);
   kernel_arg_t arg = {};
-  arg.lg_channels = LG_CH;
   arg.lg_sel = LG_SEL;
   if (mode_name == "chase") arg.mode = MODE_CHASE;
   else if (mode_name == "pair") arg.mode = MODE_PAIR;

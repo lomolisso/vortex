@@ -24,6 +24,7 @@
 #include <random>
 #include <vector>
 
+#include <VX_config.h>
 #include "fence_ref.h"
 
 using namespace packet_ref;

@@ -18,6 +18,7 @@ all:
 	$(MAKE) -C generic_queue
 	$(MAKE) -C mem_scheduler
 	$(MAKE) -C cache
+	$(MAKE) -C hash
 	$(MAKE) -C cache_mem_bp
 	$(MAKE) -C cache_rand
 	$(MAKE) -C mem_to_axi
@@ -61,6 +62,7 @@ run:
 	$(MAKE) -C generic_queue run
 	$(MAKE) -C mem_scheduler run
 	$(MAKE) -C cache run
+	$(MAKE) -C hash run-all
 	$(MAKE) -C cache_mem_bp run
 	$(MAKE) -C mem_to_axi run
 	$(MAKE) -C core run
@@ -912,6 +914,7 @@ clean:
 	$(MAKE) -C generic_queue clean
 	$(MAKE) -C mem_scheduler clean
 	$(MAKE) -C cache clean
+	$(MAKE) -C hash clean
 	$(MAKE) -C cache_mem_bp clean
 	$(MAKE) -C cache_rand clean
 	$(MAKE) -C mem_to_axi clean
@@ -1019,11 +1022,12 @@ endif
 # word-valid store allocate, in-set and age-list victims, atomic clears,
 # non-cacheable borrowed slots, whole-L1 invalidation and line requests with
 # sector masks against l1_slot_ref.h; overlapped hazards against a flat memory
-# in program order; both index hashes.
+# in program order; every set function.
 run-l1h100:
 ifeq ($(XLEN),64)
 	$(call h100_twin_case,l1h100,l1_sector,$(H100_SM_BASE),--seed=1)
-	$(call h100_twin_case,l1h100,l1_sector,$(H100_SM_BASE) -DVX_CFG_L1_INDEX_HASH=0,--seed=2)
+	$(call h100_twin_case,l1h100,l1_sector,$(H100_SM_BASE) -DVX_CFG_HASH_L1_SET=0,--seed=2)
+	$(call h100_twin_case,l1h100,l1_sector,$(H100_SM_BASE) -DVX_CFG_HASH_L1_SET=2,--seed=3)
 	$(MAKE) -C l1h100 clean
 else
 	@echo "run-l1h100: the SM path is RV64 only (skipped at XLEN $(XLEN))"
@@ -1057,11 +1061,11 @@ endif
 # shape, then 1 and 4 partitions with the narrow and the wide memory port, the
 # shortest and the longest memories, memories that rest a cycle after an access
 # (which take 8 lanes for the full rate), and every queue at its smallest.
-# $(1)=machine shape $(2)=settings of the slice $(3)=arguments of the bench
+# $(1)=machine shape $(2)=settings of the slice $(3)=arguments of the bench $(4)=other settings
 L2_SHAPE = -DVX_CFG_NUM_PARTITIONS=$(1) -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_MPS_PER_L2_BLOCK=2
 define l2_slice_case
 	$(MAKE) -C l2_slice clean
-	$(MAKE) -C l2_slice run SHAPE="$(1)" CONFIGS="$(patsubst %,-DVX_CFG_L2_SLICE_%,$(2))" OPTS="percent=20 window=5000 $(3)"
+	$(MAKE) -C l2_slice run SHAPE="$(1)" CONFIGS="$(patsubst %,-DVX_CFG_L2_SLICE_%,$(2)) $(4)" OPTS="percent=20 window=5000 $(3)"
 endef
 run-l2-slice:
 ifeq ($(XLEN),64)
@@ -1072,6 +1076,8 @@ ifeq ($(XLEN),64)
 	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_LATENCY=3 DATA_LATENCY=3,link waiting random outside rates reads_beside_stores)
 	$(call l2_slice_case,$(call L2_SHAPE,2),TAG_INTERVAL=2 DATA_INTERVAL=2 LANES=8 GROUPS=4 SETS=64 ENTRIES=32,link waiting random outside rates reads_beside_stores)
 	$(call l2_slice_case,$(call L2_SHAPE,4),ENTRIES=2 RECORDS=4 LINES=2 FETCHES=1 LANE_QUEUE=1 BANK_QUEUE=2 SLOTS=8 RATED=0 IOS=1 BEATS=1 WRITES=1,part=2 index=7 link waiting random outside)
+	$(call l2_slice_case,$(call L2_SHAPE,2),,part=1 index=2 victim io random outside,-DVX_CFG_HASH_L2_SET=0 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
+	$(call l2_slice_case,$(call L2_SHAPE,4),,part=1 index=6 victim io random outside rates,-DVX_CFG_HASH_L2_SET=2 -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2)
 	$(MAKE) -C l2_slice clean
 else
 	@echo "run-l2-slice: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
@@ -1083,10 +1089,10 @@ endif
 # partitions; wires of 0 to 7 flops, of a half and a quarter of the width, and
 # clocks of a half and twice the slice's; replies in blocks; the least buffers,
 # which hold one packet and are slow by design, without the rates.
-# $(1)=partitions $(2)=settings of the links $(3)=arguments of the bench
+# $(1)=partitions $(2)=settings of the links $(3)=arguments of the bench $(4)=other settings
 define part_link_case
 	$(MAKE) -C part_link clean
-	$(MAKE) -C part_link run PARTS=$(1) LINKS="$(patsubst %,-DVX_CFG_PARTLINK_%,$(2))" OPTS="percent=10 $(3)"
+	$(MAKE) -C part_link run PARTS=$(1) LINKS="$(patsubst %,-DVX_CFG_PARTLINK_%,$(2))" OPTS="percent=10 $(3)" CONFIGS="$(4)"
 endef
 run-part-link:
 ifeq ($(XLEN),64)
@@ -1099,6 +1105,8 @@ ifeq ($(XLEN),64)
 	$(call part_link_case,2,REQ_CLK_DIV=2 RSP_CLK_DIV=2 REQ_STAGES=1,)
 	$(call part_link_case,2,REQ_SER=2 REQ_CLK_MUL=2 REQ_STAGES=6 RSP_SER=2 RSP_CLK_MUL=2 RSP_STAGES=6,)
 	$(call part_link_case,4,REQ_CREDITS=8 RSP_CREDITS=1,latency message random)
+	$(call part_link_case,4,,,-DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
+	$(call part_link_case,2,,,-DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2 -DVX_CFG_HASH_L2_SET=2)
 	$(MAKE) -C part_link clean
 else
 	@echo "run-part-link: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
@@ -1117,19 +1125,23 @@ run-noc-link:
 	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_link run
 
 # The packet format and the four policy modules against packet_ref.h, on the
-# built-in shape and with 1, 2 and 4 partitions of 64 SMs.
+# built-in shape and with 1, 2 and 4 partitions of 64 SMs, plain and hashed homes.
 NOC_SHAPE := -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 \
-	-DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_SLICES_PER_LTC=4
+	-DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SLICES_PER_LTC=4
 define noc_packet_case
 	$(MAKE) -C noc_packet clean
 	$(MAKE) -C noc_packet run CONFIGS="$(1)"
 endef
 run-noc-packet:
 	$(call noc_packet_case,)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_L2_BLOCK=4)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_L2_BLOCK=4)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=2)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=4 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_L2_BLOCK=4)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_L2_BLOCK=4)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=2)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=4 -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=4 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_L2_BLOCK=8 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_L2_BLOCK=8 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=4 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=8 -DVX_CFG_HASH_HOME=1 -DVX_CFG_HASH_SLICE=1 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
 	$(MAKE) -C noc_packet clean
 
 # The two adapters back to back (VX_noc_mem_path) between today's memory buses:

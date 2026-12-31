@@ -173,6 +173,15 @@ module Vortex_axi import VX_gpu_pkg::*; #(
 
     // Adjust memory data width to match AXI interface
     for (genvar i = 0; i < VX_MEM_PORTS; i++) begin : g_mem_adapter
+        wire [VX_MEM_ADDR_WIDTH-1:0] mem_req_addr_pa;
+        VX_hash_unplace #(
+            .DATA_SIZE  (VX_MEM_DATA_WIDTH / 8),
+            .ADDR_WIDTH (VX_MEM_ADDR_WIDTH)
+        ) hash_unplace (
+            .addr_in  (mem_req_addr[i]),
+            .addr_out (mem_req_addr_pa)
+        );
+
         VX_mem_data_adapter #(
             .SRC_DATA_WIDTH (VX_MEM_DATA_WIDTH),
             .DST_DATA_WIDTH (AXI_DATA_WIDTH),
@@ -187,7 +196,7 @@ module Vortex_axi import VX_gpu_pkg::*; #(
             .reset              (reset),
 
             .mem_req_valid_in   (mem_req_valid[i]),
-            .mem_req_addr_in    (mem_req_addr[i]),
+            .mem_req_addr_in    (mem_req_addr_pa),
             .mem_req_rw_in      (mem_req_rw[i]),
             .mem_req_byteen_in  (mem_req_byteen[i]),
             .mem_req_data_in    (mem_req_data[i]),

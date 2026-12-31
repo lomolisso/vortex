@@ -17,6 +17,7 @@
 // and miss entries. The C++ form of hw/rtl/l2/VX_l2_decide.sv, which passes one
 // operation per cycle; here an operation takes effect when it is in D2.
 
+#include <VX_config.h> // before packet_ref.h, whose address map takes its settings from it
 #include <packet_ref.h>
 
 #include <cassert>

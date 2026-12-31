@@ -115,10 +115,11 @@ module VX_l2_inputs import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; #(
     for (genvar i = 0; i < 2; ++i) begin : g_sides
         way_t way_n, way;
 
-        VX_l2_set #(
-            .LANES (N),
-            .SETS  (L2_SETS)
-        ) hash (
+        VX_hash_l2_set #(
+            .LANES      (N),
+            .SETS       (L2_SETS),
+            .LINE_WIDTH (NOC_ADDR_WIDTH)
+        ) hash_l2_set (
             .line (req[i].hdr.addr),
             .lane (way_n.lane),
             .set  (way_n.set)

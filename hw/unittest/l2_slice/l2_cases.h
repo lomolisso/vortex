@@ -25,11 +25,9 @@ namespace l2_bench {
 // Lines homed at the slice under test.
 class Lines {
 public:
-  Lines(const Slice& s, uint64_t seed) : slice_(s), w_(s.shape()), self_(s.self()), rng_(seed) {}
+  Lines(const Slice& s, uint64_t seed) : slice_(s), rng_(seed) {}
 
-  uint64_t line(uint64_t n) const {
-    return (n * w_.parts + self_.part) * w_.part_slices + self_.index;
-  }
+  uint64_t line(uint64_t n) const { return slice_.own_line(n); }
 
   // One that nobody had before.
   uint64_t fresh() {
@@ -66,8 +64,6 @@ public:
 
 private:
   const Slice& slice_;
-  Shape w_;
-  Node  self_;
   Rng   rng_;
   std::unordered_set<uint64_t> used_;
 };
