@@ -2395,15 +2395,18 @@ public:
       simobject->mem_rsp_in.at(i).bind(&nc_mem_arbs_.at(i)->RspIn.at(0));
     }
 
-    // Create bank's memory arbiter
-    snprintf(sname, 100, "%s-mem_arb", simobject->name().c_str());
-    auto bank_mem_arb = MemArbiter::Create(sname, ArbiterType::RoundRobin, num_banks, config_.mem_ports);
-
-    // Connect bank's memory arbiter to non-cacheable arbiter's input port 0
+    // Create the banks' memory arbiters. Bank b leaves by port b % mem_ports, and
+    // each port arbitrates its banks on its own (VX_cache's request network).
+    const uint32_t banks_per_port = (num_banks + config_.mem_ports - 1) / config_.mem_ports;
+    const uint32_t mem_arb_delay = (num_banks > 2 || config_.mem_ports > 2) ? 1 : 0;
+    std::vector<MemArbiter::Ptr> bank_mem_arbs(config_.mem_ports);
     for (uint32_t i = 0; i < config_.mem_ports; ++i) {
-      bank_mem_arb->ReqOut.at(i).bind(&nc_mem_arbs_.at(i)->ReqIn.at(0));
-
-      nc_mem_arbs_.at(i)->RspOut.at(0).bind(&bank_mem_arb->RspIn.at(i));
+      snprintf(sname, 100, "%s-mem_arb%d", simobject->name().c_str(), i);
+      bank_mem_arbs.at(i) = MemArbiter::Create(sname, ArbiterType::RoundRobin, banks_per_port, 1,
+                                               mem_arb_delay, mem_arb_delay);
+      // to the non-cacheable arbiter's input port 0
+      bank_mem_arbs.at(i)->ReqOut.at(0).bind(&nc_mem_arbs_.at(i)->ReqIn.at(0));
+      nc_mem_arbs_.at(i)->RspOut.at(0).bind(&bank_mem_arbs.at(i)->RspIn.at(0));
     }
 
     // Create bank's core crossbar
@@ -2424,8 +2427,8 @@ public:
       banks_.at(i)->core_rsp_out.bind(&bank_core_xbar_->RspIn.at(i));
 
       // bind memory ports
-      banks_.at(i)->mem_req_out.bind(&bank_mem_arb->ReqIn.at(i));
-      bank_mem_arb->RspOut.at(i).bind(&banks_.at(i)->mem_rsp_in);
+      banks_.at(i)->mem_req_out.bind(&bank_mem_arbs.at(i % config_.mem_ports)->ReqIn.at(i / config_.mem_ports));
+      bank_mem_arbs.at(i % config_.mem_ports)->RspOut.at(i / config_.mem_ports).bind(&banks_.at(i)->mem_rsp_in);
     }
   }
 

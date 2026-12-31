@@ -44,6 +44,7 @@
 #include <bitvector.h>
 #include <fixed_vector.h>
 #include <iostream>
+#include "arbiter.h"
 #include "debug.h"
 // Synchronization quantum of the functional kernel, in cycles (e.g.
 // CONFIGS="-DSIMX_FUNCTIONAL -DSIMX_MT=8 -DSIMX_QUANTUM=100"); 1 keeps
@@ -1037,223 +1038,6 @@ inline std::ostream &operator<<(std::ostream &os, const AddrType& type) {
 
 ///////////////////////////////////////////////////////////////////////////////
 
-enum class ArbiterType {
-  Priority,
-  RoundRobin,
-  Matrix,
-  GTO
-};
-
-inline std::ostream &operator<<(std::ostream &os, const ArbiterType& type) {
-  switch (type) {
-  case ArbiterType::Priority:   os << "Priority"; break;
-  case ArbiterType::RoundRobin: os << "RoundRobin"; break;
-  case ArbiterType::Matrix:     os << "Matrix"; break;
-  case ArbiterType::GTO:        os << "GTO"; break;
-  default: assert(false);
-  }
-  return os;
-}
-
-class IArbiterImpl {
-public:
-  IArbiterImpl() {}
-  virtual ~IArbiterImpl() {}
-  virtual uint32_t grant(const BitVector<>& requests) = 0;
-  virtual uint32_t grant(const BitVector<>& requests, const BitVector<>& suppress) {
-    // Default: ignore suppress mask, subclasses may override.
-    __unused (suppress);
-    return this->grant(requests);
-  }
-  virtual void reset() = 0;
-};
-
-class PriorityArbiter : public IArbiterImpl {
-public:
-  PriorityArbiter(uint32_t size) : size_(size) {
-    this->reset();
-  }
-
-  uint32_t grant(const BitVector<>& requests) override {
-    assert(requests.size() == size_);
-    for (uint32_t i = 0; i < size_; ++i) {
-      if (requests.test(i)) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  void reset() override {
-    //--
-  }
-private:
-  uint32_t size_;
-};
-
-class RoundRobinArbiter : public IArbiterImpl {
-public:
-  RoundRobinArbiter(uint32_t size) : size_(size) {
-    this->reset();
-  }
-
-  uint32_t grant(const BitVector<>& requests) override {
-    assert(requests.size() == size_);
-    uint32_t start = (last_grant_ + 1) % size_;
-    for (uint32_t i = 0; i < size_; ++i) {
-      uint32_t idx = (start + i) % size_;
-      if (requests.test(idx)) {
-        last_grant_ = idx;
-        return idx;
-      }
-    }
-    return -1;
-  }
-
-  void reset() override {
-    last_grant_ = 0;
-  }
-
-private:
-  uint32_t size_;
-  uint32_t last_grant_;
-};
-
-class MatrixArbiter : public IArbiterImpl {
-public:
-  MatrixArbiter(uint32_t size)
-    : size_(size)
-    , priority_matrix_(size, std::vector<bool>(size)) {
-    this->reset();
-  }
-
-  uint32_t grant(const BitVector<>& requests) override {
-    assert(requests.size() == size_);
-    for (uint32_t i = 0; i < size_; ++i) {
-      if (requests[i]) {
-        // Check if this request has the highest priority by comparing it
-        bool highest_priority = true;
-        for (uint32_t j = 0; j < size_; ++j) {
-          if (requests[j] && priority_matrix_[i][j]) {
-            highest_priority = false;
-            break;
-          }
-        }
-
-        if (highest_priority) {
-          for (uint32_t j = 0; j < size_; ++j) {
-            if (i != j) {
-              priority_matrix_[i][j] = false;
-              priority_matrix_[j][i] = true;
-            }
-          }
-          return i;
-        }
-      }
-    }
-    return -1;
-  }
-
-  void reset() override {
-    for (uint32_t i = 0; i < size_; ++i) {
-      priority_matrix_[i].resize(size_);
-      for (uint32_t j = i + 1; j < size_; ++j) {
-        priority_matrix_[i][j] = true;
-      }
-    }
-  }
-
-private:
-  uint32_t size_;
-  std::vector<std::vector<bool>> priority_matrix_;
-};
-
-// The arbiter of VX_scoreboard. The last one granted wins whenever it asks. Else it
-// is round robin among up to 8 and the least recently granted among more; a win of
-// the last one granted does not move that order.
-class GTOArbiter : public IArbiterImpl {
-public:
-  GTOArbiter(uint32_t size) : size_(size) {
-    this->reset();
-  }
-
-  uint32_t grant(const BitVector<>& requests) override {
-    assert(requests.size() == size_);
-    if (last_grant_ < size_ && requests.test(last_grant_))
-      return last_grant_;
-    for (uint32_t i = 0; i < size_; ++i) {
-      uint32_t g = order_.at(i);
-      if (!requests.test(g))
-        continue;
-      if (size_ > 8) {
-        order_.erase(order_.begin() + i);
-        order_.push_back(g);
-      } else {
-        for (uint32_t j = 0; j < size_; ++j) {
-          order_.at(j) = (g + 1 + j) % size_;
-        }
-      }
-      last_grant_ = g;
-      return g;
-    }
-    return -1;
-  }
-
-  void reset() override {
-    order_.resize(size_);
-    for (uint32_t i = 0; i < size_; ++i) {
-      order_.at(i) = (size_ > 8) ? (size_ - 1 - i) : i;
-    }
-    last_grant_ = -1u;
-  }
-
-private:
-  uint32_t size_;
-  std::vector<uint32_t> order_; // who wins next, first to last
-  uint32_t last_grant_;
-};
-
-class Arbiter {
-public:
-  Arbiter(ArbiterType type = ArbiterType::Priority, uint32_t size = 0) {
-    switch (type) {
-    case ArbiterType::Priority:
-      impl_ = std::make_shared<PriorityArbiter>(size);
-      break;
-    case ArbiterType::RoundRobin:
-      impl_ = std::make_shared<RoundRobinArbiter>(size);
-      break;
-    case ArbiterType::Matrix:
-      impl_ = std::make_shared<MatrixArbiter>(size);
-      break;
-    case ArbiterType::GTO:
-      impl_ = std::make_shared<GTOArbiter>(size);
-      break;
-    default:
-      assert(false);
-    }
-  }
-
-  virtual ~Arbiter() {}
-
-  uint32_t grant(const BitVector<>& requests) {
-    return impl_->grant(requests);
-  }
-
-  uint32_t grant(const BitVector<>& requests, const BitVector<>& suppress) {
-    return impl_->grant(requests, suppress);
-  }
-
-  void reset() {
-    impl_->reset();
-  }
-
-private:
-  std::shared_ptr<IArbiterImpl> impl_;
-};
-
-///////////////////////////////////////////////////////////////////////////////
-
 // Lanes of an LSU request or response: the core's LSU lanes or the D-cache
 // channels behind them, whichever is wider.
 inline constexpr uint32_t LSU_MAX_LANES = (LSU_CHANNELS > DCACHE_CHANNELS) ? LSU_CHANNELS : DCACHE_CHANNELS;
@@ -1675,8 +1459,7 @@ public:
     , Inputs(num_inputs, this)
     , Outputs(num_outputs, this)
     , delay_(delay)
-    , lg2_num_reqs_(log2ceil((num_inputs + num_outputs - 1) / num_outputs))
-    , arbiters_(num_outputs, {type, 1u << lg2_num_reqs_})
+    , arbiter_(type, num_inputs, num_outputs)
   {
     assert(num_inputs <= 64);
     assert(num_outputs <= 64);
@@ -1705,24 +1488,20 @@ protected:
   void on_tick();
 
   uint32_t delay_;
-  uint32_t lg2_num_reqs_;
-  std::vector<Arbiter> arbiters_;
+  StreamArbiter arbiter_;
 
   friend class SimObject<TxArbiter<Type>>;
 };
 
 template <typename Type>
 void TxArbiter<Type>::on_reset() {
-  for (auto& arb : arbiters_) {
-    arb.reset();
-  }
+  arbiter_.reset();
 }
 
 template <typename Type>
 void TxArbiter<Type>::on_tick() {
   uint32_t I = Inputs.size();
   uint32_t O = Outputs.size();
-  uint32_t R = 1 << lg2_num_reqs_;
 
   // bypass mode: inputs are forwarded to outputs at bind time; this object
   // never has per-cycle work.
@@ -1731,26 +1510,15 @@ void TxArbiter<Type>::on_tick() {
     return;
   }
 
-  // process inputs
-  for (uint32_t o = 0; o < O; ++o) {
-    BitVector<> requests(R);
-    for (uint32_t r = 0; r < R; ++r) {
-      uint32_t i = o * R + r;
-      if (i >= I)
-        continue;
-      requests.set(r, !Inputs.at(i).empty());
-    }
-    if (requests.any()) {
-      uint32_t g = arbiters_.at(o).grant(requests);
-      uint32_t i = o * R + g;
-      auto& req_in = Inputs.at(i);
-      auto& req = req_in.peek();
-      if (Outputs.at(o).try_send(RspType(req, i), delay_)) {
-        DT(4, this->name() << " req" << i << "_" << o << ": " << req);
-        req_in.pop();
-      }
-    }
-  }
+  arbiter_.arbitrate(
+    [&](uint32_t i) { return !Inputs.at(i).empty(); },
+    [&](uint32_t o) { return !Outputs.at(o).full(); },
+    [&](uint32_t i, uint32_t o) {
+      auto& req = Inputs.at(i).peek();
+      DT(4, this->name() << " req" << i << "_" << o << ": " << req);
+      Outputs.at(o).send(RspType(req, i), delay_);
+      Inputs.at(i).pop();
+    });
 
   // sleep when no input holds a queued or in-flight request; any reserve()
   // toward an input channel re-arms the tick.
@@ -2021,11 +1789,11 @@ public:
       }
       for (uint32_t o = 0; o < num_outputs; ++o) {
         arbiter_->Outputs.at(o).bind(&ReqOut.at(o),
-          [lg2_num_reqs = lg2_num_reqs_](const typename ReqArb::RspType& arb_rsp) {
+          [lg2_num_reqs = lg2_num_reqs_, num_outputs](const typename ReqArb::RspType& arb_rsp) {
             Req req(arb_rsp.data);
             if (lg2_num_reqs != 0) {
-              uint32_t r = arb_rsp.input & ((1 << lg2_num_reqs) - 1);
-              req.tag = (req.tag << lg2_num_reqs) | r;
+              uint32_t row = arb_rsp.input / num_outputs;
+              req.tag = (req.tag << lg2_num_reqs) | row;
             }
             return req;
           });
@@ -2088,7 +1856,7 @@ void TxRxArbiter<Req, Rsp>::on_tick() {
         r = rsp.tag & (R-1);
         out_rsp.tag = rsp.tag >> lg2_num_reqs_;
       }
-      uint32_t i = o * R + r;
+      uint32_t i = r * O + o;
       if (RspOut.at(i).try_send(out_rsp, rsp_delay_)) {
         DT(4, this->name() << " rsp" << o << "_" << i << ": " << out_rsp);
         rsp_in.pop();

@@ -233,21 +233,24 @@ public:
 #if defined(VX_CFG_EXT_OM_ENABLE) || defined(VX_CFG_EXT_RASTER_ENABLE)
     constexpr uint32_t kL2Rows = 1
         + VX_CFG_EXT_OM_ENABLED + VX_CFG_EXT_RASTER_ENABLED;
-    snprintf(sname, 100, "%s-l2arb", name.c_str());
-    auto l2arb = MemArbiter::Create(sname, ArbiterType::Priority,
-                                    kL2Rows * VX_CFG_L2_DEMAND_REQS, VX_CFG_L2_DEMAND_REQS);
+    constexpr uint32_t kL2ArbDelay = (kL2Rows * VX_CFG_L2_DEMAND_REQS > 2) ? 1 : 0;
+    std::vector<MemArbiter::Ptr> l2arbs(VX_CFG_L2_DEMAND_REQS);
+    for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
+      snprintf(sname, 100, "%s-l2arb%d", name.c_str(), i);
+      l2arbs.at(i) = MemArbiter::Create(sname, ArbiterType::Priority, kL2Rows, 1, kL2ArbDelay, kL2ArbDelay);
+    }
     // sockets → row 0
     for (uint32_t i = 0; i < sockets_per_cluster; ++i) {
       for (uint32_t j = 0; j < VX_CFG_L1_MEM_PORTS; ++j) {
         uint32_t port = i * VX_CFG_L1_MEM_PORTS + j;
-        sockets_.at(i)->mem_req_out.at(j).bind(&l2arb->ReqIn.at(kL2Rows * port + 0));
-        l2arb->RspOut.at(kL2Rows * port + 0).bind(&sockets_.at(i)->mem_rsp_in.at(j));
+        sockets_.at(i)->mem_req_out.at(j).bind(&l2arbs.at(port)->ReqIn.at(0));
+        l2arbs.at(port)->RspOut.at(0).bind(&sockets_.at(i)->mem_rsp_in.at(j));
       }
     }
     // L2 arb outputs → l2cache (after all rows are bound).
     for (uint32_t i = 0; i < VX_CFG_L2_DEMAND_REQS; ++i) {
-      bind_l2_req(l2arb->ReqOut.at(i), i);
-      l2_rsp_out(i).bind(&l2arb->RspIn.at(i));
+      bind_l2_req(l2arbs.at(i)->ReqOut.at(0), i);
+      l2_rsp_out(i).bind(&l2arbs.at(i)->RspIn.at(0));
     }
 #else
     // No cluster-resident gfx caches: direct sockets → L2.
@@ -325,8 +328,8 @@ public:
     // ocache memory side → l2arb.
     constexpr uint32_t kOmRow = 1;
     for (uint32_t i = 0; i < kOcacheMemPorts; ++i) {
-      ocache->mem_req_out.at(i).bind(&l2arb->ReqIn.at(kL2Rows * i + kOmRow));
-      l2arb->RspOut.at(kL2Rows * i + kOmRow).bind(&ocache->mem_rsp_in.at(i));
+      ocache->mem_req_out.at(i).bind(&l2arbs.at(i)->ReqIn.at(kOmRow));
+      l2arbs.at(i)->RspOut.at(kOmRow).bind(&ocache->mem_rsp_in.at(i));
     }
 
     // Per-core SFU.om_req_out (OmUnit decodes onto it) → OmCore::om_req_in[cid],
@@ -390,8 +393,8 @@ public:
     // rcache memory side → l2arb.
     constexpr uint32_t kRasterRow = 1 + VX_CFG_EXT_OM_ENABLED;
     for (uint32_t i = 0; i < kRcacheMemPorts; ++i) {
-      rcache->mem_req_out.at(i).bind(&l2arb->ReqIn.at(kL2Rows * i + kRasterRow));
-      l2arb->RspOut.at(kL2Rows * i + kRasterRow).bind(&rcache->mem_rsp_in.at(i));
+      rcache->mem_req_out.at(i).bind(&l2arbs.at(i)->ReqIn.at(kRasterRow));
+      l2arbs.at(i)->RspOut.at(kRasterRow).bind(&rcache->mem_rsp_in.at(i));
     }
 
     // Cluster-level RasterBus arbiter: NUM_CORES_PER_CLUSTER inputs (one per

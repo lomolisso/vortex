@@ -43,6 +43,7 @@ all:
 	$(MAKE) -C cp_dma
 	$(MAKE) -C stream_arb
 	$(MAKE) -C stream_arb_fair
+	$(MAKE) -C stream_arb_model
 	$(MAKE) -C cp_core
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) &&) true
 	$(MAKE) -C fma_unit
@@ -86,6 +87,7 @@ run:
 	$(MAKE) -C cp_dma run
 	$(MAKE) -C stream_arb run
 	$(MAKE) -C stream_arb_fair run
+	$(MAKE) -C stream_arb_model run
 	$(MAKE) -C cp_core run
 	$(foreach u,$(NOC_UNITS),$(MAKE) -C $(u) run &&) true
 	$(MAKE) -C fma_unit run
@@ -987,6 +989,7 @@ clean:
 	$(MAKE) -C stream_arb clean
 	$(MAKE) -C serial_muldiv clean
 	$(MAKE) -C stream_arb_fair clean
+	$(MAKE) -C stream_arb_model clean
 	$(MAKE) -C serial_div_shapes clean
 	$(MAKE) -C fpu_rand clean
 	$(MAKE) -C fcvt_x86 clean

@@ -117,7 +117,7 @@ public:
 
     // create operands
     for (uint32_t iw = 0; iw < VX_CFG_ISSUE_WIDTH; ++iw) {
-      ibuffer_arbs_.at(iw) = Arbiter(ArbiterType::GTO, PER_ISSUE_WARPS); // copies would share one state
+      ibuffer_arbs_.at(iw) = Arbiter(ArbiterType::GTO, PER_ISSUE_WARPS);
       snprintf(sname, 100, "%s-operand%d", name.c_str(), iw);
       operands_.at(iw) = Operands::Create(sname, simobject_);
     }
@@ -721,7 +721,7 @@ public:
 
       if (ready_set.any()) {
         // select one instruction from ready set
-        auto w = ibuffer_arbs_.at(iw).grant(ready_set);
+        auto w = ibuffer_arbs_.at(iw).choose(ready_set);
         uint32_t wid = w * VX_CFG_ISSUE_WIDTH + iw;
         auto& ibuffer = ibuffers_.at(wid);
         auto trace = ibuffer->peek();
@@ -732,6 +732,7 @@ public:
 
         // to operand stage
         if (operands_.at(iw)->Input.try_send(uop_trace)) {
+          ibuffer_arbs_.at(iw).accept(w);
           // capture register operands at issue (Operands owns regfile)
           operands_.at(iw)->fetch_operands(uop_trace);
           // spend a dispatch credit for the target FU

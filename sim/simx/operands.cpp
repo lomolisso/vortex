@@ -143,10 +143,11 @@ void Operands::on_tick() {
     requests.set(i, owner < 0 || owner == (int)i);
   }
   if (requests.any()) {
-    uint32_t i = merge_arb_.grant(requests);
+    uint32_t i = merge_arb_.choose(requests);
     auto& collected = opc_units_.at(i)->Output;
     auto trace = collected.peek();
     if (this->Output.try_send(trace)) {
+      merge_arb_.accept(i);
       bool first = trace->instr_ptr->get_fu_lock();
       bool last = trace->instr_ptr->get_fu_unlock();
       if (first != last) {
