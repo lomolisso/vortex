@@ -59,6 +59,7 @@ private:
 	uint32_t num_blocks_;
 	uint32_t num_packets_;
 	uint32_t batch_idx_;
+	uint32_t last_batch_; // the batch chosen last; reset: the last one
 	std::vector<int> block_pids_;
 	std::vector<uint8_t> released_;
 

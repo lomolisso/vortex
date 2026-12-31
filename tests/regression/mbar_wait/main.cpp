@@ -376,6 +376,11 @@ int main(int argc, char** argv) {
       want[OBJ_MANY + j] = after_phases(rounds);
   } else {
     want[OBJ_BAR] = after_phases(mode == MODE_SLEEP ? 1 : rounds);
+    for (uint32_t j = 0; mode == MODE_MIXED && j < MAX_OBJS; ++j) {
+      // Lanes 1 + j, 1 + j + MAX_OBJS, .. of the arriver's warp.
+      const uint32_t lanes_on = ((uint32_t)nt - 1 + MAX_OBJS - 1 - j) / MAX_OBJS;
+      want[OBJ_MANY + j] = after_phases(rounds * lanes_on);
+    }
   }
   for (uint32_t i = 0; i < NUM_OBJS; ++i) {
     if (words[i] == want[i])

@@ -95,6 +95,8 @@ INL void ctx_init(Ctx& x, const mbar_arg_t* arg) {
   if (x.tid == 0) {
     for (uint32_t i = 0; i < NUM_OBJS; ++i)
       vx_mbar_init(x.lm + i, 1);
+    for (uint32_t i = 0; i < STEP_WORDS; ++i)
+      reinterpret_cast<volatile uint64_t*>(x.lm)[LM_STEP + i] = 1;
     reinterpret_cast<volatile uint64_t*>(x.lm)[LM_DONE] = 0;
   }
 }
@@ -171,6 +173,10 @@ INL bool poll(Ctx& x, uint64_t* obj, uint32_t ph, uint32_t round, bool one_obj,
       x.minfalse = dt;
   } else if (raw ? !*raw : dt >= kSlept) {
     ++x.slept;
+    // A wake-up that was lost: the try_wait ran into its limit, and the
+    // test_wait after it read the phase that had completed long before.
+    if (raw && dt >= kLimit)
+      ++x.timeouts;
   }
   return done;
 }
@@ -217,6 +223,47 @@ INL void arrive(Ctx& x, uint32_t obj, uint32_t round, uint32_t delay) {
     }
   }
 }
+
+// mixed: the arrive of round `round`, delayed by a time that differs from round to
+// round in single cycles. The bank updates one word for one lane at a time, so an
+// atomic in which lanes 0..k share a word takes a cycle more per k, whatever
+// the other warps fetch meanwhile. The first atomic, on one word for all lanes,
+// lasts until the second and the arrive are in the instruction buffer; from
+// there each waits only for the result of the one before. Hence no branch
+// between them: every lane arrives, lane 0 on `obj` and the others on objects
+// nobody waits on. The words hold 1 and stay 1, which is the arrive's count.
+struct StepArrive {
+  uint64_t *obj, *all, *some;
+
+  INL StepArrive(const Ctx& x, uint32_t round) {
+    // The number of values is odd, so each meets every one of the waiters' 8 offsets.
+    const uint32_t k = (round * 11) % ((x.nt - 1) | 1);
+    all  = x.lm + LM_STEP;
+    some = all + (x.lane <= k ? 0 : x.lane % STEP_WORDS);
+    obj  = x.lm + (x.lane == 0 ? OBJ_BAR : OBJ_MANY + (x.lane - 1) % MAX_OBJS);
+  }
+
+  INL void operator()(Ctx& x, uint32_t round, uint32_t delay) const {
+    idle(delay);
+    if (x.lane == 0) {
+      x.data[OBJ_BAR] = tag(round, OBJ_BAR);
+      const uint64_t lag = vx_rdcycle() - x.met;
+      if (lag < x.lagmin)
+        x.lagmin = lag;
+    }
+    uint64_t n, old;
+    __asm__ volatile ("amoor.d %0, %2, (%3)\n"
+                      "amoor.d %0, %0, (%4)\n"
+                      ".insn r %6, 0, 0, %1, %5, %0\n"
+                      : "=&r"(n), "=&r"(old)
+                      : "r"((uint64_t)1), "r"(all), "r"(some), "r"(obj), "i"(RISCV_CUSTOM2)
+                      : "memory");
+    const uint64_t z = zero_after(old);
+    const uint64_t lag = vx_rdcycle() + z - x.met;
+    if (lag > x.lagmax)
+      x.lagmax = lag;
+  }
+};
 
 // The workers meet, then release the streamers; everyone meets, then thread 0
 // copies the objects out.
@@ -369,7 +416,9 @@ __kernel void many_k(mbar_arg_t* __UNIFORM__ arg) {
 // the whole warp read the phase incomplete, one less when it read it
 // complete, plus an offset that sweeps eight nops around that point. Until the
 // first complete read the steps are eight nops, so that a late arrive is reached
-// within a few rounds. Lane 0
+// within a few rounds. A nop moves the poll by a whole turn of the warps at the
+// fetch, more than the few cycles between a warp's packets, so StepArrive
+// moves the arrive through such a turn cycle by cycle. Lane 0
 // counts the phases whose first poll split the warp. The arrive wakes the
 // warp, so the poll returns true in every lane.
 __kernel void mixed_k(mbar_arg_t* __UNIFORM__ arg) {
@@ -383,9 +432,10 @@ __kernel void mixed_k(mbar_arg_t* __UNIFORM__ arg) {
     int32_t center = 0, step = 8;
     const uint64_t t0 = vx_rdcycle();
     for (uint32_t r = 0; r < arg->rounds; ++r) {
+      const StepArrive step_arrive(x, r);
       x.meet();
       if (x.ww == 0) {
-        arrive(x, OBJ_BAR, r, arg->delay);
+        step_arrive(x, r, arg->delay);
         bar.wait_parity(r & 1);
       } else {
         int32_t skew = center + (int32_t)(r % 8) - 4;

@@ -237,6 +237,7 @@ private:
   WarpMask stalled_warps_;       // registered (current) state read by schedule()
   WarpMask stalled_warps_next_;  // next-state written by suspend()/resume()
   uint32_t ipdom_size_;
+  uint32_t last_scheduled_;      // warp the last pick took; reset: the last warp
   wspawn_t wspawn_;
   uint32_t mpm_class_;
 

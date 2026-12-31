@@ -29,7 +29,7 @@ typedef struct {
 #define ERR_FIRST    1   // 1 + round of the first failed check, 0 if none
 #define ERR_WHAT     2   // CHK_* code of the first failed check
 #define ERR_CALLS    3   // wait calls (try_wait or test_wait polls)
-#define ERR_TIMEOUTS 4   // try_wait false after at least the time limit
+#define ERR_TIMEOUTS 4   // try_wait false after at least the time limit (mixed: the bank's answer)
 #define ERR_EARLY    5   // try_wait false in less than the time limit (lanes on several objects)
 #define ERR_MINFALSE 6   // fewest cycles a false try_wait took, ~0 if none
 #define ERR_MIXED    7   // lane 0: rounds whose first try_wait split the warp's lanes
@@ -48,12 +48,14 @@ typedef struct {
 // Doubleword indexes in the block's local memory.
 #define OBJ_BAR    0    // late, sleep, mixed: the phase barrier, one arrival per phase
 #define OBJ_NEVER  1    // an object nobody arrives on
-#define OBJ_MANY   2    // many: MAX_OBJS objects
+#define OBJ_MANY   2    // many: MAX_OBJS objects; mixed: the arriver's other lanes arrive on them
 #define MAX_OBJS   16
+#define STEP_WORDS 16   // consecutive doublewords an atomic of so many lanes updates in one pass
 #define NUM_OBJS   (OBJ_MANY + MAX_OBJS)
 #define LM_DONE    NUM_OBJS   // the streamers stop once the workers set it
 #define LM_DATA    (NUM_OBJS + 2)   // one tag per object, stored before each arrive
-#define LM_TILES   (LM_DATA + NUM_OBJS)
+#define LM_STEP    (LM_DATA + NUM_OBJS)   // mixed: STEP_WORDS ones, the arriver's atomics
+#define LM_TILES   (LM_STEP + STEP_WORDS)
 
 // mixed: the longest delay of a waiter warp's first poll, in nops, and the
 // test_waits it sends ahead of that poll.

@@ -87,28 +87,31 @@ module VX_lane_dispatch import VX_gpu_pkg::*; #(
 
     if (BATCH_COUNT != 1) begin : g_batch_idx
         wire [BATCH_COUNT_W-1:0] batch_idx_n;
+        wire batch_valid_n;
         wire [BATCH_COUNT-1:0] valid_batches;
         for (genvar i = 0; i < BATCH_COUNT; ++i) begin : g_valid_batches
             assign valid_batches[i] = | dispatch_valid[i * BLOCK_SIZE +: BLOCK_SIZE];
         end
 
+        // The batches take turns: in a fixed order, instructions of several packets
+        // from the first slices would keep the unit from the others.
         VX_generic_arbiter #(
             .NUM_REQS    (BATCH_COUNT),
-            .TYPE        ("P")
+            .TYPE        ("R")
         ) batch_sel (
             .clk          (clk),
             .reset        (reset),
             .requests     (valid_batches),
             .grant_index  (batch_idx_n),
             `UNUSED_PIN (grant_onehot),
-            `UNUSED_PIN (grant_valid),
+            .grant_valid  (batch_valid_n),
             .grant_ready  (batch_done)
         );
 
         always @(posedge clk) begin
             if (reset) begin
                 batch_idx <= '0;
-            end else if (batch_done) begin
+            end else if (batch_done && batch_valid_n) begin
                 batch_idx <= batch_idx_n;
             end
         end

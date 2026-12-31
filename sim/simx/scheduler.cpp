@@ -95,6 +95,7 @@ void Scheduler::on_reset() {
   stalled_warps_.reset();
   stalled_warps_next_.reset();
   active_warps_.reset();
+  last_scheduled_ = VX_CFG_NUM_WARPS - 1;
   // Sequencers live on Core now; Core::on_reset() resets them.
   wspawn_.valid = false;
 
@@ -239,10 +240,13 @@ instr_trace_t* Scheduler::schedule(const WarpMask& warp_mask) {
     this->resume(0);
   }
 
-  // pick next ready warp
-  for (size_t wid = 0, nw = VX_CFG_NUM_WARPS; wid < nw; ++wid) {
+  // Pick the next ready warp after the last one taken: with a fixed order, a few
+  // low warps in a loop take every fetch, also when they wait for a higher one.
+  for (uint32_t k = 1, nw = VX_CFG_NUM_WARPS; k <= nw; ++k) {
+    const uint32_t wid = (last_scheduled_ + k) % nw;
     if (active_warps_.test(wid) && !stalled_warps_.test(wid) && warp_mask.test(wid)) {
       scheduled_warp = wid;
+      last_scheduled_ = wid;
       break;
     }
   }

@@ -614,13 +614,18 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     // one may be waiting for (the tensor unit's fetch engine).
     wire [`VX_CFG_NUM_WARPS-1:0] schedule_warps = ready_warps & ~ibuf_full;
 
-    VX_priority_encoder #(
-        .N (`VX_CFG_NUM_WARPS)
+    // The next ready warp after the last one taken: with a fixed order, a few low
+    // warps in a loop take every fetch, also when they wait for a higher one.
+    VX_rr_arbiter #(
+        .NUM_REQS (`VX_CFG_NUM_WARPS)
     ) wid_select (
-        .data_in   (schedule_warps),
-        .index_out (schedule_wid),
-        .valid_out (schedule_valid),
-        .onehot_out(schedule_onehot)
+        .clk          (clk),
+        .reset        (reset),
+        .requests     (schedule_warps),
+        .grant_index  (schedule_wid),
+        .grant_onehot (schedule_onehot),
+        .grant_valid  (schedule_valid),
+        .grant_ready  (schedule_ready)
     );
 
     wire [`VX_CFG_NUM_WARPS-1:0][(`VX_CFG_NUM_THREADS + PC_BITS)-1:0] schedule_data;

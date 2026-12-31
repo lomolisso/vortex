@@ -29,6 +29,7 @@ Dispatcher::Dispatcher(const SimContext& ctx, const char* name, Core* core, uint
   , num_blocks_(VX_CFG_ISSUE_WIDTH / block_size)
   , num_packets_(VX_CFG_NUM_THREADS / num_lanes)
   , batch_idx_(0)
+  , last_batch_(num_blocks_ - 1)
   , block_pids_(block_size, 0)
   , released_(VX_CFG_ISSUE_WIDTH, 0)
 {}
@@ -38,6 +39,7 @@ Dispatcher::~Dispatcher() {}
 void Dispatcher::on_reset() {
   this->tick_wake();
   batch_idx_ = 0;
+  last_batch_ = num_blocks_ - 1;
   for (auto& bp : block_pids_) {
     bp = 0;
   }
@@ -74,13 +76,16 @@ bool Dispatcher::is_issued(const instr_trace_t* trace, uint32_t pid) const {
 }
 
 void Dispatcher::on_tick() {
-  // The next batch: the lowest one with an instruction, looked up before this
-  // cycle's pops as the RTL's arbiter does; without any it is the last batch.
-  uint32_t next_batch = num_blocks_ - 1;
-  for (uint32_t i = 0; i < Inputs.size(); ++i) {
-    if (!Inputs.at(i).empty()) {
-      next_batch = i / block_size_;
-      break;
+  // The next batch: the first one with an instruction after the last one taken,
+  // looked up before this cycle's pops as the RTL's arbiter does.
+  uint32_t next_batch = num_blocks_;
+  for (uint32_t k = 1; k <= num_blocks_ && next_batch == num_blocks_; ++k) {
+    const uint32_t batch = (last_batch_ + k) % num_blocks_;
+    for (uint32_t b = 0; b < block_size_; ++b) {
+      if (!Inputs.at(batch * block_size_ + b).empty()) {
+        next_batch = batch;
+        break;
+      }
     }
   }
 
@@ -169,7 +174,10 @@ void Dispatcher::on_tick() {
 
   // advance to next batch once all blocks in the current batch have been processed
   if (block_sent == block_size_) {
-    batch_idx_ = next_batch;
+    if (next_batch != num_blocks_) {
+      batch_idx_ = next_batch;
+      last_batch_ = next_batch;
+    }
     for (auto& bp : block_pids_) {
       bp = 0;
     }
@@ -177,7 +185,6 @@ void Dispatcher::on_tick() {
       if (input.size() != 0)
         return;
     }
-    if (batch_idx_ == num_blocks_ - 1) // where it rests without input
-      this->tick_sleep();
+    this->tick_sleep();
   }
 };

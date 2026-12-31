@@ -137,7 +137,7 @@ module VX_fetch import VX_gpu_pkg::*; #(
     // NOTE: do NOT gate on inflight/BUF_32HI here — the scheduler stalls a warp
     // from schedule until decode, so it never re-presents an in-flight or
     // mid-straddle warp on its own; de-asserting ready for such a warp would
-    // instead wedge the (non-rotating) scheduler on it. One-outstanding is thus
+    // instead wedge the scheduler's output on it. One-outstanding is thus
     // enforced by the scheduler's stall, not by this suppression.
     wire sched_req_valid = schedule_if.valid && ~sched_buffered;
 
