@@ -8,7 +8,9 @@
 // at the same time: an operation of one warp must never be counted for another.
 
 #define NX 0x01
+#define OF 0x04
 #define DZ 0x08
+#define NV 0x10
 
 static inline __attribute__((always_inline)) float f32(uint32_t x) {
   float f;
@@ -34,6 +36,10 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
   // only the first thread divides by zero, only the last one is inexact
   float den  = (tid == 0) ? zero : one;
   float add  = (tid == nt - 1) ? tiny : zero;
+  float neg  = (tid == nt / 2) ? f32(0xbf800000) : one;  // whose square root is invalid
+  float big  = f32(0x7f000000);                  // its square overflows
+
+  float snan = f32(0x7f800001);
 
   uint32_t bad = 0, runs = 0, info = 0;
   uint32_t h = warp * 0x9e3779b9u + 12345;       // the same in every thread of the warp
@@ -118,6 +124,81 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
         got = exp;
       }
       __asm__ volatile("csrwi frm, 0");
+    } break;
+    case FO_FLAGS_CHAIN: {
+      // each flag comes from another operation: the slowest first, and only the fast ones are inexact
+      __asm__ volatile(
+        "csrwi fflags, 0\n\t"
+        "fdiv.s ft0, %1, %2, rne\n\t"
+        "fsqrt.s ft1, %3, rne\n\t"
+        "fdiv.s ft2, %1, %1, rne\n\t"
+        "fmul.s ft3, %4, %4, rne\n\t"
+        "fadd.s ft4, %1, %5, rne\n\t"
+        "fadd.s ft5, %1, %1, rne\n\t"
+        "csrr %0, fflags\n\t"
+        : "=&r"(got) : "f"(one), "f"(den), "f"(neg), "f"(big), "f"(add)
+        : "ft0", "ft1", "ft2", "ft3", "ft4", "ft5");
+      exp = NV | DZ | OF | NX;
+    } break;
+    case FO_FRM_CHAIN: {
+      // 1/3 ends in 1 rounded to nearest and in 0 rounded to zero
+      long a, b;
+      __asm__ volatile(
+        "csrwi frm, 0\n\t"
+        "fdiv.s ft0, %3, %4, dyn\n\t"
+        "fdiv.s ft1, %3, %4, dyn\n\t"
+        "fdiv.s ft2, %3, %4, dyn\n\t"
+        "fdiv.s ft3, %3, %4, dyn\n\t"
+        "csrwi frm, 1\n\t"
+        "fdiv.s ft4, %3, %4, dyn\n\t"
+        "fdiv.s ft5, %3, %4, dyn\n\t"
+        "fdiv.s ft6, %3, %4, dyn\n\t"
+        "fdiv.s ft7, %3, %4, dyn\n\t"
+        "csrwi frm, 0\n\t"
+        "fdiv.s ft8, %3, %4, dyn\n\t"
+        "fmv.x.w %0, ft0\n\t"
+        "andi %0, %0, 1\n\t"
+        "fmv.x.w %1, ft1\n\t"
+        "andi %1, %1, 1\n\t"
+        "add %0, %0, %1\n\t"
+        "fmv.x.w %1, ft2\n\t"
+        "andi %1, %1, 1\n\t"
+        "add %0, %0, %1\n\t"
+        "fmv.x.w %1, ft3\n\t"
+        "andi %1, %1, 1\n\t"
+        "add %0, %0, %1\n\t"
+        "fmv.x.w %1, ft4\n\t"
+        "fmv.x.w %2, ft5\n\t"
+        "or %1, %1, %2\n\t"
+        "fmv.x.w %2, ft6\n\t"
+        "or %1, %1, %2\n\t"
+        "fmv.x.w %2, ft7\n\t"
+        "or %1, %1, %2\n\t"
+        "andi %1, %1, 1\n\t"
+        "fmv.x.w %2, ft8\n\t"
+        "andi %2, %2, 1\n\t"
+        : "=&r"(got), "=&r"(a), "=&r"(b) : "f"(one), "f"(three)
+        : "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "ft8");
+      got = (got << 8) | (a << 4) | b;
+      exp = 0x401;
+    } break;
+    case FO_FLAGS_FAST: {
+      // comparing a signalling NaN is invalid; the accesses read DZ, NV and nothing
+      long f2, f3;
+      __asm__ volatile(
+        "csrwi fflags, 0\n\t"
+        "fdiv.s ft0, %3, %4, rne\n\t"
+        "csrrwi %0, fflags, 0\n\t"
+        "feq.s t0, %5, %3\n\t"
+        "feq.s t1, %5, %3\n\t"
+        "csrrwi %1, fflags, 0\n\t"
+        "csrr %2, fflags\n\t"
+        "feq.s t0, %5, %3\n\t"
+        "feq.s t1, %5, %3\n\t"
+        : "=&r"(got), "=&r"(f2), "=&r"(f3) : "f"(one), "f"(den), "f"(snan)
+        : "ft0", "t0", "t1");
+      got = (got << 10) | (f2 << 5) | f3;
+      exp = (DZ << 10) | (NV << 5);
     } break;
     default: {
       float r;

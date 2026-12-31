@@ -231,9 +231,10 @@ module VX_fpu_unit import VX_gpu_pkg::*, VX_fpu_pkg::*; #(
         fflags_t fpu_rsp_fflags_q;
 
         if (PID_BITS != 0) begin : g_fflags_pid
-            // The packets of several warps interleave, and so do a warp's operations
-            // without flags: each warp gathers its own, from flag-raising packets only.
-            // The scoreboard keeps a warp's flag-raising operations apart.
+            // The packets of several warps interleave, and so do a warp's operations:
+            // each warp gathers its own, from flag-raising packets only. Whichever of its
+            // operations ends first takes along what is gathered: a reader of the flags
+            // waits for all of them.
             fflags_t [`VX_CFG_NUM_WARPS-1:0] fpu_rsp_fflags_r;
             always @(posedge clk) begin
                 if (reset) begin

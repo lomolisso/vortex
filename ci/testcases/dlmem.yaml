@@ -2137,8 +2137,7 @@ tests:
     configs+: "-DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_A_ENABLE"
     args: "-m bar -o amo -d 0 -r 100 -b 8 -w 0"
   # The barrier's CTA fence waits for the producer's global X load (gld), and
-  # with tensor metadata (-f) for a double divide in flight, as XREG_0 is
-  # also the fflags bit.
+  # with tensor metadata (-f) for a double divide in flight.
   - id: parity-lmem-bar-order-gld
     check: model_parity
     app: lmem_bar_order

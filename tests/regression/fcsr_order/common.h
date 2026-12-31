@@ -12,6 +12,9 @@ enum {
   FO_BARRIER,        // flags of ops issued before a barrier, read after it
   FO_LAST_THREAD,    // a CSR write takes the highest active thread's value
   FO_FCSR,           // fcsr writes both fields and reads both back
+  FO_FLAGS_CHAIN,    // a flags read right behind ops of falling latency, all in flight at once
+  FO_FRM_CHAIN,      // divides that still queue when the rounding mode changes behind them
+  FO_FLAGS_FAST,     // a flags swap and a flags read with the shortest flag-raising ops right behind them
   FO_NUM_CASES,
 };
 

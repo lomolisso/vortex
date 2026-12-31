@@ -39,3 +39,12 @@ tests:
   app: fcsr_order
   args: "-n 50"
   configs: -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_FPU_LANES=8
+# All warps of an SM: only here do enough slow operations overlap to show a flag
+# read that does not wait for the last of them.
+- id: fcsr_order-sm
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: fcsr_order
+  args: "-n 200"
+  shape: {cores: 1, warps: 32, threads: 32}
+  configs: -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_NUM_FPU_LANES=16

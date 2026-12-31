@@ -627,13 +627,13 @@ module VX_decode import
                     op_args.csr.addr = u_12;
                     op_args.csr.use_imm = funct3[2];
                     op_args.csr.imm5 = rs1;
-                    // Every flag-raising FP op of the warp holds XREG_0, and each op with a
-                    // dynamic rounding mode is one of them. A frm write waits for them, as
+                    // Every flag-raising FP op of the warp adds to XREG_ACC, and each op with
+                    // a dynamic rounding mode is one of them. A frm write waits for them, as
                     // they read frm at the FPU's input; a flags access waits for the older
                     // ones and holds off the younger ones.
-                    rd_xregs[XREG_0] = is_csr_fcsr || is_csr_fflags || (csr_write && is_csr_frm);
+                    rd_xregs[XREG_ACC] = is_csr_fcsr || is_csr_fflags || (csr_write && is_csr_frm);
                     rd_xregs[XREG_1]    = is_csr_fcsr || is_csr_frm;
-                    wr_xregs[XREG_0] = is_csr_fcsr || is_csr_fflags;
+                    wr_xregs[XREG_ACC] = is_csr_fcsr || is_csr_fflags;
                     wr_xregs[XREG_1]    = csr_write && (is_csr_fcsr || is_csr_frm);
                     `USED_IREG (rd);
                     `USED_REG (REG_TYPE_I, rs1, ~funct3[2]);
@@ -697,7 +697,7 @@ module VX_decode import
 
                 // track FCSR dependencies
                 rd_xregs[XREG_1] = frm_is_dyn;
-                wr_xregs[XREG_0] = 1'b1;
+                wr_xregs[XREG_ACC] = 1'b1;
 
                 `USED_FREG (rd);
                 `USED_FREG (rs1);
@@ -710,7 +710,7 @@ module VX_decode import
                 op_args.fpu.fmt[0] = funct2[0]; // float/double
                 op_args.fpu.fmt[1] = rs2[1]; // CVT W/L
                 // Most FP operations may set exception flags
-                wr_xregs[XREG_0] = 1'b1;
+                wr_xregs[XREG_ACC] = 1'b1;
                 case (funct5)
                     5'b00000, // FADD
                     5'b00001, // FSUB
@@ -727,7 +727,7 @@ module VX_decode import
                         // NCP: FSGNJ=0, FSGNJN=1, FSGNJX=2
                         op_type = INST_OP_BITS'(INST_FPU_MISC);
                         op_args.fpu.frm = INST_FRM_BITS'(funct3[1:0]);
-                        wr_xregs[XREG_0] = 1'b0;
+                        wr_xregs[XREG_ACC] = 1'b0;
                         `USED_FREG (rd);
                         `USED_FREG (rs1);
                         `USED_FREG (rs2);
@@ -795,7 +795,7 @@ module VX_decode import
                             op_type = INST_OP_BITS'(INST_FPU_MISC);
                             op_args.fpu.frm = INST_FRM_BITS'(4);
                         end
-                        wr_xregs[XREG_0] = 1'b0;
+                        wr_xregs[XREG_ACC] = 1'b0;
                         `USED_IREG (rd);
                         `USED_FREG (rs1);
                     end
@@ -803,7 +803,7 @@ module VX_decode import
                         // NCP: FMV.W.X=5
                         op_type = INST_OP_BITS'(INST_FPU_MISC);
                         op_args.fpu.frm = INST_FRM_BITS'(5);
-                        wr_xregs[XREG_0] = 1'b0;
+                        wr_xregs[XREG_ACC] = 1'b0;
                         `USED_FREG (rd);
                         `USED_IREG (rs1);
                     end

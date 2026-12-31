@@ -448,9 +448,10 @@ VX_CFG_FPU_TYPE = "expr: ('STD' if $ASIC else 'DSP') if $SYNTHESIS else ('DPI' i
 
 VX_CFG_NUM_FPU_LANES = "expr: $VX_CFG_SIMD_WIDTH"
 VX_CFG_NUM_FPU_BLOCKS = "expr: $VX_CFG_ISSUE_WIDTH"
-# Tag store: operations between issue and write-back. Six keep the divide units busy
-# (STD: 32 cycles and the pipeline registers, one start every 8), so the next power of two.
-VX_CFG_FPU_QUEUE_SIZE = "expr: 8 * ($VX_CFG_SIMD_WIDTH // $VX_CFG_NUM_FPU_LANES)"
+# Tag store: operations between issue and write-back, in flip-flops. A multiply-add
+# occupies its entry for 14 cycles, so 16 let one start every cycle; the divide units
+# need six (STD: 32 cycles and the pipeline registers, one start every 8).
+VX_CFG_FPU_QUEUE_SIZE = "expr: 16 * ($VX_CFG_SIMD_WIDTH // $VX_CFG_NUM_FPU_LANES)"
 # Map the soft FPU (STD) mantissa multipliers onto DSP48: on for FPGA synth, off
 # for ASIC/sim (mirrors VX_CFG_TCU_USE_DSP). Single source of truth.
 VX_CFG_FPU_USE_DSP = "expr: 1 if ($SYNTHESIS and not $ASIC) else 0"

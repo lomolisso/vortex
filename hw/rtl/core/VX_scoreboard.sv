@@ -51,7 +51,12 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     localparam IN_DATAW  = $bits(ibuffer_t);
     localparam OUT_DATAW = $bits(scoreboard_t) - ISSUE_WIS_W;
     localparam OUT_BUF   = 3; // Use skid buffer (SIZE=2, OUT_REG=1)
-    localparam [NUM_XREGS-1:0] XREGS_NO_UR = ~(NUM_XREGS'(1) << XREG_UR);
+    // The special registers with one in-use bit.
+    localparam [NUM_XREGS-1:0] XREGS_BUSY_BIT = ~((NUM_XREGS'(1) << XREG_UR) | (NUM_XREGS'(1) << XREG_ACC));
+    // Writers of XREG_ACC in flight per warp. They have different destination
+    // registers, so the limit is only met by a run of writes to x0.
+    localparam ACC_BITS = 6;
+    localparam [ACC_BITS-1:0] ACC_LIMIT = '1 - ACC_BITS'(1);
 
     // A quad source covers UR[idx..idx+3].
     function automatic logic [UREG_COUNT-1:0] ur_bits(input logic [NUM_REGS_BITS-1:0] idx, input logic quad);
@@ -147,9 +152,9 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
         wire [NUM_OPDS-1:0] stg_used_rs = {staging_if[w].data.used_rs, staging_if[w].data.wb};
 
         // Special-register dependency masks
-        // wr_xregs[XREG_UR] marks rd as a UR, tracked per UR below.
-        wire [NUM_XREGS-1:0] ibf_xregs_mask = (ibuffer_if[w].data.rd_xregs | ibuffer_if[w].data.wr_xregs) & XREGS_NO_UR;
-        wire [NUM_XREGS-1:0] stg_xregs_mask = (staging_if[w].data.rd_xregs | staging_if[w].data.wr_xregs) & XREGS_NO_UR;
+        // wr_xregs[XREG_UR] marks rd as a UR, tracked per UR below; XREG_ACC has a count.
+        wire [NUM_XREGS-1:0] ibf_xregs_mask = (ibuffer_if[w].data.rd_xregs | ibuffer_if[w].data.wr_xregs) & XREGS_BUSY_BIT;
+        wire [NUM_XREGS-1:0] stg_xregs_mask = (staging_if[w].data.rd_xregs | staging_if[w].data.wr_xregs) & XREGS_BUSY_BIT;
 
         wire [UREG_COUNT-1:0] ibf_ur_wr = {UREG_COUNT{ibuffer_if[w].data.wr_xregs[XREG_UR]}} & ur_bits(ibuffer_if[w].data.rd, 1'b0);
         wire [UREG_COUNT-1:0] stg_ur_wr = {UREG_COUNT{staging_if[w].data.wr_xregs[XREG_UR]}} & ur_bits(staging_if[w].data.rd, 1'b0);
@@ -180,6 +185,47 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
                 inuse_urs <= inuse_urs_n;
             end
         end
+        // An instruction that only writes XREG_ACC adds to it: such writers do not wait
+        // for each other. One that reads it waits for all of them, and if it also writes
+        // it (a CSR access to the flags) it holds the younger ones off.
+        wire ibf_acc_rd  = ibuffer_if[w].data.rd_xregs[XREG_ACC];
+        wire stg_acc_rd  = staging_if[w].data.rd_xregs[XREG_ACC];
+        wire ibf_acc_add = ibuffer_if[w].data.wr_xregs[XREG_ACC] && ~ibf_acc_rd;
+        wire stg_acc_add = staging_if[w].data.wr_xregs[XREG_ACC] && ~stg_acc_rd;
+        wire stg_acc_own = staging_if[w].data.wr_xregs[XREG_ACC] && stg_acc_rd;
+
+        reg [ACC_BITS-1:0] acc_count, wb_acc_count, acc_count_n;
+        reg acc_owned, wb_acc_owned, acc_owned_n;
+        always @(*) begin
+            wb_acc_count = acc_count;
+            wb_acc_owned = acc_owned;
+            if (writeback_fire && writeback_if.data.wr_xregs[XREG_ACC]) begin
+                // the owner has waited for every adder and holds the younger ones off
+                if (acc_owned) begin
+                    wb_acc_owned = 1'b0;
+                end else begin
+                    wb_acc_count = acc_count - ACC_BITS'(1);
+                end
+            end
+            acc_count_n = wb_acc_count + ACC_BITS'(staging_fire && stg_acc_add);
+            acc_owned_n = wb_acc_owned || (staging_fire && stg_acc_own);
+        end
+        always @(posedge clk) begin
+            if (reset) begin
+                acc_count <= '0;
+                acc_owned <= 1'b0;
+            end else begin
+                acc_count <= acc_count_n;
+                acc_owned <= acc_owned_n;
+            end
+        end
+        wire acc_any  = (wb_acc_count != '0) || wb_acc_owned;
+        wire acc_shut = (wb_acc_count >= ACC_LIMIT) || wb_acc_owned;
+        wire ibf_abusy = (ibf_acc_rd && acc_any) || (ibf_acc_add && acc_shut);
+        wire stg_abusy = (stg_acc_rd && acc_any) || (stg_acc_add && acc_shut);
+        wire ibf_arsv  = (ibf_acc_rd && (stg_acc_add || stg_acc_own)) || (ibf_acc_add && stg_acc_own);
+        wire stg_arsv  = stg_acc_own;
+
         wire ibf_ubusy = | (wb_inuse_urs & ibf_ur_mask);
         wire stg_ubusy = | (wb_inuse_urs & stg_ur_mask);
         wire ibf_ursv  = | (stg_ur_wr & ibf_ur_mask);
@@ -216,7 +262,7 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
                 if (staging_if[w].data.wb) begin
                     inuse_regs_n |= stg_opd_mask[0]; // reserve rd
                 end
-                inuse_xregs_n |= staging_if[w].data.wr_xregs & XREGS_NO_UR;
+                inuse_xregs_n |= staging_if[w].data.wr_xregs & XREGS_BUSY_BIT;
             end
         end
 
@@ -337,10 +383,10 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
         wire hold_ibf = ibuffer_if[w].valid && ~staging_if[w].valid;
         wire fire_ibf = ibuffer_if[w].valid;
 
-        wire hold_busy = hold_ibf ? (ibf_busy || ibf_xbusy || ibf_ubusy)
-                                  : (stg_busy || stg_xbusy || stg_ubusy);
-        wire fire_busy = fire_ibf ? (ibf_busy || ibf_xbusy || ibf_ubusy || ibf_rsv || ibf_ursv)
-                                  : (stg_busy || stg_xbusy || stg_ubusy || stg_rsv || stg_ursv);
+        wire hold_busy = hold_ibf ? (ibf_busy || ibf_xbusy || ibf_ubusy || ibf_abusy)
+                                  : (stg_busy || stg_xbusy || stg_ubusy || stg_abusy);
+        wire fire_busy = fire_ibf ? (ibf_busy || ibf_xbusy || ibf_ubusy || ibf_abusy || ibf_rsv || ibf_ursv || ibf_arsv)
+                                  : (stg_busy || stg_xbusy || stg_ubusy || stg_abusy || stg_rsv || stg_ursv || stg_arsv);
 
         wire ibf_goingfull = fu_goingfull[ibuffer_if[w].data.ex_type];
         wire stg_goingfull = fu_goingfull[staging_if[w].data.ex_type];
@@ -361,7 +407,8 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             wire [REG_TYPE_BITS-1:0] rtype = get_reg_type(stg_opds[i]);
             assign operands_busy[i] = | (in_use_mask[rtype] & stg_opd_mask[i][rtype]);
         end
-        wire xregs_busy = | (inuse_xregs_n & (ibuffer_fire ? ibf_xregs_mask : stg_xregs_mask));
+        wire xregs_busy = (| (inuse_xregs_n & (ibuffer_fire ? ibf_xregs_mask : stg_xregs_mask)))
+                       || (ibuffer_fire ? ibf_abusy : stg_abusy);
         `UNUSED_VAR (xregs_busy)
     `else
         `UNUSED_VAR (ibuffer_fire)
@@ -437,9 +484,12 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             ("invalid writeback register: wid=%0d, PC=0x%0h, tmask=%b, rd=%0d (#%0d)",
                 w, to_fullPC(writeback_if.data.PC), writeback_if.data.tmask, writeback_if.data.rd, writeback_if.data.uuid))
 
-        `RUNTIME_ASSERT(~writeback_fire || ((writeback_if.data.wr_xregs & XREGS_NO_UR & ~inuse_xregs) == '0),
+        `RUNTIME_ASSERT(~writeback_fire || ((writeback_if.data.wr_xregs & XREGS_BUSY_BIT & ~inuse_xregs) == '0),
             ("invalid writeback special register: wid=%0d, PC=0x%0h, tmask=%b, xregs=%b (#%0d)",
                 w, to_fullPC(writeback_if.data.PC), writeback_if.data.tmask, writeback_if.data.wr_xregs, writeback_if.data.uuid))
+        `RUNTIME_ASSERT(~(writeback_fire && writeback_if.data.wr_xregs[XREG_ACC]) || acc_owned || (acc_count != '0),
+            ("invalid writeback of the flags: wid=%0d, PC=0x%0h (#%0d)",
+                w, to_fullPC(writeback_if.data.PC), writeback_if.data.uuid))
         `RUNTIME_ASSERT(~(writeback_fire && writeback_if.data.wr_xregs[XREG_UR]) || ((ur_bits(writeback_if.data.rd, 1'b0) & ~inuse_urs) == '0),
             ("invalid writeback uniform register: wid=%0d, PC=0x%0h, ur=%0d (#%0d)",
                 w, to_fullPC(writeback_if.data.PC), writeback_if.data.rd, writeback_if.data.uuid))

@@ -397,7 +397,7 @@ cores and is conformant.
 | `VX_CFG_FPU_USE_DSP` | 1 on FPGA synthesis | soft multipliers target DSP blocks |
 | `VX_CFG_NUM_FPU_BLOCKS` | issue width | request paths |
 | `VX_CFG_NUM_FPU_LANES` | SIMD width | lanes per request |
-| `VX_CFG_FPU_QUEUE_SIZE` | `8 × SIMD_WIDTH / NUM_FPU_LANES` | tag-store depth; below six entries it, not the units, sets the divide rate (32-cycle latency, one start every 8) |
+| `VX_CFG_FPU_QUEUE_SIZE` | `16 × SIMD_WIDTH / NUM_FPU_LANES` | tag-store depth: 14 entries keep a multiply-add starting every cycle (it occupies its entry for 14), six a divide every 8 |
 | `VX_CFG_F{MA,CVT,NCP}_PE_RATIO` | 1 | lanes per processing element |
 | `VX_CFG_FDIV_PE_RATIO` | `min(8, NUM_FPU_LANES)` | the same for divide |
 | `VX_CFG_FSQRT_PE_RATIO` | `VX_CFG_FDIV_PE_RATIO` | the same for square root; STD needs them equal |

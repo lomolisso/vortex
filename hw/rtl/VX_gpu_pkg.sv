@@ -68,7 +68,9 @@ package VX_gpu_pkg;
     // scoreboard's wr_xregs / rd_xregs masks. The decoder maps specific
     // semantics (fflags, frm, future TCU_LD metadata slots, etc.) to
     // these bits.
-    localparam XREG_0      = 0;
+    // The first one accumulates (fflags): instructions that write it without reading
+    // it do not wait for each other.
+    localparam XREG_ACC    = 0;
     localparam XREG_1      = 1;
     // Not a shadow register: on wr_xregs it marks rd as a uniform register (UR) index.
     localparam XREG_UR     = 2;

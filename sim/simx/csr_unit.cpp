@@ -412,36 +412,32 @@ void CsrUnit::process(instr_trace_t* trace) {
   trace->dst_data.assign(num_threads, reg_data_t{});
   auto& rd_data = trace->dst_data;
 
+  // The warp shares a CSR, so an access is one read and one write: every thread
+  // gets the value before the write, and the highest active thread's operand is
+  // the one written (VX_csr_unit).
+  uint32_t last_tid = thread_start;
+  for (uint32_t t = thread_start; t < num_threads; ++t) {
+    if (!tmask.test(t)) continue;
+    rd_data[t].i = this->get_csr(csr_addr, wid, t);
+    last_tid = t;
+  }
+  if (last_tid == num_threads)
+    std::abort();
+  Word old_v = rd_data[last_tid].i;
+  Word src_v = csrArgs.is_imm ? csrArgs.imm : rs1_data[last_tid].i;
+
   switch (csr_type) {
   case CsrType::CSRRW:
-    for (uint32_t t = thread_start; t < num_threads; ++t) {
-      if (!tmask.test(t)) continue;
-      Word csr_value = this->get_csr(csr_addr, wid, t);
-      auto src_v = csrArgs.is_imm ? csrArgs.imm : rs1_data[t].i;
-      this->set_csr(csr_addr, src_v, wid, t);
-      rd_data[t].i = csr_value;
-    }
+    this->set_csr(csr_addr, src_v, wid, last_tid);
     break;
   case CsrType::CSRRS:
-    for (uint32_t t = thread_start; t < num_threads; ++t) {
-      if (!tmask.test(t)) continue;
-      Word csr_value = this->get_csr(csr_addr, wid, t);
-      auto src_v = csrArgs.is_imm ? csrArgs.imm : rs1_data[t].i;
-      if (src_v != 0) {
-        this->set_csr(csr_addr, csr_value | src_v, wid, t);
-      }
-      rd_data[t].i = csr_value;
+    if (src_v != 0) {
+      this->set_csr(csr_addr, old_v | src_v, wid, last_tid);
     }
     break;
   case CsrType::CSRRC:
-    for (uint32_t t = thread_start; t < num_threads; ++t) {
-      if (!tmask.test(t)) continue;
-      Word csr_value = this->get_csr(csr_addr, wid, t);
-      auto src_v = csrArgs.is_imm ? csrArgs.imm : rs1_data[t].i;
-      if (src_v != 0) {
-        this->set_csr(csr_addr, csr_value & ~src_v, wid, t);
-      }
-      rd_data[t].i = csr_value;
+    if (src_v != 0) {
+      this->set_csr(csr_addr, old_v & ~src_v, wid, last_tid);
     }
     break;
   default:
