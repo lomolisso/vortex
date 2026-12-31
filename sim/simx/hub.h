@@ -76,7 +76,7 @@ private:
 };
 
 // The way of the L2 slices to system memory and I/O, one per chip: the lanes of
-// all slices, in turns, onto one memory bus, and its answers back (hw/rtl/VX_hub.sv,
+// all slices, in turns, onto one memory bus, and its answers back (hw/rtl/noc/VX_hub.sv,
 // cycle by cycle).
 class Hub : public SimObject<Hub> {
 public:
