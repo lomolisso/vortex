@@ -23,11 +23,14 @@ template <uint32_t F3>
 INL uint64_t chase(uint64_t* bar, uint64_t v, uint32_t reps) {
   const uint64_t b = reinterpret_cast<uint64_t>(bar);
   uint64_t p = b, r = 0;
-  // Untimed group first: instruction fetch and the barrier word's first access stay out of the window.
-  __asm__ volatile (R64(HOP) : "+r"(p), "=&r"(r) : "r"(b), "r"(v), "i"(RISCV_CUSTOM2), "i"(F3) : "memory");
-  const uint64_t t0 = vx_rdcycle();
-  for (uint32_t i = 0; i < reps; ++i)
+  // The first pass is not timed: it fetches the loop's own instruction lines and makes
+  // the barrier word's first access. A copy of the group ahead of the loop would leave the lines cold.
+  const uint64_t first = opaque(1);
+  uint64_t t0 = 0;
+  for (uint32_t i = 0; i <= reps; ++i) {
+    if (i == first) t0 = vx_rdcycle();
     __asm__ volatile (R64(HOP) : "+r"(p), "=&r"(r) : "r"(b), "r"(v), "i"(RISCV_CUSTOM2), "i"(F3) : "memory");
+  }
   const uint64_t t1 = vx_rdcycle();
   return (t1 - t0) + (p - b);
 }
@@ -40,16 +43,18 @@ INL uint64_t chase(uint64_t* bar, uint64_t v, uint32_t reps) {
 INL uint64_t alu_after_load(uint64_t* w, uint32_t reps) {
   const uint64_t b = reinterpret_cast<uint64_t>(w);
   uint64_t p = b, r = 0;
-  __asm__ volatile (R64(LHOP) : "+r"(p), "=&r"(r) : "r"(b) : "memory");
-  uint64_t t0 = vx_rdcycle();
-  for (uint32_t i = 0; i < reps; ++i)
+  const uint64_t first = opaque(1);
+  uint64_t t0 = 0;
+  for (uint32_t i = 0; i <= reps; ++i) {
+    if (i == first) t0 = vx_rdcycle();
     __asm__ volatile (R64(LHOP) : "+r"(p), "=&r"(r) : "r"(b) : "memory");
+  }
   const uint64_t ta = vx_rdcycle() - t0;
   uint64_t q = b;
-  __asm__ volatile (R64(LBARE) : "+r"(q) :: "memory");
-  t0 = vx_rdcycle();
-  for (uint32_t i = 0; i < reps; ++i)
+  for (uint32_t i = 0; i <= reps; ++i) {
+    if (i == first) t0 = vx_rdcycle();
     __asm__ volatile (R64(LBARE) : "+r"(q) :: "memory");
+  }
   const uint64_t tb = vx_rdcycle() - t0;
   return ta - tb + (p - b) + (q - b);
 }
