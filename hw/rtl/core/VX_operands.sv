@@ -25,6 +25,9 @@ module VX_operands import VX_gpu_pkg::*; #(
 `endif
 
     VX_writeback_if.slave   writeback_if,
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    VX_tcu_acc_if.slave     tcu_acc_if,
+`endif
     VX_scoreboard_if.slave  scoreboard_if,
     VX_operands_if.master   operands_if
 );
@@ -51,6 +54,27 @@ module VX_operands import VX_gpu_pkg::*; #(
         assign wb_opc = 0;
     end
 
+    wire [`VX_CFG_NUM_OPCS-1:0] writeback_ready_in;
+    assign writeback_if.ready = writeback_ready_in[wb_opc];
+
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    `UNUSED_VAR (tcu_acc_if.wr_last)
+    wire [NUM_OPCS_W-1:0] acc_rd_opc, acc_wr_opc;
+    if (`VX_CFG_NUM_OPCS != 1) begin : g_acc_opc
+        assign acc_rd_opc = tcu_acc_if.rd_wis[NUM_OPCS_W-1:0];
+        assign acc_wr_opc = tcu_acc_if.wr_wis[NUM_OPCS_W-1:0];
+    end else begin : g_acc_opc
+        assign acc_rd_opc = 0;
+        assign acc_wr_opc = 0;
+    end
+    reg [NUM_OPCS_W-1:0] acc_rd_opc_r;
+    always @(posedge clk) begin
+        acc_rd_opc_r <= acc_rd_opc;
+    end
+    wire [`VX_CFG_NUM_OPCS-1:0][`VX_CFG_SIMD_WIDTH-1:0][31:0] acc_rd_data;
+    assign tcu_acc_if.rd_data = acc_rd_data[acc_rd_opc_r];
+`endif
+
     wire [`VX_CFG_NUM_OPCS-1:0] scoreboard_ready_in;
     assign scoreboard_if.ready = scoreboard_ready_in[sb_opc];
 
@@ -65,6 +89,23 @@ module VX_operands import VX_gpu_pkg::*; #(
         VX_writeback_if opc_writeback_if();
         assign opc_writeback_if.valid = writeback_if.valid && (writeback_if.data.wb || writeback_if.data.wr_xregs[XREG_UR]) && (wb_opc == i);
         assign opc_writeback_if.data  = writeback_if.data;
+        assign writeback_ready_in[i]  = opc_writeback_if.ready;
+
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        VX_tcu_acc_if opc_acc_if();
+        assign opc_acc_if.rd_valid = tcu_acc_if.rd_valid && (acc_rd_opc == i);
+        assign opc_acc_if.rd_wis   = tcu_acc_if.rd_wis;
+        assign opc_acc_if.rd_reg   = tcu_acc_if.rd_reg;
+        assign acc_rd_data[i]      = opc_acc_if.rd_data;
+        assign opc_acc_if.wr_valid = tcu_acc_if.wr_valid && (acc_wr_opc == i);
+        assign opc_acc_if.wr_wis   = tcu_acc_if.wr_wis;
+        assign opc_acc_if.wr_reg   = tcu_acc_if.wr_reg;
+        assign opc_acc_if.wr_tmask = tcu_acc_if.wr_tmask;
+        assign opc_acc_if.wr_f16   = tcu_acc_if.wr_f16;
+        assign opc_acc_if.wr_high  = tcu_acc_if.wr_high;
+        assign opc_acc_if.wr_data  = tcu_acc_if.wr_data;
+        assign opc_acc_if.wr_last  = tcu_acc_if.wr_last;
+    `endif
 
         VX_opc_unit #(
             .INSTANCE_ID  (`SFORMATF(("%s-collector%0d", INSTANCE_ID, i))),
@@ -77,6 +118,9 @@ module VX_operands import VX_gpu_pkg::*; #(
             .perf_stalls  (per_opc_perf_stalls[i]),
         `endif
             .writeback_if (opc_writeback_if),
+        `ifdef VX_CFG_EXT_TCU_ENABLE
+            .tcu_acc_if   (opc_acc_if),
+        `endif
             .scoreboard_if(opc_scoreboard_if),
             .operands_if  (per_opc_operands_if[i])
         );

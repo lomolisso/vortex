@@ -17,15 +17,18 @@ interface VX_writeback_if import VX_gpu_pkg::*; ();
 
     logic  valid;
     writeback_t data;
+    logic  ready; // low while the tensor unit writes the same register-file bank
 
     modport master (
         output valid,
-        output data
+        output data,
+        input  ready
     );
 
     modport slave (
-        input valid,
-        input data
+        input  valid,
+        input  data,
+        output ready
     );
 
 endinterface

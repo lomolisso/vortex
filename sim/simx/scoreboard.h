@@ -15,6 +15,8 @@
 
 #include "types.h"
 #include "instr_trace.h"
+#include <array>
+#include <deque>
 #include <unordered_map>
 #include <vector>
 
@@ -58,6 +60,21 @@ public:
   void reserve_fcsr(instr_trace_t* trace);
   void commit_fcsr(const instr_trace_t* trace);
 
+#ifdef VX_CFG_EXT_TCU_ENABLE
+  // The accumulators of a WGMMA. The tensor unit writes f0..NRC-1 at the
+  // register file, so they carry no reservation: each of the blocks f0-7, f8-15
+  // and f16-31 holds the number of the last WGMMA that uses it, and every other
+  // instruction that names one waits until that WGMMA is done. WGMMAs of a warp
+  // run in order and do not wait for each other.
+  void reserve_acc(const instr_trace_t* trace);
+
+  // The warp's oldest WGMMA writes its last register in `cycle`.
+  void acc_done_at(uint32_t wid, uint64_t cycle);
+
+  // Applies what is done by now, before the cycle's issue decision.
+  void acc_update();
+#endif
+
 protected:
   void on_reset();
 
@@ -87,6 +104,23 @@ private:
   std::vector<fcsr_state_t> fcsr_;
   std::unordered_map<uint64_t, uint32_t> fcsr_commits_;  // by issue_id
   uint64_t issues_ = 0;
+
+#ifdef VX_CFG_EXT_TCU_ENABLE
+  static constexpr uint32_t ACC_BLOCKS = 3;
+
+  struct acc_state_t {
+    uint8_t issued = 0;
+    uint8_t done = 0;
+    std::array<uint8_t, ACC_BLOCKS> number{};
+    std::array<bool, ACC_BLOCKS> valid{};
+  };
+
+  std::vector<acc_state_t> acc_;
+  std::deque<std::pair<uint64_t, uint32_t>> acc_done_;  // cycle, warp
+
+  bool acc_marked(uint32_t wid, const RegOpd& reg) const;
+  uint32_t acc_older_writers(const instr_trace_t* trace) const;
+#endif
 
   friend class SimObject<Scoreboard>;
 };

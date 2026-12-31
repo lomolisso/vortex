@@ -27,17 +27,25 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     input wire [NUM_EX_UNITS-1:0] fu_release,
     VX_writeback_if.slave   writeback_if,
     input warp_drain_t [PER_ISSUE_WARPS-1:0] warp_drain,
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    // the tensor unit writes the last result of a warp's oldest WGMMA
+    input wire              acc_done_valid,
+    input wire [ISSUE_WIS_W-1:0] acc_done_wis,
+`endif
     VX_ibuffer_if.slave     ibuffer_if [PER_ISSUE_WARPS],
     VX_scoreboard_if.master scoreboard_if,
 
     // the instruction granted this cycle
     output wire             issued_valid,
     output wire [ISSUE_WIS_W-1:0] issued_wis,
-    output wire [EX_BITS-1:0] issued_ex
+    output wire [EX_BITS-1:0] issued_ex,
+    output wire             issued_commits
 );
     `UNUSED_SPARAM (INSTANCE_ID)
     `UNUSED_PARAM (ISSUE_ID)
     `UNUSED_VAR ({writeback_if.data.sop, writeback_if.data.eop, writeback_if.data.wis})
+
+    assign writeback_if.ready = 1'b1;
 
     localparam NUM_OPDS  = NUM_SRC_OPDS + 1;
     localparam IN_DATAW  = $bits(ibuffer_t);
@@ -227,8 +235,87 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
         // against the released in-use set once and the outcomes select bits.
         wire [NUM_REGS-1:0] ibf_regs_mask = ibf_opd_mask[0] | ibf_opd_mask[1] | ibf_opd_mask[2] | ibf_opd_mask[3];
         wire [NUM_REGS-1:0] stg_regs_mask = stg_opd_mask[0] | stg_opd_mask[1] | stg_opd_mask[2] | stg_opd_mask[3];
-        wire ibf_busy  = | (wb_inuse_regs & ibf_regs_mask);
-        wire stg_busy  = | (wb_inuse_regs & stg_regs_mask);
+        wire ibf_acc_busy, stg_acc_busy; // a WGMMA still computes a register named
+        wire ibf_acc_rsv;                // the staging instr is a WGMMA that will
+        wire [NUM_REGS-1:0] ibf_acc_mask, stg_acc_mask; // a WGMMA's first micro-op: all its accumulators
+
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        // The accumulators of a WGMMA are f0-7, f0-15 or f0-31. Each of these
+        // three blocks has the number of the warp's last WGMMA that computes
+        // it. A warp's WGMMAs finish in order, so the block is written when the
+        // count of finished ones reaches that number. A WGMMA itself waits only
+        // for writes of other instructions: the tensor unit takes a warp's
+        // micro-ops in order and far enough apart.
+        localparam ACC_CNT_W = 8;
+        reg [ACC_CNT_W-1:0] acc_issued, acc_done;
+        reg [2:0][ACC_CNT_W-1:0] acc_number;
+        reg [2:0] acc_valid, wb_acc_valid;
+
+        function automatic logic [2:0] acc_blocks(input logic [RV_REGS-1:0] fregs);
+            return {| fregs[31:16], | fregs[15:8], | fregs[7:0]};
+        endfunction
+        function automatic logic [2:0] wgmma_blocks(input logic [1:0] cd_nregs);
+            return {cd_nregs[1], | cd_nregs, 1'b1};
+        endfunction
+
+        wire ibf_wgmma = (ibuffer_if[w].data.ex_type == EX_BITS'(EX_TCU))
+                      && (ibuffer_if[w].data.op_type == INST_OP_BITS'(INST_TCU_WGMMA))
+                      && ibuffer_if[w].data.op_args.tcu.is_first_uop;
+        wire stg_wgmma = (staging_if[w].data.ex_type == EX_BITS'(EX_TCU))
+                      && (staging_if[w].data.op_type == INST_OP_BITS'(INST_TCU_WGMMA))
+                      && staging_if[w].data.op_args.tcu.is_first_uop;
+        wire [2:0] ibf_marks = {3{ibf_wgmma}} & wgmma_blocks(ibuffer_if[w].data.op_args.tcu.cd_nregs);
+        wire [2:0] stg_marks = {3{stg_wgmma}} & wgmma_blocks(staging_if[w].data.op_args.tcu.cd_nregs);
+        assign ibf_acc_mask = NUM_REGS'({{16{ibf_marks[2]}}, {8{ibf_marks[1]}}, {8{ibf_marks[0]}}}) << (REG_TYPE_F * RV_REGS);
+        assign stg_acc_mask = NUM_REGS'({{16{stg_marks[2]}}, {8{stg_marks[1]}}, {8{stg_marks[0]}}}) << (REG_TYPE_F * RV_REGS);
+
+        wire acc_done_fire = acc_done_valid && (acc_done_wis == ISSUE_WIS_W'(w));
+        wire acc_issue_fire = staging_fire && stg_wgmma;
+        wire [ACC_CNT_W-1:0] acc_done_n   = acc_done + ACC_CNT_W'(1);
+        wire [ACC_CNT_W-1:0] acc_issued_n = acc_issued + ACC_CNT_W'(1);
+        always @(*) begin
+            for (integer b = 0; b < 3; ++b) begin
+                wb_acc_valid[b] = acc_valid[b] && ~(acc_done_fire && (acc_number[b] == acc_done_n));
+            end
+        end
+        always @(posedge clk) begin
+            if (reset) begin
+                acc_issued <= '0;
+                acc_done   <= '0;
+                acc_valid  <= '0;
+            end else begin
+                if (acc_done_fire) begin
+                    acc_done <= acc_done_n;
+                end
+                if (acc_issue_fire) begin
+                    acc_issued <= acc_issued_n;
+                end
+                acc_valid <= wb_acc_valid | ({3{staging_fire}} & stg_marks);
+            end
+            for (integer b = 0; b < 3; ++b) begin
+                if (staging_fire && stg_marks[b]) begin
+                    acc_number[b] <= acc_issued_n;
+                end
+            end
+        end
+        `RUNTIME_ASSERT (~acc_issue_fire || (acc_issued_n != acc_done), ("%t: more WGMMAs in flight than the scoreboard counts, wid=%0d", $time, w))
+        `RUNTIME_ASSERT (~acc_done_fire || (acc_issued != acc_done), ("%t: a WGMMA finished that was not issued, wid=%0d", $time, w))
+
+        wire [2:0] ibf_blocks = acc_blocks(ibf_regs_mask[REG_TYPE_F * RV_REGS +: RV_REGS]);
+        wire [2:0] stg_blocks = acc_blocks(stg_regs_mask[REG_TYPE_F * RV_REGS +: RV_REGS]);
+        assign ibf_acc_busy = | (wb_acc_valid & ibf_blocks);
+        assign stg_acc_busy = | (wb_acc_valid & stg_blocks);
+        assign ibf_acc_rsv  = | (stg_marks & ibf_blocks);
+    `else
+        assign ibf_acc_busy = 1'b0;
+        assign stg_acc_busy = 1'b0;
+        assign ibf_acc_rsv  = 1'b0;
+        assign ibf_acc_mask = '0;
+        assign stg_acc_mask = '0;
+    `endif
+
+        wire ibf_busy  = (| (wb_inuse_regs & (ibf_regs_mask | ibf_acc_mask))) || ibf_acc_busy;
+        wire stg_busy  = (| (wb_inuse_regs & (stg_regs_mask | stg_acc_mask))) || stg_acc_busy;
         wire ibf_xbusy = | (wb_inuse_xregs & ibf_xregs_mask);
         wire stg_xbusy = | (wb_inuse_xregs & stg_xregs_mask);
 
@@ -240,7 +327,8 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             assign ibf_reads_rd[i] = ibf_used_rs[i] && (ibf_opds[i] == stg_opds[0]);
         end
         wire stg_rsv_rd = staging_if[w].data.wb;
-        wire ibf_rsv    = (stg_rsv_rd && (| ibf_reads_rd))
+        wire ibf_rsv    = (stg_rsv_rd && ((| ibf_reads_rd) || (| (stg_opd_mask[0] & ibf_acc_mask))))
+                       || ibf_acc_rsv
                        || (| (staging_if[w].data.wr_xregs & ibf_xregs_mask));
         wire stg_rsv    = stg_rsv_rd
                        || (| (staging_if[w].data.wr_xregs & stg_xregs_mask));
@@ -452,6 +540,19 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     assign issued_valid = issue_fire;
     assign issued_wis   = ISSUE_WIS_W'(arb_index);
     assign issued_ex    = issue_ex;
+
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    // Of a WGMMA only the last micro-op reaches the commit.
+    wire [PER_ISSUE_WARPS-1:0] staging_commits;
+    for (genvar w = 0; w < PER_ISSUE_WARPS; ++w) begin : g_staging_commits
+        assign staging_commits[w] = ~((staging_if[w].data.ex_type == EX_BITS'(EX_TCU))
+                                   && (staging_if[w].data.op_type == INST_OP_BITS'(INST_TCU_WGMMA))
+                                   && ~staging_if[w].data.op_args.tcu.is_last_uop);
+    end
+    assign issued_commits = staging_commits[arb_index];
+`else
+    assign issued_commits = 1'b1;
+`endif
 
     for (genvar e = 0; e < NUM_EX_UNITS; ++e) begin : g_fu_issue
         assign fu_issue[e] = issue_fire && (issue_ex == EX_BITS'(e));

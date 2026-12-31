@@ -71,6 +71,20 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0] dispatch_sop,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0] dispatch_eop,
 
+    // Accumulators in the register file, one port per issue slot
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0] acc_rd_valid,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][ISSUE_WIS_W-1:0] acc_rd_wis,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][RV_REGS_BITS-1:0] acc_rd_reg,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][`VX_CFG_SIMD_WIDTH*32-1:0] acc_rd_data,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0] acc_wr_valid,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][ISSUE_WIS_W-1:0] acc_wr_wis,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][RV_REGS_BITS-1:0] acc_wr_reg,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][`VX_CFG_SIMD_WIDTH-1:0] acc_wr_tmask,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0] acc_wr_f16,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0] acc_wr_high,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][`VX_CFG_SIMD_WIDTH*32-1:0] acc_wr_data,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0] acc_wr_last,
+
     // Commit interface, one per issue slot
     output wire [`VX_CFG_ISSUE_WIDTH-1:0] commit_valid,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0] commit_ready,
@@ -101,6 +115,7 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
 
     VX_dispatch_if dispatch_if[`VX_CFG_ISSUE_WIDTH]();
     VX_commit_if   commit_if  [`VX_CFG_ISSUE_WIDTH]();
+    VX_tcu_acc_if  acc_if     [`VX_CFG_ISSUE_WIDTH]();
 
     VX_sched_unlock_if unlock_if [`VX_CFG_NUM_TCU_BLOCKS]();
     for (genvar i = 0; i < `VX_CFG_NUM_TCU_BLOCKS; ++i) begin : g_unlock
@@ -137,6 +152,20 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
             dispatch_if[i].data.eop                 = dispatch_eop[i];
         end
 
+        // ---- Accumulators ----------------------------------------------------
+        assign acc_rd_valid[i] = acc_if[i].rd_valid;
+        assign acc_rd_wis[i]   = acc_if[i].rd_wis;
+        assign acc_rd_reg[i]   = acc_if[i].rd_reg;
+        assign acc_if[i].rd_data = acc_rd_data[i];
+        assign acc_wr_valid[i] = acc_if[i].wr_valid;
+        assign acc_wr_wis[i]   = acc_if[i].wr_wis;
+        assign acc_wr_reg[i]   = acc_if[i].wr_reg;
+        assign acc_wr_tmask[i] = acc_if[i].wr_tmask;
+        assign acc_wr_f16[i]   = acc_if[i].wr_f16;
+        assign acc_wr_high[i]  = acc_if[i].wr_high;
+        assign acc_wr_data[i]  = acc_if[i].wr_data;
+        assign acc_wr_last[i]  = acc_if[i].wr_last;
+
         // ---- Commit ----------------------------------------------------------
         assign commit_valid[i]              = commit_if[i].valid;
         assign commit_if[i].ready        = commit_ready[i];
@@ -170,6 +199,7 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
         .tcu_issue_valid (tcu_issue_valid),
         .tcu_issue_wid  (tcu_issue_wid),
         .unlock_if   (unlock_if),
+        .acc_if      (acc_if),
         .dispatch_if (dispatch_if),
         .commit_if   (commit_if)
     );

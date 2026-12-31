@@ -26,6 +26,9 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
 `endif
 
     VX_writeback_if.slave   writeback_if,
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    VX_tcu_acc_if.slave     tcu_acc_if,
+`endif
     VX_scoreboard_if.slave  scoreboard_if,
     VX_operands_if.master   operands_if
 );
@@ -53,7 +56,8 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
     wire [NUM_SRC_OPDS-1:0][BANK_SEL_WIDTH-1:0] req_bank_idx;
 
     wire [NUM_BANKS-1:0] gpr_rd_valid, gpr_rd_ready;
-    wire [NUM_BANKS-1:0] gpr_rd_valid_st1, gpr_rd_valid_st2;
+    wire [NUM_BANKS-1:0] gpr_rd_valid_st1;
+    reg  [NUM_BANKS-1:0] gpr_rd_fresh_st2;
     wire [NUM_BANKS-1:0][REG_REM_BITS-1:0] gpr_rd_reg, gpr_rd_reg_st1;
     wire [NUM_BANKS-1:0][`VX_CFG_SIMD_WIDTH-1:0][`VX_CFG_XLEN-1:0] gpr_rd_data_st2;
     wire [NUM_BANKS-1:0][REQ_SEL_WIDTH-1:0] gpr_rd_opd, gpr_rd_opd_st1, gpr_rd_opd_st2;
@@ -61,6 +65,51 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
     wire [`VX_CFG_SIMD_WIDTH-1:0] simd_out;
     wire [SIMD_IDX_W-1:0] simd_pid;
     wire simd_sop, simd_eop;
+
+    // The tensor unit's accesses to the accumulators
+    wire acc_rd_valid, acc_wr_valid;
+    wire [PER_OPC_NW_W-1:0] acc_rd_slot, acc_wr_slot;
+    wire [NUM_REGS_BITS-1:0] acc_rd_num, acc_wr_num;
+    wire [BANK_DATA_SIZE-1:0] acc_wr_byteen;
+    wire [BANK_DATA_WIDTH-1:0] acc_wr_data;
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    `UNUSED_VAR ({tcu_acc_if.rd_wis, tcu_acc_if.wr_wis, tcu_acc_if.wr_last})
+    assign acc_rd_valid = tcu_acc_if.rd_valid;
+    assign acc_wr_valid = tcu_acc_if.wr_valid;
+    assign acc_rd_slot  = tcu_acc_if.rd_wis[ISSUE_WIS_W-1 -: PER_OPC_NW_W];
+    assign acc_wr_slot  = tcu_acc_if.wr_wis[ISSUE_WIS_W-1 -: PER_OPC_NW_W];
+    assign acc_rd_num   = make_reg_num(REG_TYPE_F, tcu_acc_if.rd_reg);
+    assign acc_wr_num   = make_reg_num(REG_TYPE_F, tcu_acc_if.wr_reg);
+    for (genvar l = 0; l < `VX_CFG_SIMD_WIDTH; ++l) begin : g_acc_wr
+        wire [31:0] value = tcu_acc_if.wr_data[l];
+        assign acc_wr_byteen[l * XLENB +: XLENB] = ~tcu_acc_if.wr_tmask[l] ? '0 :
+            tcu_acc_if.wr_f16 ? (XLENB'(2'b11) << {tcu_acc_if.wr_high, 1'b0}) : '1;
+        if (`VX_CFG_XLEN > 32) begin : g_nanbox
+            assign acc_wr_data[l * `VX_CFG_XLEN +: `VX_CFG_XLEN] = {32'hffffffff, value};
+        end else begin : g_passthrough
+            assign acc_wr_data[l * `VX_CFG_XLEN +: `VX_CFG_XLEN] = value;
+        end
+    end
+`else
+    assign acc_rd_valid  = 1'b0;
+    assign acc_wr_valid  = 1'b0;
+    assign acc_rd_slot   = '0;
+    assign acc_wr_slot   = '0;
+    assign acc_rd_num    = '0;
+    assign acc_wr_num    = '0;
+    assign acc_wr_byteen = '0;
+    assign acc_wr_data   = '0;
+`endif
+    wire [NUM_BANKS-1:0] acc_rd_bank, acc_wr_bank;
+    for (genvar b = 0; b < NUM_BANKS; ++b) begin : g_acc_bank
+        if (NUM_BANKS != 1) begin : g_bn
+            assign acc_rd_bank[b] = acc_rd_valid && (acc_rd_num[BANK_SEL_BITS-1:0] == BANK_SEL_BITS'(b));
+            assign acc_wr_bank[b] = acc_wr_valid && (acc_wr_num[BANK_SEL_BITS-1:0] == BANK_SEL_BITS'(b));
+        end else begin : g_b1
+            assign acc_rd_bank[b] = acc_rd_valid;
+            assign acc_wr_bank[b] = acc_wr_valid;
+        end
+    end
 
     wire pipe_ready_in;
     wire pipe_valid_st1, pipe_ready_st1;
@@ -211,7 +260,11 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
 
     assign scoreboard_if.ready = opd_last_fetch && simd_eop;
 
-    wire pipe_fire_st1 = pipe_valid_st1 && pipe_ready_st1;
+    // The packet waits while the tensor unit reads one of its banks.
+    wire acc_wait_st1 = | (gpr_rd_valid_st1 & acc_rd_bank);
+    wire pipe_take_st1 = pipe_ready_st1 && ~acc_wait_st1;
+
+    wire pipe_fire_st1 = pipe_valid_st1 && pipe_take_st1;
     wire pipe_fire_st2 = pipe_valid_st2 && pipe_ready_st2;
 
     VX_pipe_buffer #(
@@ -225,7 +278,7 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         .data_in  ({gpr_rd_valid,     pipe_mdata,     opd_more,          gpr_rd_reg,     gpr_rd_opd}),
         .data_out ({gpr_rd_valid_st1, pipe_mdata_st1, has_collision_st1, gpr_rd_reg_st1, gpr_rd_opd_st1}),
         .valid_out(pipe_valid_st1),
-        .ready_out(pipe_ready_st1)
+        .ready_out(pipe_take_st1)
     );
 
     wire [NUM_SRC_OPDS-1:0] req_fire_in = req_valid_in & req_ready_in;
@@ -238,26 +291,32 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         end
     end
 
-    wire pipe_valid2_st1 = pipe_valid_st1 && ~has_collision_st1;
+    wire pipe_valid2_st1 = pipe_valid_st1 && ~has_collision_st1 && ~acc_wait_st1;
 
     VX_pipe_buffer #(
-        .DATAW  (NUM_BANKS * (1 + REQ_SEL_WIDTH) + META_DATAW),
+        .DATAW  (NUM_BANKS * REQ_SEL_WIDTH + META_DATAW),
         .RESETW (1)
     ) pipe_reg2 (
         .clk      (clk),
         .reset    (reset),
         .valid_in (pipe_valid2_st1),
         .ready_in (pipe_ready_st1),
-        .data_in  ({gpr_rd_valid_st1, gpr_rd_opd_st1, pipe_mdata_st1}),
-        .data_out ({gpr_rd_valid_st2, gpr_rd_opd_st2, pipe_mdata_st2}),
+        .data_in  ({gpr_rd_opd_st1, pipe_mdata_st1}),
+        .data_out ({gpr_rd_opd_st2, pipe_mdata_st2}),
         .valid_out(pipe_valid_st2),
         .ready_out(pipe_ready_st2)
     );
 
+    // A bank shows a packet's operand for one cycle: a read of the tensor unit
+    // may follow. The buffer keeps it if the packet stays longer.
+    always @(posedge clk) begin
+        gpr_rd_fresh_st2 <= gpr_rd_valid_st1 & {NUM_BANKS{pipe_fire_st1 && ~reset}};
+    end
+
     always @(*) begin
         opd_buffer_n_st2 = opd_buffer_st2;
         for (integer b = 0; b < NUM_BANKS; ++b) begin
-            if (gpr_rd_valid_st2[b]) begin
+            if (gpr_rd_fresh_st2[b]) begin
                 opd_buffer_n_st2[gpr_rd_opd_st2[b]] = gpr_rd_data_st2[b];
             end
         end
@@ -294,6 +353,8 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         assign gpr_wr_byteen[i*XLENB+:XLENB] = writeback_if.data.byteen[i];
     end
 
+    assign writeback_if.ready = ~(writeback_if.data.wb && acc_wr_bank[gpr_wr_bank_idx]);
+
     // GPR banks
     for (genvar b = 0; b < NUM_BANKS; ++b) begin : g_gpr_rams
         wire gpr_wr_enabled;
@@ -303,7 +364,12 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
             assign gpr_wr_enabled = writeback_if.valid && writeback_if.data.wb;
         end
 
-        wire [BANK_ADDR_WIDTH-1:0] gpr_rd_addr;
+        wire [BANK_ADDR_WIDTH-1:0] gpr_rd_addr, acc_rd_addr, acc_wr_addr;
+        wire [PER_OPC_NW_BITS + REG_REM_BITS-1:0] acc_rd_tmp, acc_wr_tmp;
+        `CONCAT(acc_rd_tmp, acc_rd_slot, acc_rd_num[NUM_REGS_BITS-1 -: REG_REM_BITS], PER_OPC_NW_BITS, REG_REM_BITS)
+        `CONCAT(acc_wr_tmp, acc_wr_slot, acc_wr_num[NUM_REGS_BITS-1 -: REG_REM_BITS], PER_OPC_NW_BITS, REG_REM_BITS)
+        assign acc_rd_addr = BANK_ADDR_WIDTH'(acc_rd_tmp);
+        assign acc_wr_addr = BANK_ADDR_WIDTH'(acc_wr_tmp);
         if (SIMD_COUNT != 1) begin : g_gpr_rd_addr_sid
             wire [PER_OPC_NW_BITS + REG_REM_BITS-1:0] tmp;
             `CONCAT(tmp, pipe_mdata_st1[META_DATAW-UUID_WIDTH-1 -: PER_OPC_NW_W],
@@ -325,17 +391,27 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         ) gpr_ram (
             .clk   (clk),
             .reset (reset),
-            .read  (pipe_fire_st1 && gpr_rd_valid_st1[b]),
-            .raddr (gpr_rd_addr),
+            .read  (acc_rd_bank[b] || (pipe_fire_st1 && gpr_rd_valid_st1[b])),
+            .raddr (acc_rd_bank[b] ? acc_rd_addr : gpr_rd_addr),
             `UNUSED_PIN (rd_ready),
             .rdata (gpr_rd_data_st2[b]),
-            .write (gpr_wr_enabled),
-            .wmask (gpr_wr_byteen),
-            .waddr (gpr_wr_addr),
-            .wdata (writeback_if.data.data),
+            .write (acc_wr_bank[b] || gpr_wr_enabled),
+            .wmask (acc_wr_bank[b] ? acc_wr_byteen : gpr_wr_byteen),
+            .waddr (acc_wr_bank[b] ? acc_wr_addr : gpr_wr_addr),
+            .wdata (acc_wr_bank[b] ? acc_wr_data : writeback_if.data.data),
             `UNUSED_PIN (wr_ready)
         );
     end
+
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    reg [BANK_SEL_WIDTH-1:0] acc_rd_bank_r;
+    always @(posedge clk) begin
+        acc_rd_bank_r <= (NUM_BANKS != 1) ? acc_rd_num[BANK_SEL_WIDTH-1:0] : '0;
+    end
+    for (genvar l = 0; l < `VX_CFG_SIMD_WIDTH; ++l) begin : g_acc_rd_data
+        assign tcu_acc_if.rd_data[l] = gpr_rd_data_st2[acc_rd_bank_r][l][31:0];
+    end
+`endif
 
     localparam UR_META_W = UR_SLOTS + UR_QUAD_SLOTS + UR_SLOTS * UREG_BITS;
     wire [UR_META_W-1:0] ur_meta, ur_meta_st1, ur_meta_st2;
@@ -353,7 +429,7 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         .data_in  (ur_meta),
         .data_out (ur_meta_st1),
         `UNUSED_PIN (valid_out),
-        .ready_out(pipe_ready_st1)
+        .ready_out(pipe_take_st1)
     );
     VX_pipe_buffer #(
         .DATAW (UR_META_W)
@@ -397,7 +473,7 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
             end
         end
     end
-    wire ur_wr_en = writeback_if.valid && writeback_if.data.wr_xregs[XREG_UR] && ur_wr_any;
+    wire ur_wr_en = writeback_if.valid && writeback_if.ready && writeback_if.data.wr_xregs[XREG_UR] && ur_wr_any;
     always @(posedge clk) begin
         if (reset) begin
             for (integer w = 0; w < PER_OPC_WARPS; ++w) begin
@@ -476,7 +552,8 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         if (reset) begin
             collisions_r <= '0;
         end else begin
-            collisions_r <= collisions_r + PERF_CTR_BITS'(scoreboard_if.valid && pipe_ready_in && has_collision);
+            collisions_r <= collisions_r + PERF_CTR_BITS'(scoreboard_if.valid && pipe_ready_in && has_collision)
+                                         + PERF_CTR_BITS'(pipe_valid_st1 && pipe_ready_st1 && acc_wait_st1);
         end
     end
     assign perf_stalls = collisions_r;

@@ -26,10 +26,15 @@ public:
     h100_slot_warps_.fill(0);
     h100_stride_ = 0;
     for (auto& d : h100_desc_) d.fill(0);
+    for (auto& regs : h100_acc_free_) regs.fill(0);
   }
 
   void h100_tick() {
     this->h100_slot_events();
+    while (!wg_done_.empty() && wg_done_.front().first <= SimPlatform::instance().cycles()) {
+      this->h100_wg_retired(wg_done_.front().second);
+      wg_done_.pop_front();
+    }
     if (tcu_csv_on()) {
       for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
         const auto& ready = wg_ready_.at(b);
@@ -92,22 +97,21 @@ public:
       auto tcu_type = std::get<TcuType>(trace->op_type);
       auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
       bool is_wg = tcu_is_wgmma(tcu_type);
-      if (is_wg && !ready.at(b))
+      if (is_wg && (!ready.at(b) || !this->h100_acc_ready(trace->wid, args)))
         continue;
-      if (!exec_done_.at(b)) {
+      // A WGMMA's results go to the register file; its last micro-op alone
+      // goes on to the commit stage, without data, for the whole WGMMA.
+      const bool to_commit = !is_wg || args.is_last_uop;
+      if (to_commit && simobject_->Outputs.at(b).full())
+        continue;
+      if (is_wg) {
+        this->h100_wgmma(b, trace, obs.at(b));
+      } else if (tcu_type == TcuType::WMMA) {
         trace->dst_data.assign(VX_CFG_NUM_THREADS, reg_data_t{});
-        if (is_wg) {
-          this->h100_wgmma(b, trace, obs.at(b));
-        } else if (tcu_type == TcuType::WMMA) {
-          this->h100_wmma(trace, args);
-        } else {
-          std::abort();
-        }
-        exec_done_.at(b) = true;
+        this->h100_wmma(trace, args);
+      } else {
+        std::abort();
       }
-      if (!simobject_->Outputs.at(b).try_send(trace, kMmaLatency))
-        continue;
-      exec_done_.at(b) = false;
       if (is_wg && tcu_csv_on()) {
         tcu_csv(SimPlatform::instance().cycles(), "tcu", int32_t(b), "uop_fire",
                 "m" + std::to_string(args.step_m) + " n" + std::to_string(args.step_n) + " k" + std::to_string(args.step_k)
@@ -122,11 +126,22 @@ public:
       }
       DT(3, simobject_->name() << " execute: op=" << tcu_type << ", " << *trace);
       simobject_->tbuf()->taken(trace->wid);
+      if (to_commit) {
+        simobject_->Outputs.at(b).send(trace, kMmaLatency);
+      } else {
+        trace->~instr_trace_t();
+        core_->trace_pool().deallocate(trace, 1);
+      }
       input.pop();
     }
   }
 
 private:
+  // The accumulator's last result has left the pipeline.
+  bool h100_acc_ready(uint32_t wid, const IntrTcuArgs& args) const {
+    return SimPlatform::instance().cycles() >= h100_acc_free_.at(wid).at(tcu_h100::acc_reg(args));
+  }
+
   // The dispatcher's slot events: each warp's slot and the slot pitch.
   void h100_slot_events() {
     auto& in = simobject_->SlotIn;
@@ -236,10 +251,10 @@ private:
     return true;
   }
 
-  // A WGMMA of warp wid retired; the waits see it from the next cycle.
+  // A WGMMA of warp wid is done; the waits see it from the next cycle.
   void h100_wg_retired(uint32_t wid) {
     auto& g = wg_.at(wid);
-    __assert(g.done != g.issued, "wgmma retire without an issue: wid=" << wid);
+    __assert(g.done != g.issued, "wgmma done without an issue: wid=" << wid);
     ++g.done;
     uint64_t now = SimPlatform::instance().cycles();
     if (h100_retire_cycle_.at(wid) != now) {
@@ -278,7 +293,8 @@ private:
 
   // One micro-op: lane 4i + q computes row 8 step_m + i of the block's slice
   // and column 8j + 2q + e over one k-step, one FEDP call per lane. A packed
-  // f16 D reads and writes half e of the register.
+  // f16 D reads and writes half e of the register; the other half and the NaN
+  // box stay.
   void h100_wgmma(uint32_t b, instr_trace_t* trace, const TcuH100Obs& o) {
     auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
     if (args.is_first_uop)
@@ -289,19 +305,29 @@ private:
     const bool pk = tcu_h100::packed(args.fmt_d);
     const uint32_t e = args.step_n & 1;
     const uint32_t fmt_d = pk ? tcu_fedp_ref::FMT_FP16 : tcu_fedp_ref::FMT_FP32;
-    const auto& rs3 = trace->src_data.at(2);
-    auto& rd = trace->dst_data;
+    const uint64_t now = SimPlatform::instance().cycles();
+    const uint32_t wid = trace->wid;
+    const uint32_t r = tcu_h100::acc_reg(args);
+    auto& regfile = core_->operands(wid % VX_CFG_ISSUE_WIDTH);
+    const auto& acc = regfile.acc_read(wid, r, now + kAccRead);
+    OpcUnit::freg_t rd;
     for (uint32_t i = 0; i < 8; ++i) {
       for (uint32_t q = 0; q < 4; ++q) {
         uint32_t t = i * 4 + q;
-        uint32_t c = pk ? (uint32_t(rs3.at(t).u64 >> (16 * e)) & 0xffff) : rs3.at(t).u32;
+        uint32_t c = pk ? (uint32_t(acc.at(t) >> (16 * e)) & 0xffff) : uint32_t(acc.at(t));
         uint32_t d = tcu_fedp_ref::fedp(args.fmt_s, fmt_d, aw[i], bw[q], c, tcu_h100::KW);
-        rd.at(t).u64 = pk ? (uint64_t(d & 0xffff) << (16 * e)) : nan_box(d);
+        rd.at(t) = pk ? (uint64_t(d & 0xffff) << (16 * e)) : nan_box(d);
         DTH(3, simobject_->name() << " FEDP: wid=" << trace->wid << ", b=" << b
             << ", i=" << i << ", q=" << q << ", m=" << args.step_m << ", n=" << args.step_n
             << ", k=" << args.step_k << std::hex << ", a0=0x" << aw[i][0] << ", b0=0x" << bw[q][0]
             << ", c=0x" << c << ", d=0x" << d << std::dec << std::endl);
       }
+    }
+    regfile.acc_write(wid, r, rd, trace->tmask, pk ? uint8_t(0x3u << (2 * e)) : uint8_t(0xff), now + kAccWrite);
+    h100_acc_free_.at(wid).at(r) = now + kAccWrite;
+    if (args.is_last_uop) {
+      wg_done_.push_back({now + kAccWrite, wid});
+      core_->scoreboard().acc_done_at(wid, now + kAccWrite);
     }
   }
 
@@ -343,5 +369,7 @@ private:
   std::array<uint64_t, VX_CFG_NUM_WARPS> h100_retire_cycle_{};
   std::array<uint32_t, VX_CFG_NUM_WARPS> h100_retire_cnt_{};
   uint32_t h100_stride_ = 0;
+  // The first cycle in which a micro-op may take each accumulator again.
+  std::array<std::array<uint64_t, 32>, VX_CFG_NUM_WARPS> h100_acc_free_{};
   // Per block: the descriptors latched at its WGMMA's first micro-op.
   std::array<std::array<uint64_t, 2>, VX_CFG_NUM_TCU_BLOCKS> h100_desc_{};

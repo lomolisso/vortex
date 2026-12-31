@@ -28,8 +28,8 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // Inputs
     VX_execute_if.slave execute_if,
 
-    // the result retiring now is a WGMMA's last compute result
-    output wire         wg_last_retire,
+    // The accumulators of the WGMMAs, at the register file
+    VX_tcu_acc_if.master acc_if,
 
     // Outputs
     VX_result_if.master result_if
@@ -43,7 +43,9 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // asserts it against its internal stage structure.
     localparam FEDP_LATENCY = `VX_CFG_TCU_LATENCY;
 
-    localparam PIPE_LATENCY = FEDP_LATENCY + 1;
+    // The accumulator is read in the two cycles after a micro-op is taken, and
+    // captured beside A and B at the input of the FEDP.
+    localparam PIPE_LATENCY = FEDP_LATENCY + 3;
     localparam MDATA_QUEUE_DEPTH = 1 << $clog2(PIPE_LATENCY);
 
     localparam LG_A_BS    = $clog2(TCU_A_BLOCK_SIZE);
@@ -95,9 +97,9 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     wire [4:0] fmt_d = h100_f16d ? 5'(TCU_FP16_ID) : 5'(TCU_FP32_ID);
 
     wire execute_fire = execute_if.valid && execute_if.ready;
-    wire is_wgmma_setup = is_wgmma && !execute_if.data.header.wb;
-    wire setup_enqueue = execute_fire && is_wgmma_setup;
-    wire fedp_enqueue  = execute_fire && !is_wgmma_setup;
+    // Of a WGMMA only the last micro-op has a result to commit, without data.
+    wire commits      = ~is_wgmma || execute_if.data.op_args.tcu.is_last_uop;
+    wire fedp_enqueue = execute_fire && commits;
 
     // -----------------------------------------------------------------------
     // Sparse metadata: VX_tcu_sp_meta (for WMMA_SP) + optional tile-buffer mux
@@ -152,9 +154,9 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // -----------------------------------------------------------------------
     // Pipeline control
     // -----------------------------------------------------------------------
-    // The FEDP array free-runs (no freeze enable): admission reserves a slot
-    // in the result landing queue, so a completing result always has a place
-    // to land and no per-register enable network spans the grid.
+    // The FEDP array free-runs (no freeze enable): a WGMMA's results always find
+    // their register-file bank free, and for the others admission reserves a slot
+    // in the result landing queue, so no per-register enable spans the grid.
 
     // Landing capacity matches the header FIFO: credits bound the results
     // outstanding, so both queues share one occupancy invariant.
@@ -164,29 +166,7 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
     wire result_fire = result_if.valid && result_if.ready;
 
-    reg setup_valid_r;
-    tcu_header_t setup_header_r;
     tcu_header_t mdata_queue_out;
-
-    wire setup_result_fire = setup_valid_r && result_if.ready;
-    // A non-setup result retires whenever the consumer takes one, whether it
-    // comes straight off the array (fedp_done) or from the landing queue —
-    // the header queue must pop in lockstep with either source.
-    wire fedp_result_fire  = result_fire && !setup_valid_r;
-
-    always @(posedge clk) begin
-        if (reset) begin
-            setup_valid_r <= 1'b0;
-        end else begin
-            if (setup_result_fire) begin
-                setup_valid_r <= 1'b0;
-            end
-            if (setup_enqueue) begin
-                setup_valid_r <= 1'b1;
-                setup_header_r <= execute_if.data.header;
-            end
-        end
-    end
 
     reg [PIPE_LATENCY-1:0] fedp_delay_pipe;
     always @(posedge clk) begin
@@ -205,7 +185,7 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     ) landq_credits (
         .clk   (clk),
         .reset (reset),
-        .incr  (execute_fire),
+        .incr  (fedp_enqueue),
         .decr  (result_fire),
         `UNUSED_PIN (empty),
         `UNUSED_PIN (alm_empty),
@@ -218,12 +198,9 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // keeps the landing queue shallow so a chained MMA never sees queueing
     // delay behind other warps' results. The credit bound stays as the hard
     // overflow guarantee for the free-running array.
-    // A setup uop needs no FEDP slot but must not overwrite a setup result
-    // still waiting on the consumer.
-    assign execute_if.ready = ~mdata_queue_full && ~landq_credits_full
-                           && (~fedp_done || result_if.ready)
-                           && (~is_wgmma_setup || ~setup_valid_r || result_if.ready)
-                           && exe_ready_extra;
+    assign execute_if.ready = exe_ready_extra && acc_ready
+                           && (~commits || (~mdata_queue_full && ~landq_credits_full
+                                         && (~fedp_done || result_if.ready)));
 
     wire mdata_push = fedp_enqueue;
 
@@ -235,7 +212,7 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         .clk    (clk),
         .reset  (reset),
         .push   (mdata_push),
-        .pop    (fedp_result_fire),
+        .pop    (result_fire),
         .data_in(mdata_queue_in),
         .data_out(mdata_queue_out),
         `UNUSED_PIN(empty),
@@ -245,28 +222,75 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         `UNUSED_PIN(size)
     );
 
-    // Beside the header queue: whether the result is a WGMMA's last.
-    wire mdata_last_out;
-    VX_fifo_queue #(
-        .DATAW (1),
-        .DEPTH (MDATA_QUEUE_DEPTH),
-        .OUT_REG (1)
-    ) mdata_last_queue (
-        .clk    (clk),
-        .reset  (reset),
-        .push   (mdata_push),
-        .pop    (fedp_result_fire),
-        .data_in(is_wgmma && execute_if.data.op_args.tcu.is_last_uop),
-        .data_out(mdata_last_out),
-        `UNUSED_PIN(empty),
-        `UNUSED_PIN(alm_empty),
-        `UNUSED_PIN(full),
-        `UNUSED_PIN(alm_full),
-        `UNUSED_PIN(size)
-    );
-    assign wg_last_retire = fedp_result_fire && mdata_last_out;
+    assign result_if.data.header = mdata_queue_out;
 
-    assign result_if.data.header = setup_valid_r ? setup_header_r : mdata_queue_out;
+    // -----------------------------------------------------------------------
+    // Accumulators
+    // -----------------------------------------------------------------------
+    // Micro-op taken in T: register-file read in T+1, data in T+2, into the
+    // FEDP at its end, write in T+2+FEDP_LATENCY+2.
+
+    localparam ACC_LATENCY = PIPE_LATENCY + 1;
+
+    typedef struct packed {
+        logic                    valid;
+        logic [ISSUE_WIS_W-1:0]  wis;
+        logic [RV_REGS_BITS-1:0] regno;
+        logic                    f16;
+        logic                    high;
+        logic                    last;
+        logic [`VX_CFG_NUM_THREADS-1:0] tmask;
+    } acc_op_t;
+
+    // H100 fragment order (VX_tcu_uops): step_n = 2j + e, step_m = h
+    wire [RV_REGS_BITS-1:0] acc_regno = h100_f16d ? {step_n[4:1], step_m[0]} : {step_n[3:1], step_m[0], step_n[0]};
+    wire [ISSUE_WIS_W-1:0] acc_wis = wid_to_wis(execute_if.data.header.wid);
+
+    acc_op_t acc_in;
+    assign acc_in.valid = execute_fire && is_wgmma;
+    assign acc_in.wis   = acc_wis;
+    assign acc_in.regno = acc_regno;
+    assign acc_in.f16   = h100_f16d;
+    assign acc_in.high  = step_n[0];
+    assign acc_in.last  = execute_if.data.op_args.tcu.is_last_uop;
+    assign acc_in.tmask = execute_if.data.header.tmask;
+
+    // acc_pipe[a]: the micro-op taken a cycles ago
+    acc_op_t acc_pipe [ACC_LATENCY+1];
+    assign acc_pipe[0] = acc_in;
+    for (genvar a = 1; a <= ACC_LATENCY; ++a) begin : g_acc_pipe
+        reg op_valid_r;
+        reg [$bits(acc_op_t)-2:0] op_r;
+        always @(posedge clk) begin
+            op_valid_r <= acc_pipe[a-1].valid && ~reset;
+            op_r       <= ($bits(acc_op_t)-1)'(acc_pipe[a-1]);
+        end
+        assign acc_pipe[a] = {op_valid_r, op_r};
+    end
+
+    assign acc_if.rd_valid = acc_pipe[1].valid;
+    assign acc_if.rd_wis   = acc_pipe[1].wis;
+    assign acc_if.rd_reg   = acc_pipe[1].regno;
+
+    // The micro-op order leaves at least 8 cycles between two uses of one
+    // accumulator of a warp. A longer way to the write needs the comparison.
+    localparam ACC_MIN_REUSE = 8;
+    wire acc_ready;
+    if (ACC_LATENCY > ACC_MIN_REUSE) begin : g_acc_wait
+        wire [ACC_LATENCY-1:ACC_MIN_REUSE] acc_match;
+        for (genvar a = ACC_MIN_REUSE; a < ACC_LATENCY; ++a) begin : g_acc_match
+            assign acc_match[a] = acc_pipe[a].valid && (acc_pipe[a].wis == acc_wis) && (acc_pipe[a].regno == acc_regno);
+        end
+        assign acc_ready = ~(is_wgmma && (| acc_match));
+    end else begin : g_no_acc_wait
+        assign acc_ready = 1'b1;
+    end
+`ifdef SIMULATION
+    for (genvar a = 1; a < ACC_LATENCY; ++a) begin : g_acc_check
+        `RUNTIME_ASSERT (~(acc_in.valid && acc_pipe[a].valid && (acc_pipe[a].wis == acc_wis) && (acc_pipe[a].regno == acc_regno)),
+            ("%t: %s: accumulator read before its write, wid=%0d, reg=f%0d", $time, INSTANCE_ID, execute_if.data.header.wid, acc_regno))
+    end
+`endif
 
     // -----------------------------------------------------------------------
     // Operand offset computation
@@ -284,34 +308,56 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
     wire [TCU_TC_M-1:0][TCU_TC_N-1:0][31:0] d_val;
 
+    // One A row per i, one B column per j
+    wire [TCU_TC_M-1:0][FEDP_K-1:0][31:0] a_rows;
+    wire [TCU_TC_N-1:0][FEDP_K-1:0][31:0] b_cols;
+    for (genvar k_idx = 0; k_idx < FEDP_K; ++k_idx) begin : g_operands
+        for (genvar i = 0; i < TCU_TC_M; ++i) begin : g_a
+            wire [31:0] a_wmma;
+            if (k_idx < TCU_TC_K) begin : g_lo
+                assign a_wmma = 32'(execute_if.data.rs1_data[a_off + i * TCU_TC_K + k_idx]);
+            end else begin : g_hi
+                assign a_wmma = 32'b0;
+            end
+            assign a_rows[i][k_idx] = is_wgmma ? 32'(rs1_data[i * TCU_WG_FEDP_K + k_idx]) : a_wmma;
+        end
+        for (genvar j = 0; j < TCU_TC_N; ++j) begin : g_b
+            wire [31:0] b_wmma;
+            if (k_idx < TCU_TC_K) begin : g_lo
+                assign b_wmma = 32'(rs2_data[b_off_wm + j * TCU_TC_K + k_idx]);
+            end else begin : g_hi
+                assign b_wmma = 32'b0;
+            end
+            assign b_cols[j][k_idx] = is_wgmma ? 32'(rs2_data[int'(b_off_wg) + j * TCU_WG_FEDP_K + k_idx]) : b_wmma;
+        end
+    end
+
+    // They wait for the accumulator before the broadcast, where they are few.
+    wire [TCU_TC_M-1:0][FEDP_K-1:0][31:0] a_rows_s;
+    wire [TCU_TC_N-1:0][FEDP_K-1:0][31:0] b_cols_s;
+    wire [TCU_TC_M*TCU_TC_N-1:0][31:0] c_regs, c_regs_s;
+    wire [4:0] fmt_s_s, fmt_d_s;
+    wire is_wgmma_s;
+    for (genvar l = 0; l < TCU_TC_M * TCU_TC_N; ++l) begin : g_c_regs
+        assign c_regs[l] = 32'(execute_if.data.rs3_data[l]);
+    end
+    VX_pipe_register #(
+        .DATAW (1 + 5 + 5 + (TCU_TC_M * TCU_TC_N + (TCU_TC_M + TCU_TC_N) * FEDP_K) * 32),
+        .DEPTH (2)
+    ) pipe_operands (
+        .clk      (clk),
+        .reset    (reset),
+        .enable   (1'b1),
+        .data_in  ({is_wgmma,   fmt_s,   fmt_d,   c_regs,   b_cols,   a_rows}),
+        .data_out ({is_wgmma_s, fmt_s_s, fmt_d_s, c_regs_s, b_cols_s, a_rows_s})
+    );
+
     for (genvar i = 0; i < TCU_TC_M; ++i) begin : g_i
         for (genvar j = 0; j < TCU_TC_N; ++j) begin : g_j
-            wire [FEDP_K-1:0][31:0] a_row, b_col;
-            for (genvar k_idx = 0; k_idx < FEDP_K; ++k_idx) begin : g_slice_assign
-                localparam int WG_B_IDX = j * TCU_WG_FEDP_K + k_idx;
-                if (k_idx < TCU_TC_K) begin : g_lo
-                    wire [31:0] a_wgmma_smem = 32'(rs1_data[i * TCU_WG_FEDP_K + k_idx]);
-                    wire [31:0] a_wgmma_reg  = 32'(execute_if.data.rs1_data[i * TCU_TC_K + k_idx]);
-                    assign a_row[k_idx] = is_wgmma
-                        ? (wg_a_smem ? a_wgmma_smem : a_wgmma_reg)
-                        : 32'(execute_if.data.rs1_data[a_off + i * TCU_TC_K + k_idx]);
-                    assign b_col[k_idx] =
-                        is_wgmma ? 32'(rs2_data[int'(b_off_wg) + WG_B_IDX]) :
-                        32'(rs2_data[b_off_wm + j * TCU_TC_K + k_idx]);
-                end else begin : g_hi
-                    wire [31:0] a_wgmma_smem = 32'(rs1_data[i * TCU_WG_FEDP_K + k_idx]);
-                    wire [31:0] a_wgmma_reg =
-                        32'b0;
-                    assign a_row[k_idx] = (is_wgmma
-                        ) ? (wg_a_smem ? a_wgmma_smem : a_wgmma_reg) : 32'b0;
-                    assign b_col[k_idx] =
-                        is_wgmma ? 32'(rs2_data[int'(b_off_wg) + WG_B_IDX]) :
-                        32'b0;
-                end
-            end
-
-            wire [31:0] c_reg = 32'(execute_if.data.rs3_data[i * TCU_TC_N + j]);
-            wire [31:0] c_val = h100_f16d ? {16'b0, (step_n[0] ? c_reg[31:16] : c_reg[15:0])} : c_reg;
+            wire [31:0] acc_reg = acc_if.rd_data[i * TCU_TC_N + j];
+            wire [31:0] c_val = ~is_wgmma_s      ? c_regs_s[i * TCU_TC_N + j] :
+                                 acc_pipe[2].f16 ? {16'b0, (acc_pipe[2].high ? acc_reg[31:16] : acc_reg[15:0])}
+                                                 : acc_reg;
 
         // Dual-side sparse lane mask
         `ifdef VX_CFG_TCU_TYPE_TFR
@@ -329,7 +375,7 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
                 .clk      (clk),
                 .reset    (reset),
                 .enable   (1'b1),
-                .data_in  ({c_val,   fmt_s,   fmt_d,   b_col,   a_row}),
+                .data_in  ({c_val,   fmt_s_s, fmt_d_s, b_cols_s[j], a_rows_s[i]}),
                 .data_out ({c_val_r, fmt_s_r, fmt_d_r, b_col_r, a_row_r})
             );
 
@@ -425,18 +471,42 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             always @(posedge clk) begin
                 if (execute_if.valid && execute_if.ready) begin
                     `TRACE(3, ("%t: %s FEDP-enq: wid=%0d, cta_id=%0d, i=%0d, j=%0d, m=%0d, n=%0d, a_row=", $time, INSTANCE_ID, execute_if.data.header.wid, execute_if.data.header.cta_id, i, j, step_m, step_n))
-                    `TRACE_ARRAY1D(2, "0x%0h", a_row, FEDP_K)
+                    `TRACE_ARRAY1D(2, "0x%0h", a_rows[i], FEDP_K)
                     `TRACE(3, (", b_col="));
-                    `TRACE_ARRAY1D(2, "0x%0h", b_col, FEDP_K)
-                    `TRACE(3, (", c_val=0x%0h (#%0d)\n", c_val, execute_if.data.header.uuid));
+                    `TRACE_ARRAY1D(2, "0x%0h", b_cols[j], FEDP_K)
+                    `TRACE(3, (" (#%0d)\n", execute_if.data.header.uuid));
                 end
                 if (result_if.valid && result_if.ready) begin
                     `TRACE(3, ("%t: %s FEDP-deq: wid=%0d, cta_id=%0d, i=%0d, j=%0d, d_val=0x%0h (#%0d)\n", $time, INSTANCE_ID, result_if.data.header.wid, result_if.data.header.cta_id, i, j, result_if.data.data[i * TCU_TC_N + j][31:0], result_if.data.header.uuid));
+                end
+                if (acc_if.wr_valid) begin
+                    `TRACE(3, ("%t: %s FEDP-acc: wis=%0d, i=%0d, j=%0d, reg=f%0d, high=%b, d_val=0x%0h\n", $time, INSTANCE_ID, acc_if.wr_wis, i, j, acc_if.wr_reg, acc_if.wr_high, acc_if.wr_data[i * TCU_TC_N + j]));
                 end
             end
         `endif // DBG_TRACE_TCU
         end
     end
+
+    // -----------------------------------------------------------------------
+    // Accumulator writes
+    // -----------------------------------------------------------------------
+    // Registered: the bank and the scoreboard are at the other end of the slice.
+
+    reg [TCU_TC_M*TCU_TC_N-1:0][31:0] acc_wr_data_r;
+    always @(posedge clk) begin
+        for (integer l = 0; l < TCU_TC_M * TCU_TC_N; ++l) begin
+            acc_wr_data_r[l] <= acc_pipe[ACC_LATENCY-1].f16 ? {2{d_val[l / TCU_TC_N][l % TCU_TC_N][15:0]}}
+                                                            : d_val[l / TCU_TC_N][l % TCU_TC_N];
+        end
+    end
+    assign acc_if.wr_valid = acc_pipe[ACC_LATENCY].valid;
+    assign acc_if.wr_wis   = acc_pipe[ACC_LATENCY].wis;
+    assign acc_if.wr_reg   = acc_pipe[ACC_LATENCY].regno;
+    assign acc_if.wr_tmask = acc_pipe[ACC_LATENCY].tmask;
+    assign acc_if.wr_f16   = acc_pipe[ACC_LATENCY].f16;
+    assign acc_if.wr_high  = acc_pipe[ACC_LATENCY].high;
+    assign acc_if.wr_data  = acc_wr_data_r;
+    assign acc_if.wr_last  = acc_pipe[ACC_LATENCY].last;
 
     // -----------------------------------------------------------------------
     // Result landing queue
@@ -450,11 +520,9 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     wire [RESULT_DATAW-1:0] landq_data;
     wire landq_empty, landq_full;
 
-    // A setup result occupying the interface must neither bypass into nor
-    // pop the landing queue: its slot carries no FEDP payload.
-    wire landq_bypass = landq_empty && result_if.ready && ~setup_valid_r;
+    wire landq_bypass = landq_empty && result_if.ready;
     wire landq_push   = fedp_done && ~landq_bypass;
-    wire landq_pop    = result_fire && ~landq_empty && ~setup_valid_r;
+    wire landq_pop    = result_fire && ~landq_empty;
 
     VX_fifo_queue #(
         .DATAW (RESULT_DATAW),
@@ -475,7 +543,7 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         `UNUSED_PIN(size)
     );
 
-    assign result_if.valid = setup_valid_r || fedp_done || ~landq_empty;
+    assign result_if.valid = fedp_done || ~landq_empty;
 
     wire [RESULT_DATAW-1:0] result_data = landq_empty ? RESULT_DATAW'(d_val) : landq_data;
 

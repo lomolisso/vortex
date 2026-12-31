@@ -29,16 +29,26 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
     VX_decode_if.slave      decode_if,
     VX_writeback_if.slave   writeback_if,
     VX_dispatch_if.master   dispatch_if [NUM_EX_UNITS],
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    VX_tcu_acc_if.slave     tcu_acc_if,
+`endif
     input warp_drain_t [PER_ISSUE_WARPS-1:0] warp_drain,
     output wire             warp_issued,
     output wire [ISSUE_WIS_W-1:0] warp_issued_wis,
-    output wire [EX_BITS-1:0] warp_issued_ex
+    output wire [EX_BITS-1:0] warp_issued_ex,
+    output wire             warp_issued_commits
 );
     VX_ibuffer_if ibuffer_if [PER_ISSUE_WARPS]();
     VX_scoreboard_if scoreboard_if();
     VX_operands_if operands_if();
 
     wire [NUM_EX_UNITS-1:0] fu_release;
+
+    // The scoreboard sees a result when the register file takes it.
+    VX_writeback_if written_if();
+    assign written_if.valid = writeback_if.valid && writeback_if.ready;
+    assign written_if.data  = writeback_if.data;
+    `UNUSED_VAR (written_if.ready)
 
     VX_ibuffer #(
         .INSTANCE_ID (`SFORMATF(("%s-ibuffer", INSTANCE_ID))),
@@ -63,13 +73,18 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
         .perf_stalls    (issue_perf.scb_stalls),
     `endif
         .fu_release     (fu_release),
-        .writeback_if   (writeback_if),
+        .writeback_if   (written_if),
         .warp_drain     (warp_drain),
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        .acc_done_valid (tcu_acc_if.wr_valid && tcu_acc_if.wr_last),
+        .acc_done_wis   (tcu_acc_if.wr_wis),
+    `endif
         .ibuffer_if     (ibuffer_if),
         .scoreboard_if  (scoreboard_if),
         .issued_valid   (warp_issued),
         .issued_wis     (warp_issued_wis),
-        .issued_ex      (warp_issued_ex)
+        .issued_ex      (warp_issued_ex),
+        .issued_commits (warp_issued_commits)
     );
 
     VX_operands #(
@@ -82,6 +97,9 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
         .perf_stalls    (issue_perf.opd_stalls),
      `endif
         .writeback_if   (writeback_if),
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        .tcu_acc_if     (tcu_acc_if),
+    `endif
         .scoreboard_if  (scoreboard_if),
         .operands_if    (operands_if)
     );
@@ -120,7 +138,7 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
         }, {
             decode_fire,
             operands_fire,
-            writeback_if.valid // ack-free
+            writeback_if.valid && writeback_if.ready
         }, {
             decode_if.data.uuid,
             decode_if.data.wid,

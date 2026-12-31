@@ -94,6 +94,7 @@ module VX_issue_top import VX_gpu_pkg::*; #(
 
     for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_writeback_if
         assign writeback_if[i].valid = writeback_valid[i];
+        `UNUSED_VAR (writeback_if[i].ready)
         assign writeback_if[i].data.uuid = writeback_uuid[i];
         assign writeback_if[i].data.wis = writeback_wis[i];
         assign writeback_if[i].data.eop_wis = PER_ISSUE_WARPS'(writeback_eop[i]) << writeback_wis[i];
@@ -133,6 +134,7 @@ module VX_issue_top import VX_gpu_pkg::*; #(
         assign issued_valids[i] = issue_sched_if[i].valid;
         `UNUSED_VAR (issue_sched_if[i].wis)
         `UNUSED_VAR (issue_sched_if[i].ex_type)
+        `UNUSED_VAR (issue_sched_if[i].commits)
     end
     assign issued_warps_cnt = ISSUE_ISW_SIZEW'($countones(issued_valids));
 

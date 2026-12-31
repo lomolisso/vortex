@@ -17,6 +17,8 @@
 #include "tensor_cfg.h"
 #include <rvfloats.h>
 #include "core.h"
+#include "operands.h"
+#include "scoreboard.h"
 #include "scheduler.h"
 #include "local_mem.h"
 #include "processor_impl.h"
@@ -42,9 +44,15 @@ static constexpr bool kFedp2K = false;
 
 // Dot-product pipeline depth of the configured tensor-PE type.
 static constexpr uint32_t kFedpLatency = VX_CFG_TCU_LATENCY;
-// End-to-end MMA uop cost: dispatch plus the dot-product pipeline (an
+// A micro-op accepted in cycle T reads its accumulator's bank in T+1, enters
+// the dot-product pipeline with it after T+2, and its registered result writes
+// the bank in T + kAccWrite. A WGMMA comes back to a register after NRC >= 8
+// micro-ops, so a tree of up to 4 cycles never meets its own older result.
+static constexpr uint32_t kAccRead = 1;
+static constexpr uint32_t kAccWrite = 4 + kFedpLatency;
+// A micro-op that goes on to the commit stage reaches it with its result (an
 // unblocked result bypasses the landing queue).
-static constexpr uint32_t kMmaLatency = 1 + kFedpLatency;
+static constexpr uint32_t kMmaLatency = 3 + kFedpLatency;
 
 inline uint64_t nan_box(uint32_t value) {
   return value | 0xffffffff00000000;
@@ -309,15 +317,12 @@ public:
     : simobject_(simobject)
     , core_(core)
     , perf_stats_()
-  {
-    exec_done_.fill(false);
-  }
+  {}
 
   ~Impl() {}
 
   void reset() {
     perf_stats_ = PerfStats();
-    exec_done_.fill(false);
     this->wg_reset();
     this->h100_reset();
   }
@@ -362,12 +367,10 @@ private:
   TcuUnit*   simobject_;
   Core*         core_;
   mutable PerfStats perf_stats_;
-  // Per-block guard: execute already happened for this trace; reset on pop().
-  std::array<bool, VX_CFG_NUM_TCU_BLOCKS> exec_done_;
 
 public:
   // wgmma commit/wait groups, as VX_tcu_groups: per warp, `issued` WGMMAs
-  // (first compute uop accepted), `done` ones (last compute result retired),
+  // (first compute uop accepted), `done` ones (last accumulator written),
   // and the commit_group boundaries; a group is pending while its boundary
   // exceeds `done`. Retires, waits and commits drop the boundaries at or
   // below `done`.
@@ -384,7 +387,7 @@ public:
   void wg_reset() {
     wg_.fill(wg_groups_t{});
     for (auto& r : wg_ready_) r.reset();
-    for (auto& q : wg_out_last_) q.clear();
+    wg_done_.clear();
   }
 
   static uint32_t wg_pending(const wg_groups_t& g, uint32_t done) {
@@ -411,31 +414,12 @@ public:
     }
   }
 
-  void wg_result_arrived(uint32_t b, instr_trace_t* trace) {
-    auto tcu_type = std::get<TcuType>(trace->op_type);
-    bool last = false;
-    if (tcu_is_wgmma(tcu_type)) {
-      auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
-      last = args.is_last_uop && !args.is_setup_uop;
-    }
-    wg_out_last_.at(b).push_back(last ? int32_t(trace->wid) : -1);
-  }
-
-  void wg_result_retired(uint32_t b) {
-    auto& order = wg_out_last_.at(b);
-    int32_t wid = order.front();
-    order.pop_front();
-    if (wid < 0)
-      return;
-    this->h100_wg_retired(uint32_t(wid));
-  }
-
 private:
   std::array<wg_groups_t, VX_CFG_NUM_WARPS> wg_;
   // Per block: warps whose wait is satisfied, awaiting their release.
   std::array<std::bitset<VX_CFG_NUM_WARPS>, VX_CFG_NUM_TCU_BLOCKS> wg_ready_;
-  // Per block, per result in Outputs: the warp of a WGMMA's last result, else -1.
-  std::array<std::deque<int32_t>, VX_CFG_NUM_TCU_BLOCKS> wg_out_last_;
+  // The last write of each WGMMA in the pipelines: cycle, warp.
+  std::deque<std::pair<uint64_t, uint32_t>> wg_done_;
 #include "tcu_h100_impl.h"
 };
 
@@ -688,7 +672,7 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
 ///////////////////////////////////////////////////////////////////////////////
 
 TcuUnit::TcuUnit(const SimContext &ctx, const char* name, Core* core)
-	: FuncUnit(ctx, name, core, 1u << log2ceil(VX_CFG_TCU_LATENCY + 1)) // landing-queue depth bounds results awaiting the consumer
+	: FuncUnit(ctx, name, core, 1u << log2ceil(VX_CFG_TCU_LATENCY + 3)) // landing-queue depth bounds results awaiting the consumer
 	, SlotIn(this, 4 * VX_CFG_NUM_WARPS + 8)
 	, UnlockOut(VX_CFG_NUM_TCU_BLOCKS, SimChannel<uint32_t>(this))
 	, impl_(new Impl(this, core))
@@ -696,16 +680,6 @@ TcuUnit::TcuUnit(const SimContext &ctx, const char* name, Core* core)
   char sname[128];
   snprintf(sname, sizeof(sname), "%s-tbuf", name);
   tbuf_ = TcuTbuf::Create(sname);
-  // A result retires as the commit takes it, which the unit sees as its
-  // output's pop; the queue order is the arrival order.
-  for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
-    Outputs.at(b).tx_callback([this, b](instr_trace_t* const& trace, uint64_t /*cycle*/) {
-      impl_->wg_result_arrived(b, trace);
-    });
-    Outputs.at(b).pop_callback([this, b]() {
-      impl_->wg_result_retired(b);
-    });
-  }
 }
 
 TcuUnit::~TcuUnit() {

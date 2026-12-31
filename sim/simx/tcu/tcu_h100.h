@@ -90,6 +90,15 @@ inline uint32_t uop_count(const IntrTcuArgs& args) {
   return nrc(args.cd_nregs) * (packed(args.fmt_d) ? 4 : 2);
 }
 
+// The accumulator register of a micro-op, from the steps it carries.
+inline uint32_t acc_reg(const IntrTcuArgs& args) {
+  const uint32_t j = args.step_n >> 1;
+  return packed(args.fmt_d) ? ((j << 1) | args.step_m)
+                            : ((j << 2) | (args.step_m << 1) | (args.step_n & 1));
+}
+
+// The micro-ops name no accumulator: the tensor unit reads and writes f0..NRC-1
+// at the register file itself, and the scoreboard holds the others off.
 inline void uop_fill(Instr& uop, const IntrTcuArgs& args, uint32_t ctr, uint32_t total) {
   const uint32_t n  = nrc(args.cd_nregs);
   const uint32_t lg = log2ceil(n);
@@ -105,15 +114,9 @@ inline void uop_fill(Instr& uop, const IntrTcuArgs& args, uint32_t ctr, uint32_t
   uop.set_op_type(TcuType::WGMMA);
   uop.set_args(IntrTcuArgs{args.is_a_smem, args.cd_nregs, args.fmt_s, args.fmt_d,
                            h, 2 * j + e, k, first ? 1u : 0u, last ? 1u : 0u, 0});
-  uop.set_dest_reg(r, RegType::Float);
   if (first) {
     uop.set_src_reg(0, VX_FE_UR_WG_DESC, RegType::Uniform);
     uop.set_src_reg(1, VX_FE_UR_WG_DESC + 1, RegType::Uniform);
-  }
-  uop.set_src_reg(2, r, RegType::Float);
-  if (packed(args.fmt_d)) {
-    // One f16 half of the register; the other half and the NaN box stay.
-    uop.set_dst_bytesel(uint8_t(0x3u << (2 * e)));
   }
   uop.set_fu_lock(first);
   uop.set_fu_unlock(last);

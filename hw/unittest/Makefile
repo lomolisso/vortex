@@ -897,6 +897,35 @@ run-issue-credit:
 	  $(MAKE) -C issue_credit run CONFIGS="$$c" || rc=1; \
 	done; exit $$rc
 
+# The operand stage with the tensor unit's own accesses to the accumulators, with
+# one collector per slice, with two and with four (RV64 only).
+run-operands:
+ifeq ($(XLEN),64)
+	rc=0; for w in 8 32 64; do \
+	  c="$(ISSUE_CREDIT_CONFIGS) -DVX_CFG_NUM_THREADS=4 -DVX_CFG_NUM_WARPS=$$w"; \
+	  $(MAKE) -C operands clean && \
+	  $(MAKE) -C operands CONFIGS="$$c" && \
+	  $(MAKE) -C operands run CONFIGS="$$c" || rc=1; \
+	done; exit $$rc
+else
+	@echo "run-operands: the bench's registers have 64 bits; nothing to run at XLEN $(XLEN)"
+endif
+
+# One whole issue slice with WGMMAs against a machine that executes each warp in
+# order, with one collector per slice and with four (RV64 only; a WGMMA needs 32
+# lanes).
+run-acc-order:
+ifeq ($(XLEN),64)
+	rc=0; for w in 8 64; do \
+	  c="$(filter-out -DVX_CFG_SIMD_WIDTH=%,$(ISSUE_CREDIT_CONFIGS)) -DVX_CFG_SIMD_WIDTH=32 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=$$w"; \
+	  $(MAKE) -C acc_order clean && \
+	  $(MAKE) -C acc_order CONFIGS="$$c" && \
+	  $(MAKE) -C acc_order run CONFIGS="$$c" || rc=1; \
+	done; exit $$rc
+else
+	@echo "run-acc-order: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
+endif
+
 # The tensor unit's operand fetch (RV64 only), alone and against the SimX engine
 # cycle by cycle, then the SimX engine alone on the same scenarios.
 run-tcu-fetch:
@@ -921,6 +950,8 @@ clean:
 	$(MAKE) -C core clean
 	$(MAKE) -C issue clean
 	$(MAKE) -C issue_credit clean
+	$(MAKE) -C operands clean
+	$(MAKE) -C acc_order clean
 	$(MAKE) -C lmem_switch clean
 	$(MAKE) -C mem_unit clean
 	$(MAKE) -C lane_dispatch clean

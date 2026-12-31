@@ -111,6 +111,8 @@ module VX_execute import VX_gpu_pkg::*; #(
 `ifdef VX_CFG_EXT_TCU_ENABLE
     // Tensor operand reads of the shared memory
     VX_sm_row_rd_if.master  tcu_row_if,
+    // the accumulators at the register file
+    VX_tcu_acc_if.master    tcu_acc_if [`VX_CFG_ISSUE_WIDTH],
 `endif
 
     // DCR-CSR interface
@@ -185,6 +187,7 @@ module VX_execute import VX_gpu_pkg::*; #(
         .tcu_start_wid  (tcu_start_wid),
         .tcu_issue_valid (tcu_issue_valid),
         .tcu_issue_wid  (tcu_issue_wid),
+        .acc_if         (tcu_acc_if),
         .unlock_if      (tcu_unlock_if),
         .dispatch_if    (dispatch_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .commit_if      (commit_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH])

@@ -696,7 +696,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         ) per_warp_ctr (
             .clk       (clk),
             .reset     (reset),
-            .incr      (issue_sched_if[isw].valid && (issue_sched_if[isw].wis == ISSUE_WIS_W'(wis))),
+            .incr      (issue_sched_if[isw].valid && issue_sched_if[isw].commits && (issue_sched_if[isw].wis == ISSUE_WIS_W'(wis))),
             .decr      (commit_sched_if.committed_warps[i]),
             .empty     (pending_warp_empty[i]),
             .alm_empty (pending_warp_alm_empty[i]),

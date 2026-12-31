@@ -35,6 +35,7 @@ class Socket;
 class ProcessorImpl;
 class Scheduler;
 class Scoreboard;
+class Operands;
 class CsrUnit;
 class TcuUnit;
 class SfuUnit;
@@ -207,6 +208,7 @@ public:
 
   Scheduler&  scheduler();
   Scoreboard& scoreboard();
+  Operands&   operands(uint32_t iw);
   CsrUnit&    csr_unit();
   uint32_t    mpm_class() const;
 

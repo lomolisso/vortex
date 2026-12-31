@@ -15,6 +15,8 @@
 
 #include "instr_trace.h"
 #include "ram_stats.h"
+#include <array>
+#include <deque>
 
 namespace vortex {
 
@@ -51,6 +53,18 @@ public:
     return total_stalls_;
   }
 
+  // The tensor unit's own access to an accumulator: it addresses the bank
+  // itself and wins there against the collector's read and the commit stage's
+  // write of that cycle. Booked ahead, in cycle order; the values move at once,
+  // as the scoreboard keeps everybody else away from them.
+  using freg_t = std::array<uint64_t, VX_CFG_NUM_THREADS>;
+  const freg_t& acc_read(uint32_t wid, uint32_t reg, uint64_t cycle);
+  void acc_write(uint32_t wid, uint32_t reg, const freg_t& data, const ThreadMask& tmask,
+                 uint8_t bytesel, uint64_t cycle);
+
+  // Does the tensor unit write the bank of this result in this cycle?
+  bool acc_write_hits(const instr_trace_t* trace);
+
   // DTM debug-only accessor: returns a mutable ref to the integer
   // register file entry for warp slot `slot`, register `reg`, lane `lane`.
   // Used exclusively by sim/simx/dtm/debug_module.cpp (single-hart debug,
@@ -76,8 +90,15 @@ private:
 
   uint32_t total_stalls_ = 0;
   instr_trace_t* cur_trace_ = nullptr;
-  uint64_t       release_cycle_ = 0;
+  uint32_t       passes_done_ = 0;
+  std::vector<uint32_t> pass_banks_;  // [pass] banks the held uop reads
+
+  struct acc_access_t { uint64_t cycle; uint32_t bank; };
+  std::deque<acc_access_t> acc_reads_;
+  std::deque<acc_access_t> acc_writes_;
   RamStats       ram_stats_;
+
+  void plan_passes(const instr_trace_t* trace, uint32_t stalls);
 
   void count_reads(const instr_trace_t* trace);
   void count_write(const instr_trace_t* trace);

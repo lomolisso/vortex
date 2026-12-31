@@ -257,14 +257,10 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
             ibuf_r.op_args.tcu.step_m = 4'(h100_h);
             ibuf_r.op_args.tcu.step_n = h100_n;
             ibuf_r.op_args.tcu.step_k = 4'(h100_k);
-            ibuf_r.wb  = !is_wg_setup_uop;
-            ibuf_r.rd  = make_reg_num(REG_TYPE_F, TCU_WG_RC + h100_r);
-            ibuf_r.rs3 = make_reg_num(REG_TYPE_F, TCU_WG_RC + h100_r);
-            // a packed f16 result writes only its half of the register
-            if (h100_f16d) begin
-                ibuf_r.bytesel = {XLENB_W'(1), XLENB_W'({h100_e, 1'b0})};
-            end
-            ibuf_r.used_rs[2] = !is_wg_setup_uop;
+            // The tensor unit reads and writes the accumulator at the register
+            // file itself; the scoreboard waits for the whole WGMMA.
+            ibuf_r.wb  = 1'b0;
+            ibuf_r.used_rs[2] = 1'b0;
             if (is_wg_setup_uop) begin
                 ibuf_r.used_rs[0] = 1'b0;
             end else if (is_wg_first_compute_uop && wg_a_from_smem) begin

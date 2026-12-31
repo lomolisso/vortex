@@ -269,7 +269,29 @@ tests:
     touches: [hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_opc_unit.sv,
               hw/rtl/core/VX_dispatcher.sv, hw/rtl/VX_gpu_pkg.sv, VX_config.toml, hw/unittest/issue_credit,
               hw/unittest/common.mk, hw/unittest/Makefile]
-  # Its SimX twin for the order in which the collectors hand instructions over.
+  # The operand stage against a plain register file while the tensor unit reads
+  # and writes accumulators at every rate: a result waits exactly when a tensor
+  # write takes its bank, and no operand, result or accumulator is lost, changed
+  # or delivered twice.
+  - id: hw-operands
+    via: script
+    run: "make -C hw/unittest run-operands"
+    touches: [hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_opc_unit.sv, hw/rtl/interfaces/VX_tcu_acc_if.sv,
+              hw/rtl/VX_gpu_pkg.sv, VX_config.toml, hw/unittest/operands, hw/unittest/common.mk, hw/unittest/Makefile]
+  # The same slice with WGMMAs, results of all units and a tensor unit at full
+  # rate against a machine that executes each warp in order: every operand and
+  # every accumulator has its program-order value, exactly the instructions that
+  # name a WGMMA's registers wait for it, and nobody loses its bank for longer
+  # than the walk of the accumulators over the banks allows.
+  - id: hw-acc-order
+    via: script
+    run: "make -C hw/unittest run-acc-order"
+    touches: [hw/rtl/core/VX_issue_slice.sv, hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_operands.sv,
+              hw/rtl/core/VX_opc_unit.sv, hw/rtl/core/VX_ibuffer.sv, hw/rtl/core/VX_dispatcher.sv,
+              hw/rtl/tcu/VX_tcu_uops.sv, hw/rtl/interfaces/VX_tcu_acc_if.sv, hw/rtl/interfaces/VX_writeback_if.sv,
+              hw/rtl/VX_gpu_pkg.sv, VX_config.toml, hw/unittest/acc_order, hw/unittest/common.mk, hw/unittest/Makefile]
+  # The SimX twin of hw-issue-credit for the order in which the collectors hand
+  # instructions over.
   - id: sw-issue-order
     via: script
     run: "make -C tests/unittest/issue_order run"

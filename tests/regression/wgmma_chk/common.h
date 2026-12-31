@@ -33,6 +33,10 @@ enum : uint32_t {
   OP_BSTORE,    // 2 KB bulk store from p0 + bulk wait
   OP_SFLOOD,    // shared stores without any wait
   OP_LFLOOD,    // eight shared loads in flight
+  OP_CALC,      // n turns of calc_turn on four chains from seed p1, results to out + p0
+  OP_BEHIND,    // wgmma, the clock, one instruction, the clock: the cycles between the two clock
+                // reads to stamp p0; p1 = 0: the instruction names no
+                // accumulator, 1-3: it reads one of f0-7, f8-15, f16-31, 4-6: it writes one
   OP_COUNT
 };
 
@@ -42,6 +46,17 @@ typedef struct {
 } op_t;
 
 constexpr uint32_t kStamps = 8;
+
+// Loads, integer, float and special-register results of one warp: `word` is a
+// word of the image (4 KB), `special` the lane's number. The product is exact, so
+// that a fused multiply-add gives the same bits.
+constexpr uint32_t kChains = 4, kCalcWords = 1024;
+inline __attribute__((always_inline)) uint32_t calc_int(uint32_t x, uint32_t word, uint32_t special) {
+  return (x ^ word) * 1664525u + special * 2654435761u + 1013904223u;
+}
+inline __attribute__((always_inline)) float calc_float(float f, uint32_t x) {
+  return f * 0.5f + (float)(int32_t)(x >> 4);
+}
 
 typedef struct {
   uint64_t ops, prog, c, out, img, stamp, scratch;

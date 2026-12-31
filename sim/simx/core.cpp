@@ -84,6 +84,7 @@ public:
     , fu_goingfull_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
     , fu_full_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
     , fu_held_(VX_CFG_ISSUE_WIDTH, false)
+    , commit_held_(VX_CFG_ISSUE_WIDTH, nullptr)
     , ibuf_inflight_(VX_CFG_NUM_WARPS, 0)
   {
     const std::string& name = simobject_->name();
@@ -391,6 +392,7 @@ public:
       fu_goingfull_.at(iw).reset();
       fu_full_.at(iw).reset();
       fu_held_.at(iw) = false;
+      commit_held_.at(iw) = nullptr;
     }
 
     pending_instrs_.clear();
@@ -731,8 +733,15 @@ public:
             fence_clean_.set(wid, lsu_p && *lsu_p == LsuType::CFENCE && !this->warp_dirty(wid));
           }
         #ifdef VX_CFG_EXT_TCU_ENABLE
-          if (uop_trace->fu_type == FUType::TCU)
+          bool tcu_result = false;  // the micro-op ends in the commit stage
+          if (uop_trace->fu_type == FUType::TCU) {
             tcu_unit_->tbuf()->issued(wid);
+            auto args_p = std::get_if<IntrTcuArgs>(&uop_trace->instr_ptr->get_args());
+            bool is_wg = tcu_is_wgmma(std::get<TcuType>(uop_trace->op_type));
+            if (is_wg && args_p->is_first_uop)
+              scoreboard_->reserve_acc(uop_trace);
+            tcu_result = !is_wg || args_p->is_last_uop;
+          }
         #endif
           DT(3, simobject_->name() << "-pipeline issue: " << *uop_trace);
           if (uop_trace->wb) {
@@ -741,7 +750,11 @@ public:
           }
           scoreboard_->reserve_fcsr(uop_trace);
           // A release's CFENCE: a barrier waits for its commit.
-          if (uop_trace != trace && !trace->instr_ptr->is_macro_op())
+          bool pending_uop = !trace->instr_ptr->is_macro_op();
+        #ifdef VX_CFG_EXT_TCU_ENABLE
+          pending_uop |= tcu_result;
+        #endif
+          if (uop_trace != trace && pending_uop)
             pending_instrs_.push_back(uop_trace);
           // Update FU lock state: 10=acquire, 01=release. The merge of the
           // operand collectors keeps the sequence contiguous from here to its
@@ -858,6 +871,10 @@ public:
       }
     }
 
+  #ifdef VX_CFG_EXT_TCU_ENABLE
+    scoreboard_->acc_update();
+  #endif
+
     // process completed instructions: one beat per issue slice per cycle,
     // granted fixed-priority in EX-unit order (ALU highest, then LSU, SFU,
     // FPU, TCU) — a busy higher class starves lower ones' writebacks.
@@ -868,17 +885,30 @@ public:
     #endif
     };
     for (uint32_t iw = 0; iw < VX_CFG_ISSUE_WIDTH; ++iw) {
-      SimChannel<instr_trace_t*>* granted = nullptr;
-      for (auto fu : kCommitPrio) {
-        auto& queue = *commit_queues_.at(iw).at((uint32_t)fu);
-        if (!queue.empty()) {
-          granted = &queue;
-          break;
+      SimChannel<instr_trace_t*>* granted = commit_held_.at(iw);
+      if (!granted) {
+        for (auto fu : kCommitPrio) {
+          auto& queue = *commit_queues_.at(iw).at((uint32_t)fu);
+          if (!queue.empty()) {
+            granted = &queue;
+            break;
+          }
         }
       }
       if (!granted)
         continue;
       auto trace = granted->peek();
+
+      // The tensor unit writes the bank this cycle: the result stays in the
+      // arbiter's output register, and nobody overtakes it there.
+      commit_held_.at(iw) = nullptr;
+      if (trace->wb && operands_.at(iw)->acc_write_hits(trace)) {
+        commit_held_.at(iw) = granted;
+      #ifdef VX_CFG_EXT_TCU_ENABLE
+        tcu_csv(SimPlatform::instance().cycles(), "rf", int32_t(iw), "wb_wait", "w" + std::to_string(trace->wid));
+      #endif
+        continue;
+      }
 
       // advance to commit stage
       DT(3, simobject_->name() << "-pipeline commit: " << *trace);
@@ -1193,6 +1223,8 @@ public:
 
   TracePool& trace_pool() { return trace_pool_; }
 
+  Operands& operands(uint32_t iw) { return *operands_.at(iw); }
+
 private:
   Core* simobject_;
 
@@ -1237,6 +1269,7 @@ private:
   std::vector<BitVector<>> fu_goingfull_; // [iw] units at their credit limit, first register
   std::vector<BitVector<>> fu_full_;      // [iw] the same as the issue decision sees it
   std::vector<bool> fu_held_;             // [iw] a uop sequence holds the slice
+  std::vector<SimChannel<instr_trace_t*>*> commit_held_; // [iw] the granted result waits for its register-file bank
 
   std::vector<uint32_t> ibuf_inflight_;
 
@@ -1432,6 +1465,7 @@ int Core::get_exitcode() const {
 
 Scheduler& Core::scheduler() { return *impl_->scheduler(); }
 Scoreboard& Core::scoreboard() { return *impl_->scoreboard(); }
+Operands& Core::operands(uint32_t iw) { return impl_->operands(iw); }
 CsrUnit& Core::csr_unit() { return impl_->csr_unit(); }
 uint32_t Core::mpm_class() const { return impl_->mpm_class(); }
 

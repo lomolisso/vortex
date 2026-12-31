@@ -187,6 +187,57 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
       });
       break;
     }
+    case OP_CALC: {
+      const uint32_t* words = (const uint32_t*)arg->img;
+      uint32_t x[kChains];
+      float f[kChains];
+      for (uint32_t i = 0; i < kChains; ++i) {
+        x[i] = p->p1 + i * 77777u + lane * 131u;
+        f[i] = 0.0f;
+      }
+      for (uint32_t t = p->n; t != 0; --t) {
+        vt::detail::unroll_for<kChains>([&](auto k) __attribute__((always_inline)) {
+          const size_t i = (size_t)k;
+          x[i] = calc_int(x[i], words[(x[i] >> 7) % kCalcWords], (uint32_t)csr_read(VX_CSR_THREAD_ID));
+          // With 32 accumulators a float would only move them to the stack.
+          if constexpr (Acc::NRC <= 16) f[i] = calc_float(f[i], x[i]);
+        });
+      }
+      uint32_t* o = (uint32_t*)arg->out + p->p0 + lane;
+      for (uint32_t i = 0; i < kChains; ++i) {
+        o[i * 32] = x[i];
+        ((float*)o)[(kChains + i) * 32] = f[i];
+      }
+      break;
+    }
+    case OP_BEHIND: {
+      const uint64_t da = p->da, db = p->db;
+      uint64_t dt = 0;
+      uint32_t v = 0;
+      auto time = [&](auto behind) __attribute__((always_inline)) {
+        h::wgmma<N, Dt, At, At, TA, TB>(da, db, d);
+        const uint64_t t0 = now();
+        behind();
+        dt = now() - t0;
+      };
+      auto rd = [&](uint32_t r) __attribute__((always_inline)) { __asm__ volatile ("fmv.x.w %0, %1" : "=r"(v) : "f"(d.data[r])); };
+      auto wr = [&](uint32_t r) __attribute__((always_inline)) { __asm__ volatile ("fmv.w.x %0, %1" : "=f"(d.data[r]) : "r"(v)); };
+      switch (p->p1) {
+      case 0: time([&]() __attribute__((always_inline)) { __asm__ volatile ("addi %0, %0, 1" : "+r"(v)); }); break;
+      case 1: time([&]() __attribute__((always_inline)) { rd(7); }); break;
+      case 2: if constexpr (Acc::NRC > 8) time([&]() __attribute__((always_inline)) { rd(15); }); break;
+      case 3: if constexpr (Acc::NRC > 16) time([&]() __attribute__((always_inline)) { rd(31); }); break;
+      case 4: time([&]() __attribute__((always_inline)) { wr(0); }); break;
+      case 5: if constexpr (Acc::NRC > 8) time([&]() __attribute__((always_inline)) { wr(8); }); break;
+      case 6: if constexpr (Acc::NRC > 16) time([&]() __attribute__((always_inline)) { wr(16); }); break;
+      default: break;
+      }
+      use(v);
+      wgmma_commit_group();
+      if (lane == 0)
+        stamp[p->p0] = dt;
+      break;
+    }
     default: break;
     }
   }

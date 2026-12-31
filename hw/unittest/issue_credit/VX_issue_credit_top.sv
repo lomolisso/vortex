@@ -78,6 +78,26 @@ module VX_issue_credit_top import VX_gpu_pkg::*; #(
     end
     assign writeback_if.valid = wb_valid;
     assign writeback_if.data  = wb_data;
+    `UNUSED_VAR (writeback_if.ready) // always: no tensor access here
+    VX_writeback_if  written_if();
+    assign written_if.valid = wb_valid;
+    assign written_if.data  = wb_data;
+    `UNUSED_VAR (written_if.ready)
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    VX_tcu_acc_if    tcu_acc_if();
+    assign tcu_acc_if.rd_valid = 1'b0;
+    assign tcu_acc_if.rd_wis   = '0;
+    assign tcu_acc_if.rd_reg   = '0;
+    assign tcu_acc_if.wr_valid = 1'b0;
+    assign tcu_acc_if.wr_wis   = '0;
+    assign tcu_acc_if.wr_reg   = '0;
+    assign tcu_acc_if.wr_tmask = '0;
+    assign tcu_acc_if.wr_f16   = 1'b0;
+    assign tcu_acc_if.wr_high  = 1'b0;
+    assign tcu_acc_if.wr_data  = '0;
+    assign tcu_acc_if.wr_last  = 1'b0;
+    `UNUSED_VAR (tcu_acc_if.rd_data)
+`endif
     `UNUSED_VAR ({wb_warp, wb_rd})
 
     for (genvar w = 0; w < NW; ++w) begin : g_in
@@ -114,13 +134,18 @@ module VX_issue_credit_top import VX_gpu_pkg::*; #(
         .clk           (clk),
         .reset         (reset),
         .fu_release    (fu_release),
-        .writeback_if  (writeback_if),
+        .writeback_if  (written_if),
         .warp_drain    ('1),
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        .acc_done_valid (1'b0),
+        .acc_done_wis  ('0),
+    `endif
         .ibuffer_if    (ibuffer_if),
         .scoreboard_if (scoreboard_if),
         `UNUSED_PIN (issued_valid),
         `UNUSED_PIN (issued_wis),
-        `UNUSED_PIN (issued_ex)
+        `UNUSED_PIN (issued_ex),
+        `UNUSED_PIN (issued_commits)
     );
 
     VX_operands #(
@@ -129,6 +154,9 @@ module VX_issue_credit_top import VX_gpu_pkg::*; #(
         .clk           (clk),
         .reset         (reset),
         .writeback_if  (writeback_if),
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        .tcu_acc_if    (tcu_acc_if),
+    `endif
         .scoreboard_if (scoreboard_if),
         .operands_if   (operands_if)
     );

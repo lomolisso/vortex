@@ -947,6 +947,28 @@ tests:
   shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
   touches: *chk_touches
   args: "-m stress -g 1 -r 1 -t f16f32 -n 64 -x lsh,ssh,ash -c 18 -L 400"
+# Accumulators read and overwritten right behind a wgmma, beside results of
+# every unit: the hazard check of the core has to make them wait.
+- id: org-wgmma_chk-hot
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m hot -g 1 -r 6 -c 8"
+# The instruction right behind a wgmma waits for the register-file write of the
+# last micro-op if it names an accumulator.
+- id: org-wgmma_chk-behind
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m behind -w 4 -g 1 -r 1 -t f16f32 -n 64"
 - id: org-wgmma_chk-exit
   via: blackbox
   drivers: [simx, rtlsim]

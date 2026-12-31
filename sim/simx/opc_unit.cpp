@@ -46,7 +46,9 @@ OpcUnit::~OpcUnit() {}
 void OpcUnit::on_reset() {
   total_stalls_ = 0;
   cur_trace_ = nullptr;
-  release_cycle_ = 0;
+  passes_done_ = 0;
+  acc_reads_.clear();
+  acc_writes_.clear();
   // The register files are excluded: they are storage, not pipeline state, and
   // a launch is not a device reset. A slot that skips its startup relies on the
   // stack pointer that startup left behind, so clearing them here would strand
@@ -117,11 +119,41 @@ static uint32_t ur_read_slots(const instr_trace_t* trace) {
   }
   return n;
 }
+
+// One pass per cycle: each bank serves one source in it.
+void OpcUnit::plan_passes(const instr_trace_t* trace, uint32_t stalls) {
+  pass_banks_.assign(1 + stalls, 0);
+  passes_done_ = 0;
+  uint32_t used[VX_CFG_NUM_GPR_BANKS] = {};
+  for (const auto& src : trace->src_regs) {
+    if ((src.type != RegType::Integer && src.type != RegType::Float)
+     || (src.type == RegType::Integer && src.idx == 0))
+      continue;
+    const uint32_t bank = src.idx % VX_CFG_NUM_GPR_BANKS;
+    pass_banks_.at(used[bank]++) |= 1u << bank;
+  }
+}
+
+template <typename Q>
+static bool acc_hits(Q& booked, uint64_t cycle, uint32_t banks) {
+  while (!booked.empty() && booked.front().cycle < cycle)
+    booked.pop_front();
+  return !booked.empty() && booked.front().cycle == cycle && ((banks >> booked.front().bank) & 1);
+}
+
 void OpcUnit::on_tick() {
   auto cur_cycle = SimPlatform::instance().cycles();
 
+  if (cur_trace_ != nullptr && passes_done_ < pass_banks_.size()) {
+    if (acc_hits(acc_reads_, cur_cycle, pass_banks_.at(passes_done_))) {
+      ++total_stalls_;
+    } else {
+      ++passes_done_;
+    }
+  }
+
   // forward held uop once its collection phase has elapsed
-  if (cur_trace_ != nullptr && cur_cycle >= release_cycle_) {
+  if (cur_trace_ != nullptr && passes_done_ == pass_banks_.size()) {
     if (!Output.try_send(cur_trace_, 1))
       return;
     DT(3, this->name() << "-pipeline operands: " << *cur_trace_);
@@ -137,7 +169,7 @@ void OpcUnit::on_tick() {
     if (ram_stats_)
       this->count_reads(trace);
     stalls = uniform_ref::collect_stalls(stalls, ur_read_slots(trace));
-    release_cycle_ = cur_cycle + 1 + stalls;
+    this->plan_passes(trace, stalls);
     Input.pop();
   }
 
@@ -247,6 +279,42 @@ void OpcUnit::writeback(instr_trace_t* trace, uint32_t wid) {
     std::abort();
     break;
   }
+}
+
+const OpcUnit::freg_t& OpcUnit::acc_read(uint32_t wid, uint32_t reg, uint64_t cycle) {
+  const uint32_t bank = reg % VX_CFG_NUM_GPR_BANKS;
+  while (!acc_reads_.empty() && acc_reads_.front().cycle < SimPlatform::instance().cycles())
+    acc_reads_.pop_front();
+  acc_reads_.push_back({cycle, bank});
+  if (ram_stats_)
+    ram_stats_.read(bank);
+  return regs_.at(wid_to_opc_slot(wid)).freg_file.at(reg);
+}
+
+void OpcUnit::acc_write(uint32_t wid, uint32_t reg, const freg_t& data, const ThreadMask& tmask,
+                        uint8_t bytesel, uint64_t cycle) {
+  const uint32_t bank = reg % VX_CFG_NUM_GPR_BANKS;
+  while (!acc_writes_.empty() && acc_writes_.front().cycle < SimPlatform::instance().cycles())
+    acc_writes_.pop_front();
+  acc_writes_.push_back({cycle, bank});
+  const uint64_t mask = expand_bytesel64(bytesel);
+  auto& dst = regs_.at(wid_to_opc_slot(wid)).freg_file.at(reg);
+  uint32_t lanes = 0;
+  for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
+    if (!tmask.test(t))
+      continue;
+    dst.at(t) = (dst.at(t) & ~mask) | (data.at(t) & mask);
+    ++lanes;
+  }
+  if (ram_stats_ && lanes != 0)
+    ram_stats_.write(bank, uint64_t(lanes) * __builtin_popcount(bytesel) * 8);
+}
+
+bool OpcUnit::acc_write_hits(const instr_trace_t* trace) {
+  auto& dst = trace->dst_reg;
+  if (dst.type != RegType::Integer && dst.type != RegType::Float)
+    return false;
+  return acc_hits(acc_writes_, SimPlatform::instance().cycles(), 1u << (dst.idx % VX_CFG_NUM_GPR_BANKS));
 }
 
 void OpcUnit::read_ur(RegDataVec& out, uint32_t wid, uint32_t idx, bool quad) const {

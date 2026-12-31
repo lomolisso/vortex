@@ -84,6 +84,7 @@ module VX_uniform_top import VX_gpu_pkg::*; #(
     wire [ISSUE_ISW_W-1:0] wb_isw = wid_to_isw(writeback_wid);
     for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_writeback_if
         assign writeback_if[i].valid = writeback_valid && (wb_isw == ISSUE_ISW_W'(i));
+        `UNUSED_VAR (writeback_if[i].ready)
         always @(*) begin
             writeback_if[i].data = '0;
             writeback_if[i].data.wis      = wid_to_wis(writeback_wid);
@@ -129,6 +130,7 @@ module VX_uniform_top import VX_gpu_pkg::*; #(
         `UNUSED_VAR (issue_sched_if[i].valid)
         `UNUSED_VAR (issue_sched_if[i].wis)
         `UNUSED_VAR (issue_sched_if[i].ex_type)
+        `UNUSED_VAR (issue_sched_if[i].commits)
     end
 
 `ifdef PERF_ENABLE

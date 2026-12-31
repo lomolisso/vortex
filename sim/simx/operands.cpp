@@ -225,3 +225,16 @@ void Operands::writeback(instr_trace_t* trace) {
   auto* opc = opc_units_.at(wid_to_opc_idx(trace->wid)).get();
   opc->writeback(trace, trace->wid);
 }
+
+const OpcUnit::freg_t& Operands::acc_read(uint32_t wid, uint32_t reg, uint64_t cycle) {
+  return opc_units_.at(wid_to_opc_idx(wid))->acc_read(wid, reg, cycle);
+}
+
+void Operands::acc_write(uint32_t wid, uint32_t reg, const OpcUnit::freg_t& data, const ThreadMask& tmask,
+                         uint8_t bytesel, uint64_t cycle) {
+  opc_units_.at(wid_to_opc_idx(wid))->acc_write(wid, reg, data, tmask, bytesel, cycle);
+}
+
+bool Operands::acc_write_hits(const instr_trace_t* trace) {
+  return opc_units_.at(wid_to_opc_idx(trace->wid))->acc_write_hits(trace);
+}

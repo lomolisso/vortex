@@ -120,7 +120,6 @@ package VX_tcu_pkg;
 
     // Register base addresses
     localparam TCU_RC    = 0;
-    localparam TCU_WG_RC = TCU_RC;  // WGMMA C accumulator starts at same base
     localparam TCU_WG_RA = 24;     // WGMMA A register base (fixed f24..f27)
     localparam TCU_RA = 10;
     localparam TCU_RB = (TCU_NRB == 4) ? 28 : 24;

@@ -36,6 +36,12 @@ public:
   // Apply trace->dst_data to the regfile at unit-tick time.
   void writeback(instr_trace_t* trace);
 
+  // The tensor unit's own access to an accumulator (see OpcUnit).
+  const OpcUnit::freg_t& acc_read(uint32_t wid, uint32_t reg, uint64_t cycle);
+  void acc_write(uint32_t wid, uint32_t reg, const OpcUnit::freg_t& data, const ThreadMask& tmask,
+                 uint8_t bytesel, uint64_t cycle);
+  bool acc_write_hits(const instr_trace_t* trace);
+
   // Returns the program exit code (as written by RISC-V tests).
   int get_exit_code() const;
 

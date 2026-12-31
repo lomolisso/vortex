@@ -39,6 +39,9 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     input wire [`VX_CFG_ISSUE_WIDTH-1:0] tcu_issue_valid,
     input wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0] tcu_issue_wid,
 
+    // Per block, the accumulators at the register file
+    VX_tcu_acc_if.master     acc_if [`VX_CFG_ISSUE_WIDTH],
+
     // Per block, the release of a warp whose wgmma wait_group is satisfied.
     VX_sched_unlock_if.master unlock_if [`VX_CFG_NUM_TCU_BLOCKS],
 
@@ -176,8 +179,6 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // TCU core instances
     // -----------------------------------------------------------------------
 
-    wire [BLOCK_SIZE-1:0] wg_last_retire;
-
     for (genvar block_idx = 0; block_idx < BLOCK_SIZE; ++block_idx) begin : g_blocks
         VX_tcu_core #(
             .INSTANCE_ID (`SFORMATF(("%s-fused%0d", INSTANCE_ID, block_idx)))
@@ -188,7 +189,7 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             .tbuf_rs1_data (operand_a[block_idx]),
             .tbuf_rs2_data (operand_b[block_idx]),
             .tbuf_ready    (operand_ready[block_idx]),
-            .wg_last_retire (wg_last_retire[block_idx]),
+            .acc_if     (acc_if[block_idx]),
             .execute_if (core_execute_if[block_idx]),
             .result_if  (core_result_if[block_idx])
         );
@@ -218,8 +219,8 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             .reset       (reset),
             .issue_valid (wg_issue),
             .issue_wid   (core_execute_if[bi].data.header.wid),
-            .done_valid  (wg_last_retire[bi]),
-            .done_wid    (core_result_if[bi].data.header.wid),
+            .done_valid  (acc_if[bi].wr_valid && acc_if[bi].wr_last),
+            .done_wid    (wis_to_wid(acc_if[bi].wr_wis, ISSUE_ISW_W'(bi))),
             .req_valid   (grp_req_fire[bi]),
             .req_is_wait (lane_execute_if[bi].data.op_type == INST_TCU_WAIT),
             .req_wid     (lane_execute_if[bi].data.header.wid),

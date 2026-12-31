@@ -15,6 +15,13 @@
 //   -m mix     one warp of each warpgroup is late with its wgmma because it does
 //              -x KIND first, the others do KIND after theirs (KIND,KIND2: the
 //              late warp KIND2; none given: random kinds, no bar.sync)
+//   -m hot     accumulators are read or written right behind a wgmma, without a
+//              wait, while the warps compute with every unit; the results of the
+//              computation are compared with this host's
+//   -m behind  a wgmma, a read of the clock, one instruction, a read of the clock:
+//              at least 8 cycles between the two reads if the instruction names an
+//              accumulator (the last micro-op writes its bank eight cycles after
+//              its issue, the first clock read may issue one cycle after it)
 //   -m rate    cycles per wgmma at random warp skews, layouts and majors
 //   -m hold    a warp holds back its wgmma until another warpgroup's completed
 //   -m turns   as hold, in both directions for -c steps: the late warps of two
@@ -512,6 +519,9 @@ struct Group {
   }
   void out() {
     all(op(OP_WAIT0));
+    out_now();
+  }
+  void out_now() {
     for (uint32_t w = 0; w < 4; ++w) {
       L[w0 + w].push_back(op(OP_OUT, 0, P.out_words));
       P.expect.push_back({P.out_words, w, block, id, seg, frag(w)});
@@ -549,6 +559,59 @@ struct Group {
     return x;
   }
 };
+
+// OP_CALC for warp w, computed on the host.
+void calc(Prog& P, Lists& L, const Shape& s, uint32_t block, uint32_t w, uint32_t turns, uint32_t seed) {
+  std::vector<uint32_t> v(2 * kChains * 32);
+  for (uint32_t i = 0; i < kChains; ++i)
+    for (uint32_t l = 0; l < 32; ++l) {
+      uint32_t x = seed + i * 77777u + l * 131u;
+      float f = 0.0f;
+      for (uint32_t t = 0; t < turns; ++t) {
+        uint32_t word;
+        std::memcpy(&word, &P.img.at(4 * ((x >> 7) % kCalcWords)), 4);
+        x = calc_int(x, word, l);
+        if (s.nrc <= 16)
+          f = calc_float(f, x);
+      }
+      v[i * 32 + l] = x;
+      std::memcpy(&v[(kChains + i) * 32 + l], &f, 4);
+    }
+  L[w].push_back(op(OP_CALC, turns, P.out_words, seed));
+  P.expect.push_back({P.out_words, w % 4, block, w / 4, 1000, v});
+  P.out_words += (uint32_t)v.size();
+}
+
+// Accumulators used right behind their wgmmas.
+void hot_steps(Group& G, Rng& g, uint32_t steps) {
+  G.begin();
+  G.init();
+  uint32_t open = 0;
+  for (uint32_t i = 0; i < steps; ++i) {
+    for (uint32_t j = 1 + g.below(3); j != 0; --j) {
+      const uint32_t d = g.below(2);
+      G.all(G.mma(OP_MMA, 0, d, d));
+      G.model(d);
+      ++open;
+      for (uint32_t w = 0; w < 4; ++w) {
+        const uint32_t r = g.below(100);
+        if (r < 30)
+          calc(G.P, G.L, G.s, G.block, G.w0 + w, 1 + g.below(12), (uint32_t)g.next());
+        else if (r < 45)
+          G.L[G.w0 + w].push_back(op(OP_SPIN, g.below(300)));
+      }
+    }
+    if (g.pct(65))
+      G.out_now();
+    if (g.pct(60))
+      G.init();                                          // the wgmma's results are lost or were read above
+    if (open >= 5) {                                     // at most 8 committed groups (vx_tensor.h)
+      G.all(op(OP_WAIT0));
+      open = 0;
+    }
+  }
+  G.out();
+}
 
 uint32_t random_delay(Rng& g) {
   const uint32_t r = g.below(100);
@@ -608,6 +671,8 @@ void random_steps(Group& G, Rng& g, uint32_t steps, bool cross) {
   G.out();
 }
 
+constexpr uint32_t kBehind = 7;            // OP_BEHIND's instructions
+
 struct Report { std::vector<uint64_t> stamp; };
 
 bool launch(vx_kernel_h k, const Prog& P, const Shape& s, uint32_t smem, uint32_t warps, uint32_t blocks, Report* rep) {
@@ -659,7 +724,7 @@ void seal(Prog& P, const Lists& L) {
 void print(const Lists& L) {
   static const char* names[OP_COUNT] = {"end", "init", "out", "mma", "burst", "wait0", "wait1", "spin", "bar", "fblk", "fglb",
                                         "proxy", "copy", "mbinit", "tma", "mbwait", "stamp", "lsh", "lgl", "ssh", "ash",
-                                        "tmaloop", "bstore", "sflood", "lflood"};
+                                        "tmaloop", "bstore", "sflood", "lflood", "calc", "behind"};
   for (size_t w = 0; w < L.size(); ++w) {
     std::printf("  w%zu:", w);
     for (const op_t& x : L[w]) {
@@ -771,6 +836,25 @@ int main(int argc, char** argv) {
         const op_t meet = op(OP_BAR, W, 7);
         if (o.mode == "rand" || o.mode == "cross") {
           random_steps(grp, g, o.steps, o.mode == "cross");
+        } else if (o.mode == "hot") {
+          hot_steps(grp, g, o.steps);
+        } else if (o.mode == "behind") {
+          grp.begin();
+          grp.init();
+          for (uint32_t i = 0; i < 2 * kBehind; ++i) {   // the first round warms the code
+            const uint32_t kind = i % kBehind;
+            if (kind && s.nrc <= 8 * ((kind - 1) % 3))   // a block this wgmma does not have
+              continue;
+            grp.bar();
+            op_t x = grp.mma(OP_BEHIND, 0, 0, 0);
+            x.p0 = x.p1 = kind;
+            grp.all(x);
+            grp.all(op(OP_WAIT0));
+          }
+          grp.init();
+          grp.all(grp.mma(OP_MMA, 0, 0, 0));
+          grp.model(0);
+          grp.out();
         } else if (o.mode == "exit") {
           if ((bl + it) % 2) {
             random_steps(grp, g, o.steps, false);
@@ -921,6 +1005,10 @@ int main(int argc, char** argv) {
           grp.out();
         }
       }
+      if (o.mode == "hot")
+        for (uint32_t w = 4 * G; w < W; ++w)
+          for (uint32_t i = 0; i < o.steps; ++i)
+            calc(P, L, s, bl, w, 20 + g.below(30), (uint32_t)g.next());
       if (o.mode == "stress") {
         const std::map<std::string, uint32_t> kinds = {{"lsh", OP_LSH}, {"lgl", OP_LGL}, {"ssh", OP_SSH}, {"ash", OP_ASH},
                                                        {"tma", OP_TMALOOP}, {"bst", OP_BSTORE}, {"sfl", OP_SFLOOD}, {"lfl", OP_LFLOOD}};
@@ -961,6 +1049,23 @@ int main(int argc, char** argv) {
                       (unsigned long long)span, (unsigned long long)st(w, 2));
         if (w >= 4 * G)
           longest = std::max(longest, st(w, 2));
+      }
+    } else if (o.mode == "behind") {
+      for (uint32_t w = 0; w < 4 * G; ++w) {
+        std::printf("  BEHIND warp %u: other %llu, reads", w, (unsigned long long)st(w, 0));
+        for (uint32_t i = 1; i < kBehind; ++i) {
+          const uint32_t block = (i - 1) % 3;
+          if (i == 4)
+            std::printf(", writes");
+          if (s.nrc <= 8 * block)
+            continue;
+          std::printf(" %llu", (unsigned long long)st(w, i));
+          if (st(w, i) < 8) {
+            std::printf(" (too early)");
+            ok = false;
+          }
+        }
+        std::printf("\n");
       }
     } else if (o.mode == "rate") {
       double r = 0;

@@ -198,6 +198,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     VX_sm_row_rd_if #(
         .TAG_WIDTH (TCU_ROW_TAG_W)
     ) tcu_row_if();
+    VX_tcu_acc_if tcu_acc_if [`VX_CFG_ISSUE_WIDTH]();
 `endif
 
 
@@ -419,6 +420,9 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .writeback_if   (writeback_if),
         .dispatch_if    (dispatch_if),
         .issue_sched_if (issue_sched_if),
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        .tcu_acc_if     (tcu_acc_if),
+    `endif
         .warp_drain     (warp_drain)
     );
 
@@ -462,6 +466,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_row_if     (tcu_row_if),
+        .tcu_acc_if     (tcu_acc_if),
     `endif
     `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_req_bus_if (dxa_req_bus_if),
