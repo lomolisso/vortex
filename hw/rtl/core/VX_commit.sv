@@ -33,12 +33,13 @@ module VX_commit import VX_gpu_pkg::*; #(
 
     VX_commit_if commit_arb_if[`VX_CFG_ISSUE_WIDTH]();
     wire [`VX_CFG_ISSUE_WIDTH-1:0] committed_warps;
+    wire [`VX_CFG_ISSUE_WIDTH-1:0] committed_is_lsu;
     wire [`VX_CFG_ISSUE_WIDTH-1:0][PER_ISSUE_WARPS-1:0] commit_eop_wis;
 
     for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_commit_arbs
 
         wire [NUM_EX_UNITS-1:0]            valid_in;
-        wire [NUM_EX_UNITS-1:0][PER_ISSUE_WARPS+OUT_DATAW-1:0] data_in;
+        wire [NUM_EX_UNITS-1:0][1+PER_ISSUE_WARPS+OUT_DATAW-1:0] data_in;
         wire [NUM_EX_UNITS-1:0]            ready_in;
 
         // Decoded ahead of the output register so each warp's release reads
@@ -47,13 +48,13 @@ module VX_commit import VX_gpu_pkg::*; #(
             wire [PER_ISSUE_WARPS-1:0] eop_wis = PER_ISSUE_WARPS'(commit_if[j * `VX_CFG_ISSUE_WIDTH + i].data.eop)
                                               << wid_to_wis(commit_if[j * `VX_CFG_ISSUE_WIDTH + i].data.wid);
             assign valid_in[j] = commit_if[j * `VX_CFG_ISSUE_WIDTH + i].valid;
-            assign data_in[j]  = {eop_wis, commit_if[j * `VX_CFG_ISSUE_WIDTH + i].data};
+            assign data_in[j]  = {1'(j == EX_LSU), eop_wis, commit_if[j * `VX_CFG_ISSUE_WIDTH + i].data};
             assign commit_if[j * `VX_CFG_ISSUE_WIDTH + i].ready = ready_in[j];
         end
 
         VX_stream_arb #(
             .NUM_INPUTS (NUM_EX_UNITS),
-            .DATAW      (PER_ISSUE_WARPS + OUT_DATAW),
+            .DATAW      (1 + PER_ISSUE_WARPS + OUT_DATAW),
             .ARBITER    ("P"),
             .OUT_BUF    (1)
         ) commit_arb (
@@ -62,7 +63,7 @@ module VX_commit import VX_gpu_pkg::*; #(
             .valid_in   (valid_in),
             .ready_in   (ready_in),
             .data_in    (data_in),
-            .data_out   ({commit_eop_wis[i], commit_arb_if[i].data}),
+            .data_out   ({committed_is_lsu[i], commit_eop_wis[i], commit_arb_if[i].data}),
             .valid_out  (commit_arb_if[i].valid),
             .ready_out  (commit_arb_if[i].ready),
             `UNUSED_PIN (sel_out)
@@ -78,18 +79,22 @@ module VX_commit import VX_gpu_pkg::*; #(
         assign committed_slot_wid[i] = commit_arb_if[i].data.wid;
     end
 
-    logic [`VX_CFG_NUM_WARPS-1:0] committed_warp_mask;
-    wire  [`VX_CFG_NUM_WARPS-1:0] committed_warp_mask_r;
+    logic [`VX_CFG_NUM_WARPS-1:0] committed_warp_mask, committed_lsu_mask;
+    wire  [`VX_CFG_NUM_WARPS-1:0] committed_warp_mask_r, committed_lsu_mask_r;
     always_comb begin
         committed_warp_mask = '0;
+        committed_lsu_mask  = '0;
         for (integer i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin
             if (committed_warps[i]) begin
                 committed_warp_mask[committed_slot_wid[i]] = 1'b1;
+                committed_lsu_mask[committed_slot_wid[i]]  = committed_is_lsu[i];
             end
         end
     end
     `BUFFER(committed_warp_mask_r, committed_warp_mask);
+    `BUFFER(committed_lsu_mask_r, committed_lsu_mask);
     assign commit_sched_if.committed_warps = committed_warp_mask_r;
+    assign commit_sched_if.committed_lsu   = committed_lsu_mask_r;
 
     // Writeback
 

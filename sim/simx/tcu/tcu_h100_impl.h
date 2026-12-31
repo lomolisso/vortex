@@ -13,10 +13,9 @@
 
 // Members of TcuUnit::Impl for WGMMA as on the H100 (VX_CFG_EXT_TCU_ENABLE).
 // Textually included inside the class: it uses the unit's channels, the
-// wgmma group state and the tile buffers of tcu_h100.h. Each cycle mirrors
-// VX_tcu_wgmma: the CTA gate, then every block's operand readiness, then the
-// micro-ops that fire; the dot products are tcu_fedp_ref's, bit for bit the
-// TFR datapath.
+// wgmma group state and the fetch engine of tcu_fetch.h. Each cycle mirrors
+// VX_tcu_wgmma: every block's operand readiness, then the micro-ops that
+// fire; the dot products are tcu_fedp_ref's, bit for bit the TFR datapath.
 
 public:
   void h100_reset() {
@@ -27,8 +26,6 @@ public:
     h100_slot_warps_.fill(0);
     h100_stride_ = 0;
     for (auto& d : h100_desc_) d.fill(0);
-    h100_inexp_.fill(false);
-    h100_owner_.fill(-1);
   }
 
   void h100_tick() {
@@ -51,12 +48,8 @@ public:
       grp_taken.at(b) = this->h100_wg_request(b);
     }
 
-    // What each block presents this cycle, as the tile buffers see it.
+    // What each block presents this cycle, as the fetch engine sees it.
     std::array<TcuH100Obs, VX_CFG_NUM_TCU_BLOCKS> obs{};
-    std::array<bool, VX_CFG_NUM_TCU_BLOCKS> conflict{};
-    // Blocks presenting the first micro-op of a WGMMA this cycle, and of which CTA.
-    std::array<int32_t, VX_CFG_NUM_TCU_BLOCKS> lead_cta;
-    lead_cta.fill(-1);
     for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
       auto& input = simobject_->Inputs.at(b);
       if (input.empty() || grp_taken.at(b))
@@ -65,28 +58,6 @@ public:
       if (!tcu_is_wgmma(std::get<TcuType>(trace->op_type)))
         continue;
       auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
-      int32_t cta = (int32_t)core_->scheduler().warp(trace->wid).cta_csrs.cta_id;
-      // The shared B buffer serves one CTA: a block waits while another is
-      // inside a WGMMA of a different CTA.
-      for (uint32_t k = 0; k < VX_CFG_NUM_TCU_BLOCKS; ++k) {
-        if (k != b && h100_inexp_.at(k) && h100_owner_.at(k) != cta)
-          conflict.at(b) = true;
-      }
-      // Two blocks starting WGMMAs of different CTAs in one cycle would each
-      // wait on the other from the next: the lowest block starts first.
-      for (uint32_t k = 0; k < b; ++k) {
-        if (lead_cta.at(k) >= 0 && lead_cta.at(k) != cta)
-          conflict.at(b) = true;
-      }
-      if (tcu_csv_on() && conflict.at(b) != h100_csv_cta_wait_.at(b)) {
-        h100_csv_cta_wait_.at(b) = conflict.at(b);
-        tcu_csv(SimPlatform::instance().cycles(), "tcu", int32_t(b), conflict.at(b) ? "cta_wait" : "cta_ok",
-                "w" + std::to_string(trace->wid) + " cta" + std::to_string(cta));
-      }
-      if (conflict.at(b))
-        continue;
-      if (args.is_first_uop && !h100_inexp_.at(b))
-        lead_cta.at(b) = cta;
       auto& o = obs.at(b);
       o.valid    = true;
       o.first    = args.is_first_uop;
@@ -96,7 +67,8 @@ public:
       o.step_n   = args.step_n;
       o.step_k   = args.step_k;
       o.cd_nregs = args.cd_nregs;
-      o.cta      = cta;
+      o.wid      = trace->wid;
+      o.packed   = tcu_h100::packed(args.fmt_d);
       if (o.first) {
         o.desc_a = trace->src_data.at(0).at(0).u64;
         o.desc_b = trace->src_data.at(1).at(0).u64;
@@ -107,10 +79,10 @@ public:
       o.slot_base = uint64_t(h100_slot_.at(trace->wid)) * h100_stride_;
     }
 
-    auto& tbuf = simobject_->tbuf();
-    auto ready = tbuf->h100().observe(obs, SimPlatform::instance().cycles());
-    perf_stats_.tbuf_stalls     = tbuf->h100().perf().stalls;
-    perf_stats_.tbuf_cache_hits = tbuf->h100().perf().hits;
+    auto& bufs = simobject_->tbuf()->fetch();
+    auto ready = bufs.observe(obs, SimPlatform::instance().cycles());
+    perf_stats_.tbuf_stalls     = bufs.perf().stalls;
+    perf_stats_.tbuf_cache_hits = bufs.perf().hits;
 
     for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
       auto& input = simobject_->Inputs.at(b);
@@ -120,7 +92,7 @@ public:
       auto tcu_type = std::get<TcuType>(trace->op_type);
       auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
       bool is_wg = tcu_is_wgmma(tcu_type);
-      if (is_wg && (conflict.at(b) || !ready.at(b)))
+      if (is_wg && !ready.at(b))
         continue;
       if (!exec_done_.at(b)) {
         trace->dst_data.assign(VX_CFG_NUM_THREADS, reg_data_t{});
@@ -145,22 +117,12 @@ public:
         if (args.is_first_uop) {
           ++wg_.at(trace->wid).issued;
           h100_desc_.at(b) = {obs.at(b).desc_a, obs.at(b).desc_b};
-          h100_inexp_.at(b) = true;
-          h100_owner_.at(b) = obs.at(b).cta;
         }
-        if (args.is_last_uop) {
-          h100_inexp_.at(b) = false;
-        }
+        bufs.fired(b);
       }
       DT(3, simobject_->name() << " execute: op=" << tcu_type << ", " << *trace);
+      simobject_->tbuf()->taken(trace->wid);
       input.pop();
-    }
-    for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
-      for (uint32_t k = b + 1; k < VX_CFG_NUM_TCU_BLOCKS; ++k) {
-        __assert(!(h100_inexp_.at(b) && h100_inexp_.at(k) && h100_owner_.at(b) != h100_owner_.at(k)),
-                 "TCU blocks " << b << " and " << k << " inside WGMMAs of different CTAs ("
-                 << h100_owner_.at(b) << ", " << h100_owner_.at(k) << ")");
-      }
     }
   }
 
@@ -176,6 +138,7 @@ private:
       } else if (e.kind == CtaSlotEvt::WARP) {
         // A block's warps are dispatched in rank order after its admission.
         h100_slot_.at(e.wid) = e.slot;
+        simobject_->tbuf()->fetch().warp_start(e.wid);
         h100_rank_.at(e.wid) = h100_slot_warps_.at(e.slot)++;
       }
       in.pop();
@@ -268,6 +231,7 @@ private:
       }
     }
     DT(3, simobject_->name() << " execute: op=" << tcu_type << ", " << *trace);
+    simobject_->tbuf()->taken(wid);
     input.pop();
     return true;
   }
@@ -297,7 +261,7 @@ private:
     };
     if (!args.is_a_smem)
       fail("H100 WGMMA needs A in shared memory");
-    // The tile buffers take the warp's rank in its warpgroup from its slot.
+    // The fetch engine takes the warp's rank in its warpgroup from its slot.
     if ((h100_rank_.at(wid) % 4) != (wid % 4))
       fail("H100 WGMMA needs each CTA's warps 4-aligned");
     uint32_t fs = args.fmt_s, fd = args.fmt_d;
@@ -319,11 +283,9 @@ private:
     auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
     if (args.is_first_uop)
       this->h100_check(trace->wid, args, o);
-    auto& bufs = simobject_->tbuf()->h100();
-    uint32_t aw[8][TcuH100Bufs::KW];
-    uint32_t bw[4][TcuH100Bufs::KW];
-    bufs.a_words(b, args.step_m, aw);
-    bufs.b_words(args.step_n, bw);
+    uint32_t aw[8][tcu_h100::KW];
+    uint32_t bw[4][tcu_h100::KW];
+    simobject_->tbuf()->fetch().words(b, args.step_n & 1, aw, bw);
     const bool pk = tcu_h100::packed(args.fmt_d);
     const uint32_t e = args.step_n & 1;
     const uint32_t fmt_d = pk ? tcu_fedp_ref::FMT_FP16 : tcu_fedp_ref::FMT_FP32;
@@ -333,7 +295,7 @@ private:
       for (uint32_t q = 0; q < 4; ++q) {
         uint32_t t = i * 4 + q;
         uint32_t c = pk ? (uint32_t(rs3.at(t).u64 >> (16 * e)) & 0xffff) : rs3.at(t).u32;
-        uint32_t d = tcu_fedp_ref::fedp(args.fmt_s, fmt_d, aw[i], bw[q], c, TcuH100Bufs::KW);
+        uint32_t d = tcu_fedp_ref::fedp(args.fmt_s, fmt_d, aw[i], bw[q], c, tcu_h100::KW);
         rd.at(t).u64 = pk ? (uint64_t(d & 0xffff) << (16 * e)) : nan_box(d);
         DTH(3, simobject_->name() << " FEDP: wid=" << trace->wid << ", b=" << b
             << ", i=" << i << ", q=" << q << ", m=" << args.step_m << ", n=" << args.step_n
@@ -381,9 +343,5 @@ private:
   std::array<uint64_t, VX_CFG_NUM_WARPS> h100_retire_cycle_{};
   std::array<uint32_t, VX_CFG_NUM_WARPS> h100_retire_cnt_{};
   uint32_t h100_stride_ = 0;
-  // Per block: the descriptors latched at its WGMMA's first micro-op, and
-  // the CTA gate's state (inside a WGMMA, of which CTA).
+  // Per block: the descriptors latched at its WGMMA's first micro-op.
   std::array<std::array<uint64_t, 2>, VX_CFG_NUM_TCU_BLOCKS> h100_desc_{};
-  std::array<bool, VX_CFG_NUM_TCU_BLOCKS> h100_inexp_{};
-  std::array<int32_t, VX_CFG_NUM_TCU_BLOCKS> h100_owner_{};
-  std::array<bool, VX_CFG_NUM_TCU_BLOCKS> h100_csv_cta_wait_{};

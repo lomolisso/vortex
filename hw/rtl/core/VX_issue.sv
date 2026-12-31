@@ -28,7 +28,8 @@ module VX_issue import VX_gpu_pkg::*; #(
     VX_decode_if.slave      decode_if,
     VX_writeback_if.slave   writeback_if [`VX_CFG_ISSUE_WIDTH],
     VX_dispatch_if.master   dispatch_if [NUM_EX_UNITS * `VX_CFG_ISSUE_WIDTH],
-    VX_issue_sched_if.master issue_sched_if [`VX_CFG_ISSUE_WIDTH]
+    VX_issue_sched_if.master issue_sched_if [`VX_CFG_ISSUE_WIDTH],
+    input warp_drain_t [`VX_CFG_NUM_WARPS-1:0] warp_drain
 );
     `STATIC_ASSERT ((`VX_CFG_ISSUE_WIDTH <= `VX_CFG_NUM_WARPS), ("invalid parameter"))
 
@@ -52,6 +53,7 @@ module VX_issue import VX_gpu_pkg::*; #(
 
     wire [`VX_CFG_ISSUE_WIDTH-1:0] issued_warps;
     wire [`VX_CFG_ISSUE_WIDTH-1:0][ISSUE_WIS_W-1:0] issued_warp_wis;
+    wire [`VX_CFG_ISSUE_WIDTH-1:0][EX_BITS-1:0] issued_warp_ex;
 
     for (genvar issue_id = 0; issue_id < `VX_CFG_ISSUE_WIDTH; ++issue_id) begin : g_slices
 
@@ -64,6 +66,11 @@ module VX_issue import VX_gpu_pkg::*; #(
 
         for (genvar w = 0; w < PER_ISSUE_WARPS; ++w) begin : g_ibuf_pop
             assign decode_if.ibuf_pop[wis_to_wid(ISSUE_WIS_W'(w), ISSUE_ISW_W'(issue_id))] = slice_decode_if.ibuf_pop[w];
+        end
+
+        warp_drain_t [PER_ISSUE_WARPS-1:0] slice_warp_drain;
+        for (genvar w = 0; w < PER_ISSUE_WARPS; ++w) begin : g_warp_drain
+            assign slice_warp_drain[w] = warp_drain[wis_to_wid(ISSUE_WIS_W'(w), ISSUE_ISW_W'(issue_id))];
         end
 
         VX_issue_slice #(
@@ -79,8 +86,10 @@ module VX_issue import VX_gpu_pkg::*; #(
             .decode_if    (slice_decode_if),
             .writeback_if (writeback_if[issue_id]),
             .dispatch_if  (per_issue_dispatch_if),
+            .warp_drain   (slice_warp_drain),
             .warp_issued  (issued_warps[issue_id]),
-            .warp_issued_wis(issued_warp_wis[issue_id])
+            .warp_issued_wis(issued_warp_wis[issue_id]),
+            .warp_issued_ex(issued_warp_ex[issue_id])
         );
 
         // Assign transposed dispatch_if
@@ -92,10 +101,13 @@ module VX_issue import VX_gpu_pkg::*; #(
     for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_issue_sched
         logic issued_r;
         logic [ISSUE_WIS_W-1:0] issued_wis_r;
+        logic [EX_BITS-1:0] issued_ex_r;
         `BUFFER(issued_r,   issued_warps[i]);
         `BUFFER(issued_wis_r, issued_warp_wis[i]);
+        `BUFFER(issued_ex_r,  issued_warp_ex[i]);
         assign issue_sched_if[i].valid = issued_r;
         assign issue_sched_if[i].wis   = issued_wis_r;
+        assign issue_sched_if[i].ex_type = issued_ex_r;
     end
 
 endmodule

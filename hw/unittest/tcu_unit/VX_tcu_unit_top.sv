@@ -24,20 +24,24 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     input  wire clk,
     input  wire reset,
 
-    // LMEM read port, as VX_core connects it
-    output wire                                tcu_lmem_req_valid,
-    input  wire                                tcu_lmem_req_ready,
-    output wire [LMEM_DMA_ADDR_WIDTH-1:0]      tcu_lmem_req_addr,
-    output wire [LMEM_DMA_ATTR_W-1:0]          tcu_lmem_req_attr,
-    output wire [TCU_LMEM_TAG_W-1:0]           tcu_lmem_req_tag,
-    input  wire                                tcu_lmem_rsp_valid,
-    output wire                                tcu_lmem_rsp_ready,
-    input  wire [LMEM_DMA_DATA_SIZE*8-1:0]     tcu_lmem_rsp_data,
-    input  wire [TCU_LMEM_TAG_W-1:0]           tcu_lmem_rsp_tag,
+    // Row reads of the shared memory, as VX_core connects them
+    output wire                                tcu_row_req_valid,
+    input  wire                                tcu_row_req_ready,
+    output wire [SM_SRAM_ROW_COLS-1:0][SM_SRAM_ROW_W-1:0] tcu_row_req_row,
+    output wire [TCU_ROW_TAG_W-1:0]            tcu_row_req_tag,
+    input  wire                                tcu_row_rsp_valid,
+    input  wire [SM_SRAM_ROW_COLS-1:0][SM_SRAM_COL_BYTES*8-1:0] tcu_row_rsp_data,
+    input  wire [TCU_ROW_TAG_W-1:0]            tcu_row_rsp_tag,
 
     // Per-warp CTA slot base, and whether the warp's CTA rank matches its id
     input  wire [`VX_CFG_NUM_WARPS-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] tcu_slot_base,
     input  wire [`VX_CFG_NUM_WARPS-1:0]        tcu_wg_rank_ok,
+
+    // A CTA starts on a warp, and the tensor micro-ops that leave issue
+    input  wire                                tcu_start_valid,
+    input  wire [NW_WIDTH-1:0]                 tcu_start_wid,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0]      tcu_issue_valid,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0] tcu_issue_wid,
 
     // Per block, the release of a warp whose wgmma wait_group is satisfied
     output wire [`VX_CFG_NUM_TCU_BLOCKS-1:0]               unlock_valid,
@@ -83,22 +87,17 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     output wire [`VX_CFG_ISSUE_WIDTH-1:0] commit_sop,
     output wire [`VX_CFG_ISSUE_WIDTH-1:0] commit_eop
 );
-    VX_mem_bus_if #(
-        .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
-        .TAG_WIDTH  (TCU_LMEM_TAG_W),
-        .ATTR_WIDTH (LMEM_DMA_ATTR_W),
-        .ADDR_WIDTH (LMEM_DMA_ADDR_WIDTH)
-    ) tcu_lmem_if();
+    VX_sm_row_rd_if #(
+        .TAG_WIDTH (TCU_ROW_TAG_W)
+    ) tcu_row_if();
 
-    assign tcu_lmem_req_valid         = tcu_lmem_if.req_valid;
-    assign tcu_lmem_if.req_ready      = tcu_lmem_req_ready;
-    assign tcu_lmem_req_addr          = tcu_lmem_if.req_data.addr;
-    assign tcu_lmem_req_attr          = tcu_lmem_if.req_data.attr;
-    assign tcu_lmem_req_tag           = tcu_lmem_if.req_data.tag;
-    assign tcu_lmem_if.rsp_valid      = tcu_lmem_rsp_valid;
-    assign tcu_lmem_if.rsp_data.data  = tcu_lmem_rsp_data;
-    assign tcu_lmem_if.rsp_data.tag   = tcu_lmem_rsp_tag;
-    assign tcu_lmem_rsp_ready         = tcu_lmem_if.rsp_ready;
+    assign tcu_row_req_valid    = tcu_row_if.req_valid;
+    assign tcu_row_if.req_ready = tcu_row_req_ready;
+    assign tcu_row_req_row      = tcu_row_if.req_row;
+    assign tcu_row_req_tag      = tcu_row_if.req_tag;
+    assign tcu_row_if.rsp_valid = tcu_row_rsp_valid;
+    assign tcu_row_if.rsp_data  = tcu_row_rsp_data;
+    assign tcu_row_if.rsp_tag   = tcu_row_rsp_tag;
 
     VX_dispatch_if dispatch_if[`VX_CFG_ISSUE_WIDTH]();
     VX_commit_if   commit_if  [`VX_CFG_ISSUE_WIDTH]();
@@ -163,9 +162,13 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
         `SCOPE_IO_BIND (0)
         .clk         (clk),
         .reset       (reset),
-        .tcu_lmem_if (tcu_lmem_if),
+        .tcu_row_if  (tcu_row_if),
         .tcu_slot_base  (tcu_slot_base),
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
+        .tcu_start_valid (tcu_start_valid),
+        .tcu_start_wid  (tcu_start_wid),
+        .tcu_issue_valid (tcu_issue_valid),
+        .tcu_issue_wid  (tcu_issue_wid),
         .unlock_if   (unlock_if),
         .dispatch_if (dispatch_if),
         .commit_if   (commit_if)

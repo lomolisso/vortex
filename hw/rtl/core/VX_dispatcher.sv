@@ -39,9 +39,9 @@ module VX_dispatcher import VX_gpu_pkg::*; #(
     wire [NUM_EX_UNITS-1:0] operands_ready_in;
     assign operands_if.ready = operands_ready_in[operands_if.data.ex_type];
 
-    // Per-FU dispatch credit returned to the scoreboard on FU accept.
+    // Per-FU dispatch credit returned to the scoreboard when the FU accepts an instruction's last packet.
     for (genvar i = 0; i < NUM_EX_UNITS; ++i) begin : g_fu_release
-        assign fu_release[i] = dispatch_if[i].valid && dispatch_if[i].ready;
+        assign fu_release[i] = dispatch_if[i].valid && dispatch_if[i].ready && dispatch_if[i].data.eop;
     end
 
     // All execution units pass operand data straight through; LSU address
@@ -49,7 +49,7 @@ module VX_dispatcher import VX_gpu_pkg::*; #(
     for (genvar i = 0; i < NUM_EX_UNITS; ++i) begin : g_buffers
         VX_elastic_buffer #(
             .DATAW   (OUT_DATAW),
-            .SIZE    (DISPATCH_QSIZE),
+            .SIZE    (DISPATCH_QSIZE * SIMD_COUNT), // the credits count whole instructions
             .OUT_REG (1)
         ) buffer (
             .clk        (clk),

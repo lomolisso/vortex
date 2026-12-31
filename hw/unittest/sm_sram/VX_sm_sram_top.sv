@@ -61,7 +61,7 @@ module VX_sm_sram_top import VX_gpu_pkg::*; #(
 
     // Row-read clients (TCU, DXA, DSMEM)
     input  wire [RD_ROWS-1:0]                             rd_valid,
-    input  wire [RD_ROWS-1:0][31:0]                       rd_row,
+    input  wire [RD_ROWS-1:0][SM_SRAM_ROW_COLS-1:0][31:0] rd_row,
     input  wire [RD_ROWS-1:0][ROW_TAG_W-1:0]              rd_tag,
     output wire [RD_ROWS-1:0]                             rd_ready,
     output wire [RD_ROWS-1:0]                             rd_rsp_valid,
@@ -259,9 +259,11 @@ module VX_sm_sram_top import VX_gpu_pkg::*; #(
         assign gl_lsu_if[b].rsp_ready       = gl_in_rsp_ready[b];
     end
 
-    wire [RD_ROWS-1:0][SM_SRAM_ROW_W-1:0] rd_row_w;
+    wire [RD_ROWS-1:0][SM_SRAM_ROW_COLS-1:0][SM_SRAM_ROW_W-1:0] rd_row_w;
     for (genvar r = 0; r < RD_ROWS; ++r) begin : g_rd
-        assign rd_row_w[r] = SM_SRAM_ROW_W'(rd_row[r]);
+        for (genvar c = 0; c < SM_SRAM_ROW_COLS; ++c) begin : g_cols
+            assign rd_row_w[r][c] = SM_SRAM_ROW_W'(rd_row[r][c]);
+        end
     end
     `UNUSED_VAR (rd_row)
 

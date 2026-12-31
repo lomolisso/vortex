@@ -219,7 +219,8 @@ public:
     for (uint32_t k = 0; k < ROW_RD_CLIENTS; ++k) {
       const bool rv = !rowq_[k].empty();
       set_bits(t->rd_valid, k, 1, rv);
-      set_bits(t->rd_row, k * 32, 32, rv ? rowq_[k].front().first : 0);
+      for (uint32_t c = 0; c < ROW_COLS; ++c)
+        set_bits(t->rd_row, (k * ROW_COLS + c) * 32, 32, rv ? col_row(k, rowq_[k].front().first, c) : 0);
       set_bits(t->rd_tag, k * ROW_TAG_BITS, ROW_TAG_BITS, rv ? rowq_[k].front().second : 0);
     }
     {
@@ -398,9 +399,10 @@ public:
       if (it == row_of_.end()) {
         e.data_ok = false;
       } else {
-        const uint64_t w0 = (uint64_t)it->second * ROW_BYTES / WORD_SIZE;
-        for (uint32_t w = 0; w < ROW_BYTES / WORD_SIZE; ++w)
-          e.data_ok &= get_bits(t->rd_rsp_data, w * DATA_BITS, DATA_BITS) == word_value(w0 + w);
+        for (uint32_t w = 0; w < ROW_BYTES / WORD_SIZE; ++w) {
+          const uint64_t row = col_row(k, it->second, w * WORD_SIZE / ROW_COL_BYTES);
+          e.data_ok &= get_bits(t->rd_rsp_data, w * DATA_BITS, DATA_BITS) == word_value(row * ROW_BYTES / WORD_SIZE + w);
+        }
       }
       ev.push_back(e);
     }

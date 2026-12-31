@@ -506,13 +506,15 @@ public:
     if (rd_gnt < RD_ROWS) {
       auto& in = simobject_->RowRdIn.at(rd_gnt);
       const auto& rq = in.peek();
-      if (rq.row >= cfg_.s_rows)
-        this->fail("row read outside shared memory", rq.row);
+      for (uint32_t k = 0; k < RD_COLS; ++k) {
+        if (((rq.cols >> k) & 1) && rq.row.at(k) >= cfg_.s_rows)
+          this->fail("row read outside shared memory", rq.row.at(k));
+      }
       SmSramRowRsp rsp;
       rsp.tag = rq.tag;
       rsp.data.resize(ROW_BYTES);
       for (uint32_t bk = 0; bk < BANKS; ++bk) {
-        uint64_t d = bank_read(bk, rq.row);
+        uint64_t d = bank_read(bk, rq.row.at(bk * BANK_BYTES / 16));
         std::memcpy(&rsp.data[bk * BANK_BYTES], &d, BANK_BYTES);
         ram_stats_.read(bk);
       }
@@ -1331,12 +1333,7 @@ public:
     n_dxa = (VX_CFG_LMEM_PORT_BYTES > BLK) ? (VX_CFG_LMEM_PORT_BYTES / BLK) : 1;
 #endif
     dxa_end_ = config.dma_begin + n_dxa;
-#ifdef VX_CFG_EXT_DXA_ENABLE
-    tcu_end_ = config.dxa_row_port;
-#else
-    tcu_end_ = config.num_reqs;
-#endif
-    if (dxa_end_ > tcu_end_ || tcu_end_ > config.num_reqs)
+    if (dxa_end_ > config.num_reqs)
       throw std::invalid_argument("LocalMem: port layout");
     this->reset();
   }
@@ -1393,7 +1390,6 @@ public:
       dxa_wr_peer_ = false;
     }
 
-    this->issue_rows(0, dxa_end_, tcu_end_);
     this->issue_dxa();
     this->issue_dsmem();
     this->issue_dxa_compl();
@@ -1481,24 +1477,12 @@ private:
     if (ap.RowRdOut.at(c).size() != 0 || rd_grp_.at(c).size() >= RD_Q)
       return false;
     SmSramRowRd rd;
-    rd.row = row_of(g.front().req.addr);
+    rd.row.fill(row_of(g.front().req.addr));
     ap.RowRdOut.at(c).send(rd, 0);
     for (auto& m : g)
       simobject_->Inputs.at(m.port).pop();
     rd_grp_.at(c).push_back(std::move(g));
     return true;
-  }
-
-  void issue_rows(uint32_t c, uint32_t begin, uint32_t end) {
-    if (begin == end)
-      return;
-    bool wr = false;
-    auto g = this->gather(begin, end, &wr);
-    if (g.empty())
-      return;
-    if (wr)
-      throw std::runtime_error("LocalMem: tensor-unit write to shared memory");
-    this->issue_read(c, g);
   }
 
   static SmSramFill fill_of(const Group& g, SmSramSrc src) {
@@ -1671,7 +1655,6 @@ private:
   LocalMem* simobject_;
   Config    config_;
   uint32_t  dxa_end_ = 0;
-  uint32_t  tcu_end_ = 0;
   std::array<std::deque<Group>, 3> rd_grp_;
   Group     dxa_wr_;          // the row write in the array's input
   bool      dxa_wr_peer_ = false;

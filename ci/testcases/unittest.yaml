@@ -222,36 +222,38 @@ tests:
     via: script
     run: "make -C hw/unittest/serial_div_shapes run"
     touches: [hw/rtl/libs/VX_serial_div.sv, hw/unittest/serial_div_shapes]
-  # Tile buffers reading operands through H100 wgmma descriptors (RV64): four
-  # blocks replay WGMMA micro-op sequences against a random local memory behind
-  # a random-latency, back-pressured read port, with random descriptors (every
-  # swizzle mode, K- and MN-major A and B, 16- and 8-bit elements, multi-atom
-  # LBO/SBO, starts across 256 KB), random nonzero slot bases, warpgroups
-  # drifting apart, pairs of blocks on different descriptors and memory
-  # rewritten under unchanged descriptors; every operand word checked against
-  # sw/common/tcu_desc_ref.h, with a coverage check per mode, major and size.
-  - id: hw-tcu-tbuf
+  # The tensor unit's operand fetch (RV64): four blocks replay WGMMA micro-op
+  # sequences against a shared memory that refuses row reads at random, warps up
+  # to thousands of cycles apart, two warpgroups in turn, random descriptors
+  # (every swizzle mode, K- and MN-major, 16- and 8-bit elements, LBO/SBO, starts
+  # across 256 KB) and memory rewritten between WGMMAs. Every operand word against
+  # sw/common/tcu_desc_ref.h, the row reads and cycles of a steady tile, a
+  # coverage check, and RTL against SimX cycle by cycle.
+  - id: hw-tcu-fetch
     via: script
-    run: "make -C hw/unittest run-tcu-tbuf"
-    touches: [hw/rtl/tcu/VX_tcu_tbuf.sv, hw/rtl/tcu/VX_tcu_abuf.sv, hw/rtl/tcu/VX_tcu_bbuf.sv,
-              hw/rtl/tcu/VX_tcu_smem_addr.sv, hw/rtl/tcu/VX_tcu_pkg.sv, hw/rtl/VX_gpu_pkg.sv,
-              hw/rtl/VX_define.vh, hw/rtl/libs/VX_mem_bus_arb.sv, hw/rtl/libs/VX_dp_ram.sv,
-              hw/unittest/tcu_tbuf, hw/unittest/common.mk, hw/unittest/Makefile,
-              sw/common/tcu_desc_ref.h, sw/common/dxa_ref.h]
-  # The WGMMA CTA gate of the shared tile buffers (VX_tcu_lockstep): four
-  # blocks present WGMMAs of different CTAs; directed cases pin the fire
-  # cycles of same-cycle starts (A,B), (A,B,A), (B,A,A,B), (A,A,A,A), a block
-  # mid-expansion against a lower block that starts, a lower block that is
-  # itself deferred and alternating CTAs, then 300 random runs with
-  # downstream stalls; every run must make progress and never hold two
-  # blocks inside WGMMAs of different CTAs. Without and, at XLEN 64, with the
-  # H100 knob.
-  - id: hw-tcu-lockstep
+    run: "make -C hw/unittest run-tcu-fetch"
+    touches: [hw/rtl/tcu/VX_tcu_fetch.sv, hw/rtl/tcu/VX_tcu_smem_addr.sv, hw/rtl/tcu/VX_tcu_pkg.sv, hw/rtl/VX_gpu_pkg.sv,
+              hw/rtl/VX_define.vh, sim/simx/tcu/tcu_fetch.h, sim/simx/mem/sm_sram.h, hw/unittest/tcu_fetch,
+              hw/unittest/common.mk, hw/unittest/Makefile, tests/unittest/tcu_fetch, sw/common/tcu_desc_ref.h]
+  # One issue slice, hazard check to the units' inputs, with one, two and four
+  # operand collectors and with instructions of one and of two packets: under
+  # random stalls, slow results and barriers nothing is lost, reordered or stuck
+  # and no uop sequence is split at its unit, also when another warp's
+  # instruction meets it at every offset; a stalled unit or a paused sequence
+  # does not block another unit; a warp that holds the slice issues one uop per
+  # cycle.
+  - id: hw-issue-credit
     via: script
-    run: "make -C hw/unittest run-tcu-lockstep"
-    touches: [hw/rtl/tcu/VX_tcu_lockstep.sv, hw/rtl/tcu/VX_tcu_pkg.sv, hw/rtl/VX_gpu_pkg.sv,
-              hw/rtl/VX_define.vh, hw/unittest/tcu_lockstep, hw/unittest/common.mk,
-              hw/unittest/Makefile]
+    run: "make -C hw/unittest run-issue-credit"
+    touches: [hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_opc_unit.sv,
+              hw/rtl/core/VX_dispatcher.sv, hw/rtl/VX_gpu_pkg.sv, VX_config.toml, hw/unittest/issue_credit,
+              hw/unittest/common.mk, hw/unittest/Makefile]
+  # Its SimX twin for the order in which the collectors hand instructions over.
+  - id: sw-issue-order
+    via: script
+    run: "make -C tests/unittest/issue_order run"
+    touches: [sim/simx/operands.h, sim/simx/operands.cpp, sim/simx/opc_unit.h, sim/simx/opc_unit.cpp,
+              VX_config.toml, tests/unittest/issue_order]
   # DXA core: legacy multicast copies through VX_dxa_core with dense and
   # sparse cta masks; the receiver of bit r gets the tile at issuer + r x the
   # stride and its barrier release at barrier + r. The `hw` lane above only

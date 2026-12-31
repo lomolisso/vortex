@@ -26,8 +26,14 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
 
     input wire [NUM_EX_UNITS-1:0] fu_release,
     VX_writeback_if.slave   writeback_if,
+    input warp_drain_t [PER_ISSUE_WARPS-1:0] warp_drain,
     VX_ibuffer_if.slave     ibuffer_if [PER_ISSUE_WARPS],
-    VX_scoreboard_if.master scoreboard_if
+    VX_scoreboard_if.master scoreboard_if,
+
+    // the instruction granted this cycle
+    output wire             issued_valid,
+    output wire [ISSUE_WIS_W-1:0] issued_wis,
+    output wire [EX_BITS-1:0] issued_ex
 );
     `UNUSED_SPARAM (INSTANCE_ID)
     `UNUSED_PARAM (ISSUE_ID)
@@ -52,9 +58,17 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     // going-full (not full): a 1-slot guard band keeps outstanding <= queue
     // depth despite the registered suppress lag, so an issued op never stalls
     // in the shared operand-collection path and HoL-blocks another FU.
+    // A warp that holds the slice for its uop sequence is exempt: the queue is
+    // shorter than the way from issue to the unit, so the limit would cap the
+    // sequence at half a uop per cycle, and no other warp may issue meanwhile.
+    // Its uops then fill the pipeline up to the unit, which the count covers.
+    localparam FU_PENDING_MAX = 32;
+    wire fu_held;
     for (genvar e = 0; e < NUM_EX_UNITS; ++e) begin : g_fu_goingfull
+        wire fu_overflow;
         VX_pending_size #(
-            .SIZE (DISPATCH_QSIZE)
+            .SIZE     (FU_PENDING_MAX),
+            .ALM_FULL (DISPATCH_QSIZE - 1)
         ) fu_pending (
             .clk        (clk),
             .reset      (reset),
@@ -62,10 +76,14 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             .decr       (fu_release[e]),
             `UNUSED_PIN (empty),
             `UNUSED_PIN (alm_empty),
-            `UNUSED_PIN (full),
+            .full       (fu_overflow),
             .alm_full   (fu_goingfull[e]),
             `UNUSED_PIN (size)
         );
+        `RUNTIME_ASSERT (~fu_overflow, ("%t: too many instructions on the way to unit %0d", $time, e))
+    `ifndef SIMULATION
+        `UNUSED_VAR (fu_overflow)
+    `endif
     end
 
     VX_ibuffer_if staging_if [PER_ISSUE_WARPS]();
@@ -193,8 +211,8 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             end
         end
 
-        // Readiness folds data hazards and FU-congestion into one flop; FU-lock
-        // is enforced downstream by masking the arbiter requests.
+        // Data hazards and FU-congestion are one flop each; FU-lock is enforced
+        // downstream by masking the arbiter requests.
         //
         // Whether this warp issues this cycle is decided by the out_arb grant,
         // which depends on every warp's operands_ready_r. Computing readiness
@@ -238,11 +256,12 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
         wire ibf_goingfull = fu_goingfull[ibuffer_if[w].data.ex_type];
         wire stg_goingfull = fu_goingfull[staging_if[w].data.ex_type];
 
-        wire hold_ready = ~hold_busy && ~(hold_ibf ? ibf_goingfull : stg_goingfull);
-        wire fire_ready = ~fire_busy && ~(fire_ibf ? ibf_goingfull : stg_goingfull);
+        wire hold_full = hold_ibf ? ibf_goingfull : stg_goingfull;
+        wire fire_full = fire_ibf ? ibf_goingfull : stg_goingfull;
 
-        wire operands_ready_n = staging_fire ? fire_ready : hold_ready;
+        wire operands_ready_n = staging_fire ? ~fire_busy : ~hold_busy;
         reg operands_ready_r;
+        reg fu_full_r;
 
     `ifdef SIMULATION
         // Per-operand busy view of the selected outcome, for the stall trace.
@@ -268,9 +287,37 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
                 inuse_xregs <= inuse_xregs_n;
             end
             operands_ready_r <= operands_ready_n;
+            fu_full_r        <= staging_fire ? fire_full : hold_full;
         end
 
-        assign operands_ready[w] = operands_ready_r;
+        // The drain status counts an instruction from the second cycle after its grant.
+        reg issued_last;
+        always @(posedge clk) begin
+            issued_last <= staging_fire && ~reset;
+        end
+        wire warp_drain_t left = issued_last ? '0 : warp_drain[w];
+        wire is_release = staging_if[w].data.op_args.lsu.amo_valid && staging_if[w].data.op_args.lsu.amo_rl;
+
+        // A release is [CFENCE, op] and the CFENCE has waited for all the op waits
+        // for. The op waits for the CFENCE itself only if that has writes to drain.
+        reg fence_clean;
+        always @(posedge clk) begin
+            if (reset) begin
+                fence_clean <= 1'b0;
+            end else if (staging_fire) begin
+                fence_clean <= (staging_if[w].data.ex_type == EX_BITS'(EX_LSU))
+                            && (staging_if[w].data.op_type == INST_OP_BITS'(INST_LSU_CFENCE))
+                            && left.clean;
+            end
+        end
+
+        wire drain_wait = ((staging_if[w].data.ex_type == EX_BITS'(EX_SFU))
+                        && ~inst_sfu_drained(INST_SFU_BITS'(staging_if[w].data.op_type), left))
+                       || ((staging_if[w].data.ex_type == EX_BITS'(EX_LSU))
+                        && ~inst_lsu_drained(INST_LSU_BITS'(staging_if[w].data.op_type), is_release, left)
+                        && ~(is_release && fence_clean));
+
+        assign operands_ready[w] = operands_ready_r && (~fu_full_r || fu_held) && ~drain_wait;
 
     `ifdef SIMULATION
         reg [31:0] timeout_ctr;
@@ -319,6 +366,8 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     // fu_locked ('1 = open, one-hot = locked) gates arb_valid_in so only the lock
     // holder is requested while it holds the lock.
     reg [PER_ISSUE_WARPS-1:0] fu_locked;
+    reg fu_held_r;
+    assign fu_held = fu_held_r;
 
     for (genvar w = 0; w < PER_ISSUE_WARPS; ++w) begin : g_arb_data_in
         // operands_ready carries data-hazard + FU-congestion; fu_locked adds the
@@ -342,7 +391,9 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             staging_if[w].data.bytesel,
             staging_if[w].data.rs1,
             staging_if[w].data.rs2,
-            staging_if[w].data.rs3
+            staging_if[w].data.rs3,
+            staging_if[w].data.fu_lock,
+            staging_if[w].data.fu_unlock
         };
         assign staging_if[w].ready = arb_ready_in[w] && operands_ready[w];
     end
@@ -398,6 +449,10 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
 
     wire [EX_BITS-1:0] issue_ex = staging_ex_vec[arb_index];
 
+    assign issued_valid = issue_fire;
+    assign issued_wis   = ISSUE_WIS_W'(arb_index);
+    assign issued_ex    = issue_ex;
+
     for (genvar e = 0; e < NUM_EX_UNITS; ++e) begin : g_fu_issue
         assign fu_issue[e] = issue_fire && (issue_ex == EX_BITS'(e));
     end
@@ -410,11 +465,14 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     always @(posedge clk) begin
         if (reset) begin
             fu_locked <= '1;
+            fu_held_r <= 1'b0;
         end else if (issue_fire) begin
             if (issue_fu_lock && ~issue_fu_unlock) begin
                 fu_locked <= arb_onehot;
+                fu_held_r <= 1'b1;
             end else if (issue_fu_unlock) begin
                 fu_locked <= '1;
+                fu_held_r <= 1'b0;
             end
         end
     end
@@ -448,7 +506,9 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
             scoreboard_if.data.bytesel,
             scoreboard_if.data.rs1,
             scoreboard_if.data.rs2,
-            scoreboard_if.data.rs3
+            scoreboard_if.data.rs3,
+            scoreboard_if.data.fu_lock,
+            scoreboard_if.data.fu_unlock
         }),
         .valid_out (scoreboard_if.valid),
         .ready_out (scoreboard_if.ready)

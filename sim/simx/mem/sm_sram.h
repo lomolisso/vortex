@@ -16,6 +16,7 @@
 #include <VX_config.h>
 
 #include <algorithm>
+#include <array>
 #include "types.h"
 #include "cache.h"
 #include <smem_bank_ref.h>
@@ -73,9 +74,16 @@ struct SmSramFill {
   SmSramFill() : byteen(VX_CFG_SM_DATAPATH_BYTES, 0), data(VX_CFG_SM_DATAPATH_BYTES, 0) {}
 };
 
+// A read of all banks. Every 16-byte column has a row of its own; cols are the
+// columns the client uses.
 struct SmSramRowRd {
-  uint32_t row = 0;
+  static constexpr uint32_t COLS = std::max<uint32_t>(VX_CFG_SM_DATAPATH_BYTES / 16, 1);
+  std::array<uint32_t, COLS> row{};
+  uint32_t cols = (1u << COLS) - 1;
   uint64_t tag = 0;
+
+  SmSramRowRd() = default;
+  SmSramRowRd(uint32_t whole_row, uint64_t tag) : tag(tag) { row.fill(whole_row); }
 };
 
 struct SmSramRowRsp {
@@ -83,7 +91,8 @@ struct SmSramRowRsp {
   std::vector<uint8_t> data;
 };
 
-// LocalMem's ports toward the array (rows read: TCU, DXA, DSMEM; rows written:
+// LocalMem's ports toward the array (rows read: DXA, DSMEM, numbered as the
+// array's clients, whose first is the tensor unit's fetch engine; rows written:
 // DXA, DSMEM; one-lane atomics: DXA completion, DSMEM).
 struct SmSramClientPorts {
   std::vector<SimChannel<SmSramRowRd>>  RowRdOut;
@@ -119,6 +128,7 @@ public:
   static constexpr uint32_t HPW        = WORD / BANK_BYTES;
   static constexpr uint32_t NH         = LANES * HPW;
   static constexpr uint32_t PAIRS      = BANKS / 2;
+  static constexpr uint32_t RD_COLS    = SmSramRowRd::COLS;
   static constexpr uint32_t RD_ROWS    = 3;  // TCU, DXA, DSMEM
   static constexpr uint32_t WR_ROWS    = 3;  // L1 refill, DXA, DSMEM
   static constexpr uint32_t MRG_BYTES  = VX_CFG_SM_SRAM_DSMEM_WR_BYTES;

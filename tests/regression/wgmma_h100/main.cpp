@@ -26,10 +26,33 @@
 //                       the stage after wait_group 0, so a wait that covers only
 //                       the own warp lets the producer overwrite operands that
 //                       warps 1-3 have not read (needs -c 3 or more)
-//   -k cycles           the -R skew of warps 1-3 (default 20000)
+//   -H sfu|bar|mbar     warp 0 starts its chain late. sfu: after -k cycles, and it
+//                       needs the SFU first, while warps 1-3 stand at a bar.sync
+//                       right behind their chains. bar: it meets them at that
+//                       bar.sync before its chain. mbar (-w 2): it waits on an
+//                       mbarrier that warpgroup 1 releases after its own chain,
+//                       which starts after that of warps 1-3. No wgmma may wait
+//                       for a warp that has not reached its own
+//   -k cycles           the -R skew of warps 1-3 (default 20000), the -H delay
 //   -c C                wgmmas chained along k, with commit/wait groups (1..8, default 2)
 //   -z                  the first wgmma has scale_d = 0
 //   -r R                launches, each with fresh inputs (default 2)
+//   -e                  one block, one warpgroup: the tensor unit must have read
+//                       exactly the shared-memory rows the operands need (a PERF
+//                       build, which has the counter). The warps start their
+//                       chains in step: rows that a far leading warp has pushed
+//                       out are read again for the late ones
+//   -s cycles           rate mode (f16f32 -n 64 or f16f16 -n 128, K-major, one
+//                       block, one warpgroup): chains of 16 and of 24 on descriptors
+//                       built beforehand and without waits, warp w starting w x
+//                       0, 1, 2, 40 and 200 cycles late, rounded to turns of the
+//                       delay loop (the starts are printed). Steady state is what
+//                       the longer chain adds: its time per wgmma, from the first
+//                       start to the last completion, must not exceed this limit,
+//                       and its rows must be exactly the needed ones. The shorter
+//                       chain is long enough for the last warp to catch up with
+//                       the first in it. Implies -e, for the steady state where
+//                       the warps start 40 cycles apart or more
 //
 // Every accumulator register of every thread is checked bit for bit against
 // the TFR datapath model (tcu_fedp_ref: one FEDP call per k8 of 16-bit or
@@ -96,9 +119,16 @@ struct Opts {
   bool zero_first = false;
   bool distinct_a = false, lbo0 = false, cluster = false, ring = false;
   uint32_t skew = 20000;
+  uint32_t late = LATE_NONE;
+  bool count_reads = false;
+  uint32_t rate = 0;                  // rate mode's limit, cycles per wgmma
   uint32_t ctas = 1;
   int reps = 2;
 } o;
+
+constexpr uint32_t kSkews[] = {0, 1, 2, 40, 200};
+constexpr int kNumSkews = sizeof(kSkews) / sizeof(kSkews[0]);
+constexpr int kNumChains = sizeof(kRateChains) / sizeof(kRateChains[0]);
 
 const char* kPairNames[PAIR_COUNT] = {"f16f32", "f16f16", "bf16f32", "e4m3f32", "e5m2f32"};
 
@@ -115,8 +145,8 @@ uint32_t esize(uint32_t pair) { return (pair == PAIR_E4M3F32 || pair == PAIR_E5M
 
 void usage() {
   std::printf("Usage: [-l none|128|64|32] [-a k|mn] [-b k|mn] [-t f16f32|f16f16|bf16f32|e4m3f32|e5m2f32] [-n N]\n"
-              "       [-o] [-L bytes] [-S bytes] [-g sw|tma] [-w 1..6] [-A] [-K] [-m blocks] [-C] [-R] [-k cycles] [-c chain] [-z]\n"
-              "       [-r reps] [-h]\n");
+              "       [-o] [-L bytes] [-S bytes] [-g sw|tma] [-w 1..6] [-A] [-K] [-m blocks] [-C] [-R] [-H sfu|bar|mbar] [-k cycles] [-c chain] [-z]\n"
+              "       [-r reps] [-e] [-s cycles] [-h]\n");
 }
 
 bool parse_major(const char* s, bool* mn) {
@@ -128,7 +158,7 @@ bool parse_major(const char* s, bool* mn) {
 void parse_args(int argc, char** argv) {
   int c;
   bool ok = true;
-  while ((c = getopt(argc, argv, "l:a:b:t:n:oL:S:g:w:AKm:CRk:c:zr:h")) != -1) {
+  while ((c = getopt(argc, argv, "l:a:b:t:n:oL:S:g:w:AKm:CRH:k:c:zr:es:h")) != -1) {
     switch (c) {
     case 'l':
       if (!std::strcmp(optarg, "none")) o.layout = td::LAYOUT_NONE;
@@ -161,10 +191,18 @@ void parse_args(int argc, char** argv) {
     case 'm': o.ctas = (uint32_t)std::atoi(optarg); break;
     case 'C': o.cluster = true; break;
     case 'R': o.ring = true; break;
+    case 'H':
+      if (!std::strcmp(optarg, "sfu")) o.late = LATE_SFU;
+      else if (!std::strcmp(optarg, "bar")) o.late = LATE_BAR;
+      else if (!std::strcmp(optarg, "mbar")) o.late = LATE_MBAR;
+      else ok = false;
+      break;
     case 'k': o.skew = (uint32_t)std::atoi(optarg); break;
     case 'c': o.chain = (uint32_t)std::atoi(optarg); break;
     case 'z': o.zero_first = true; break;
     case 'r': o.reps = std::atoi(optarg); break;
+    case 'e': o.count_reads = true; break;
+    case 's': o.rate = (uint32_t)std::atoi(optarg); ok &= o.rate != 0; break;
     case 'h': usage(); std::exit(0);
     default: ok = false; break;
     }
@@ -179,8 +217,18 @@ void parse_args(int argc, char** argv) {
   ok &= !o.distinct_a || o.groups >= 2;
   ok &= o.ctas >= 1 && o.ctas <= kMaxCtas && (!o.cluster || o.ctas % 2 == 0);
   ok &= !o.ring || (o.groups == 1 && o.chain >= 3);
+  ok &= !o.late || (!o.ring && !o.rate && !o.tma);
+  ok &= o.late != LATE_MBAR || o.groups == 2;
   if (o.ring)
     o.tma = true;
+  if (o.rate) {
+    ok &= !o.a_mn && !o.b_mn && !o.ring && !o.zero_first && o.n == 4 * nmin
+       && (o.pair == PAIR_F16F32 || o.pair == PAIR_F16F16);
+    o.chain = kRateTiles;             // the operands; the kernel repeats them
+    o.reps = kNumChains * kNumSkews;
+    o.count_reads = true;
+  }
+  ok &= !o.count_reads || (o.ctas == 1 && o.groups == 1);
   const uint32_t pad_unit = (o.tma && o.layout != td::LAYOUT_NONE) ? 128 : 16;
   ok &= (o.pad_l % pad_unit) == 0 && (o.pad_s % pad_unit) == 0;
   if (!ok || optind < argc) {
@@ -314,6 +362,33 @@ Plan plan(uint32_t MN, uint32_t K, bool mn_major, uint32_t layout, uint32_t E, u
     p.hi = std::max(p.hi, b.dst + 8 * W * 16);
   }
   return p;
+}
+
+// Rows of shared memory the wgmmas [0, chain) read: per piece (8 chunks of 16
+// bytes: 8 rows of A or 8 columns of B in one k-step), one access takes one
+// chunk from every 16-byte column of the array.
+uint64_t rows_needed(const Plan* a, const Plan* b, uint32_t chain, uint32_t slot) {
+  const uint32_t cols = VX_CFG_SM_DATAPATH_BYTES / 16;
+  uint64_t rows = 0;
+  auto piece = [&](uint64_t desc, const Plan& p, uint32_t line, uint32_t chunk) {
+    std::vector<uint32_t> in_col(cols);
+    for (uint32_t c = 0; c < 8; ++c)
+      ++in_col[((slot + td::chunk_addr(desc, p.mn_major, p.e, line + c, chunk)) / 16) % cols];
+    rows += *std::max_element(in_col.begin(), in_col.end());
+  };
+  for (uint32_t i = 0; i < chain; ++i) {
+    for (const Plan* p : {a, b}) {
+      for (uint32_t kstep = 0; kstep < 2; ++kstep) {
+        for (uint32_t x = 0; x < p->mn / 8; ++x) {
+          if (p->mn_major)
+            piece(p->desc(i), *p, 8 * kstep, x);
+          else
+            piece(p->desc(i), *p, 8 * x, kstep);
+        }
+      }
+    }
+  }
+  return rows;
 }
 
 uint32_t align_up(uint32_t x, uint32_t a) { return (x + a - 1) / a * a; }
@@ -470,7 +545,7 @@ int main(int argc, char** argv) {
 
   const size_t slots = (size_t)M * kSlotsPerCta, descs = (size_t)M * kDescsPerCta;
   Buf d_img((uint64_t)img_stride * M), d_c(slots * 4), d_d(slots * 8 + kGuardBytes), d_frag(slots * 4 + kGuardBytes),
-      d_desc(descs * 8 + kGuardBytes), d_place(M * sizeof(place_t) + kGuardBytes);
+      d_desc(descs * 8 + kGuardBytes), d_place(M * sizeof(place_t) + kGuardBytes), d_stamp(4 * sizeof(stamp_t));
   // Global tensors for the tensor loads: per operand, the blocks' tensors
   // stacked along the outer dimension (K-major [b][mn][k], MN-major [b][k][mn]).
   std::vector<std::unique_ptr<Buf>> d_t(MAP_COUNT);
@@ -488,6 +563,7 @@ int main(int argc, char** argv) {
   arg.desc_addr = d_desc.addr;
   arg.frag_addr = d_frag.addr;
   arg.place_addr = d_place.addr;
+  arg.stamp_addr = o.rate ? d_stamp.addr : 0;
   arg.pair = o.pair;
   arg.n = N;
   arg.tnsp_a = o.a_mn;
@@ -504,6 +580,8 @@ int main(int argc, char** argv) {
   arg.ring = o.ring;
   arg.ki = KI;
   arg.skew = o.skew;
+  arg.late = o.late;
+  arg.in_step = o.count_reads;
   arg.fill_lo = fill_lo;
   arg.fill_hi = fill_hi;
   arg.img_stride = img_stride;
@@ -589,7 +667,22 @@ int main(int argc, char** argv) {
   std::vector<place_t> h_place(M);
   std::vector<uint8_t> raw_d(d_d.size), raw_frag(d_frag.size), raw_desc(d_desc.size), raw_place(d_place.size);
   int failed = 0;
+  uint64_t span[kNumChains] = {}, rows[kNumChains] = {};
+  int64_t start[kNumChains][4] = {};  // rate mode: each warp's start after warp 0's, per chain
+  const char* driver = std::getenv("VORTEX_DRIVER");
+  const bool simx = driver && !std::strcmp(driver, "simx");
+  auto row_reads = [&]() {
+    uint64_t v = 0;
+    CHECK(vx_device_mpm_query(dev, VX_DCR_MPM_CLASS_TCU, VX_CSR_MPM_TCU_LMEM_READS, 0xffffffffu, &v));
+    return v;
+  };
   for (int rep = 0; rep < o.reps; ++rep) {
+    const int ci = rep % kNumChains;  // rate mode: the chain, per skew the shorter one first
+    const uint32_t chain = !o.rate ? o.chain : kRateChains[ci];
+    if (o.rate) {
+      arg.chain = chain;
+      arg.skew = kSkews[rep / kNumChains];
+    }
     std::mt19937_64 g(20261112ull * 131 + (unsigned long long)rep * 7919 + o.pair);
     for (auto& x : A) x = rand_input(g, o.pair);
     for (auto& x : B) x = rand_input(g, o.pair);
@@ -664,6 +757,8 @@ int main(int argc, char** argv) {
     d_desc.write(guarded(descs * 8, kNaNFill).data());
     d_place.write(guarded(M * sizeof(place_t), kNaNFill).data());
 
+    // SimX clears its counters at each launch, the RTL only at reset.
+    const uint64_t reads0 = (o.count_reads && !simx) ? row_reads() : 0;
     vx_event_h ev = nullptr;
     if (o.cluster)
       CHECK(vc::launch_kernel_ex<wgmma_h100_c2_cluster_dims>(q, k, cfg, arg, &ev));
@@ -745,13 +840,13 @@ int main(int argc, char** argv) {
         for (uint32_t m = 0; m < kM; ++m) {
           for (uint32_t n = 0; n < N; ++n) {
             uint32_t c = Cat(b, gi, m, n);
-            for (uint32_t i = 0; i < o.chain; ++i) {
+            for (uint32_t i = 0; i < chain; ++i) {
               if (i == 0 && o.zero_first)
                 c = 0;
               for (uint32_t hk = 0; hk < 2; ++hk) {
                 uint32_t aw[4] = {0, 0, 0, 0}, bw[4] = {0, 0, 0, 0};
                 for (uint32_t x = 0; x < half_k; ++x) {
-                  const uint32_t kk = i * KI + hk * half_k + x;
+                  const uint32_t kk = (i % o.chain) * KI + hk * half_k + x;
                   aw[x / per_word] |= Aat(b, ga, m, kk) << (8 * E * (x % per_word));
                   bw[x / per_word] |= Bat(b, gi, n, kk) << (8 * E * (x % per_word));
                 }
@@ -792,6 +887,67 @@ int main(int argc, char** argv) {
             }
           }
         }
+      }
+    }
+    if (o.count_reads) {
+      const uint32_t passes = o.rate ? 2 : 1;  // rate mode warms its code first
+      const uint64_t got = row_reads() - reads0, want = passes * (chain / o.chain) * rows_needed(&pa[0], &pb[0], o.chain, h_place[0].slot);
+      // The first warps do not wait for one that has not come, which then reads
+      // again what they have dropped: until it has caught up. So a skewed start
+      // adds reads, the same to both chains, and the steady state none.
+      const bool late = o.rate && arg.skew >= 40;
+      if (late ? got < want : got != want) {
+        std::printf("Error: rep %d: %llu rows read, the operands need %llu\n", rep, (unsigned long long)got,
+                    (unsigned long long)want);
+        ok = false;
+      } else {
+        std::printf("rep %d: %llu rows read, %llu needed, %.1f per wgmma\n", rep, (unsigned long long)got,
+                    (unsigned long long)want, (double)got / (passes * chain));
+      }
+      if (o.rate) {
+        const uint64_t need = want / 2;
+        rows[ci] = got - need;            // the first pass starts in step
+        std::printf("ROWS skew %u: chain of %u: %llu more than the %llu needed until the warps are in step\n", arg.skew,
+                    chain, (unsigned long long)(got - want), (unsigned long long)need);
+        if (ci == 1) {
+          const uint32_t more = kRateChains[1] - kRateChains[0];
+          const uint64_t got8 = rows[1] - rows[0], want8 = need / chain * more;
+          ok &= got8 == want8;
+          std::printf("%sROWS skew %u: %.1f per wgmma in steady state, %.1f needed\n", got8 == want8 ? "" : "Error: ",
+                      arg.skew, (double)(int64_t)got8 / more, (double)want8 / more);
+        }
+      }
+    }
+    if (o.rate) {
+      stamp_t st[4];
+      d_stamp.read(st);
+      uint64_t lo = ~0ull, hi = 0;
+      for (const stamp_t& x : st) {
+        lo = std::min(lo, x.t0);
+        hi = std::max(hi, x.t1);
+      }
+      span[ci] = hi - lo;
+      for (uint32_t w = 1; w < 4; ++w)
+        start[ci][w] = (int64_t)(st[w].t0 - st[0].t0);
+      if (ci == 1) {
+        // Starts a turn apart change the time by more than the rate's own error.
+        for (uint32_t w = 1; w < 4; ++w) {
+          if (std::abs(start[1][w] - start[0][w]) >= kSpinTurn / 2) {
+            std::printf("Error: skew %u: warp %u starts at %+lld in the chain of %u, at %+lld in the chain of %u\n",
+                        arg.skew, w, (long long)start[0][w], kRateChains[0], (long long)start[1][w], kRateChains[1]);
+            ok = false;
+          }
+        }
+        const double r = ((double)span[1] - (double)span[0]) / (kRateChains[1] - kRateChains[0]);
+        // Below one cycle per micro-op the two chains were not in the same
+        // steady state and their difference is no rate.
+        const double floor = o.pair == PAIR_F16F16 ? 128 : 64;
+        const bool fast = r >= floor && r <= (double)o.rate;
+        ok &= fast;
+        std::printf("%sRATE %s skew %u (starts %+lld %+lld %+lld): %.1f cycles per wgmma, allowed %.0f to %u (chain of %u %llu, of %u %llu)\n",
+                    fast ? "" : "Error: ", kPairNames[o.pair], arg.skew, (long long)(st[1].t0 - st[0].t0),
+                    (long long)(st[2].t0 - st[0].t0), (long long)(st[3].t0 - st[0].t0), r, floor, o.rate,
+                    kRateChains[0], (unsigned long long)span[0], kRateChains[1], (unsigned long long)span[1]);
       }
     }
     const bool pass = ok && !bad_desc && !bad_frag && !bad_val && !bad_box && !bad_place;

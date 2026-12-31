@@ -53,7 +53,11 @@ protected:
 private:
   Core* core_;
   std::vector<OpcUnit::Ptr> opc_units_;
-  TraceArbiter::Ptr rsp_arb_;
+
+  // Merge of the collectors.
+  uint32_t collecting_ = 0;  // instructions in the collectors
+  Arbiter merge_arb_;
+  std::vector<int> seq_opc_; // [fu] collector whose uop sequence is on its way to the unit, -1 if none
 
   friend class SimObject<Operands>;
 };

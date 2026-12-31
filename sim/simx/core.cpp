@@ -13,6 +13,7 @@
 
 #include "core.h"
 
+#include <bitset>
 #include <vector>
 #include <list>
 #include <queue>
@@ -78,9 +79,10 @@ public:
     , decode_latch_(ctx, "decode_latch", 1, 2)
     , pending_icache_(VX_CFG_NUM_WARPS)
     , ibuffer_arbs_(VX_CFG_ISSUE_WIDTH, {ArbiterType::GTO, PER_ISSUE_WARPS})
-    , fu_locked_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
-    , fu_unlock_pending_(VX_CFG_ISSUE_WIDTH, std::vector<const instr_trace_t*>((uint32_t)FUType::Count, nullptr))
     , fu_credits_(VX_CFG_ISSUE_WIDTH, std::vector<uint32_t>((uint32_t)FUType::Count, 0))
+    , fu_goingfull_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
+    , fu_full_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
+    , fu_held_(VX_CFG_ISSUE_WIDTH, false)
     , ibuf_inflight_(VX_CFG_NUM_WARPS, 0)
   {
     const std::string& name = simobject_->name();
@@ -138,17 +140,11 @@ public:
     // The DXA drains one full LMEM row per cycle; a row wider than the 64B
     // mem_block byteen scope arrives as multiple same-cycle block writes on
     // adjacent input ports (see DxaCore::LMEM_PORTS_PER_CORE).
-    // DMA ports win a bank lowest first, so DXA beats the TCU as in the RTL's
-    // DMA arbiter.
     snprintf(sname, 100, "%s-lmem", name.c_str());
-    uint32_t lmem_tcu_port = LMEM_DXA_PORT;
+    uint32_t lmem_num_reqs = LMEM_DXA_PORT;
 #ifdef VX_CFG_EXT_DXA_ENABLE
-    lmem_tcu_port += DxaCore::LMEM_PORTS_PER_CORE;
-#endif
-    uint32_t lmem_num_reqs = lmem_tcu_port + LMEM_TCU_PORTS;
-#ifdef VX_CFG_EXT_DXA_ENABLE
-    static_assert(LMEM_DXA_ROW_PORT == LMEM_DXA_PORT + DxaCore::LMEM_PORTS_PER_CORE + LMEM_TCU_PORTS,
-                  "the DXA row port follows the DXA's and the TCU's");
+    static_assert(LMEM_DXA_ROW_PORT == LMEM_DXA_PORT + DxaCore::LMEM_PORTS_PER_CORE,
+                  "the DXA row port follows the DXA's");
     lmem_num_reqs = LMEM_DXA_ROW_PORT + 1;
 #endif
     local_mem_ = LocalMem::Create(sname, LocalMem::Config{
@@ -186,7 +182,7 @@ public:
     sm_sram_ = SmSram::Create(sname, SmSram::Config{VX_CFG_NUM_LSU_BLOCKS});
     {
       auto& ap = local_mem_->ArrayPorts;
-      for (uint32_t c = 0; c < SmSram::RD_ROWS; ++c) {
+      for (uint32_t c = 1; c < SmSram::RD_ROWS; ++c) {  // row port 0 is the tensor unit's
         ap.RowRdOut.at(c).bind(&sm_sram_->RowRdIn.at(c));
         sm_sram_->RowRspOut.at(c).bind(&ap.RowRspIn.at(c));
       }
@@ -262,12 +258,11 @@ public:
     tcu_unit_ = SimPlatform::instance().create_object<TcuUnit>(sname, simobject_);
     func_units_.at((int)FUType::TCU) = tcu_unit_;
 
-    // Bind the TCU tile-buffer subsystem (TcuTbuf) to its dedicated LMEM
-    // port pair.
+    // The operand fetch reads the SM's array through its own row port.
     {
       auto& tbuf = tcu_unit_->tbuf();
-      tbuf->lmem_req_out.bind(&local_mem_->Inputs.at(lmem_tcu_port));
-      local_mem_->Outputs.at(lmem_tcu_port).bind(&tbuf->lmem_rsp_in);
+      tbuf->row_req_out.bind(&sm_sram_->RowRdIn.at(0));
+      sm_sram_->RowRspOut.at(0).bind(&tbuf->row_rsp_in);
     }
   #endif
 
@@ -391,14 +386,15 @@ public:
     for (auto& fc : fu_credits_) {
       std::fill(fc.begin(), fc.end(), 0);
     }
-    for (auto& fl : fu_locked_) {
-      fl.reset();
-    }
-    for (auto& fp : fu_unlock_pending_) {
-      std::fill(fp.begin(), fp.end(), nullptr);
+    for (uint32_t iw = 0; iw < VX_CFG_ISSUE_WIDTH; ++iw) {
+      fu_goingfull_.at(iw).reset();
+      fu_full_.at(iw).reset();
+      fu_held_.at(iw) = false;
     }
 
     pending_instrs_.clear();
+    lsu_pending_.fill(0);
+    fence_clean_.reset();
     trace_pool_.reset();
     pending_ifetches_ = 0;
 
@@ -650,7 +646,6 @@ public:
     for (uint32_t iw = 0; iw < VX_CFG_ISSUE_WIDTH; ++iw) {
       bool any_scrb_blocked = false;
       BitVector<> ready_set(PER_ISSUE_WARPS);
-      BitVector<> suppress_set(PER_ISSUE_WARPS);
       for (uint32_t w = 0; w < PER_ISSUE_WARPS; ++w) {
         uint32_t wid = w * VX_CFG_ISSUE_WIDTH + iw;
         auto& ibuffer = ibuffers_.at(wid);
@@ -679,12 +674,20 @@ public:
           any_scrb_blocked = true;
         } else {
           uop_trace->log_once(false);
-          // FU lock: block warps whose target FU is locked by another warp.
-          // fu_lock=1 means acquire request; blocked when FU already locked.
+          // FU lock: a uop sequence holds the whole slice until its last uop has
+          // issued. Only the sequence's own uops come without an acquire.
           auto fu = (int)uop_trace->fu_type;
-          bool uop_fu_lock = uop_trace->instr_ptr->get_fu_lock();
-          if (fu_locked_.at(iw).test(fu) && uop_fu_lock) {
+          bool slice_held = fu_held_.at(iw);
+          if (slice_held && uop_trace->instr_ptr->get_fu_lock()) {
             continue; // blocked by FU lock
+          }
+          // Dispatch credits: spent at issue, returned at unit accept, so that
+          // everything on the way to a stalled unit fits its dispatch queue and
+          // the shared operand path stays open for the other units. The holder
+          // of the slice is exempt: nobody else may issue meanwhile.
+          if (fu_full_.at(iw).test(fu) && !slice_held) {
+            any_scrb_blocked = true;
+            continue;
           }
         #ifdef VX_CFG_EXT_RTU_ENABLE
           // A TRACE macro must hold a ray-pool slot before its head uop enters
@@ -696,27 +699,17 @@ public:
             continue; // ray pool full
           }
         #endif
-          ready_set.set(w); // mark instruction as ready
-          // suppress warps whose target FU dispatch queue is going-full. Credit
-          // based: spent at issue, returned at FU accept, so it counts in-flight
-          // ops still in operand collection (like the hardware scoreboard), not just
-          // what has already reached the queue.
-          if (fu_credits_.at(iw).at(fu) >= VX_CFG_DISPATCH_QUEUE_SIZE - 1) {
-            suppress_set.set(w);
+          if (!this->warp_drained(uop_trace)) {
+            any_scrb_blocked = true;
+            continue;
           }
+          ready_set.set(w); // mark instruction as ready
         }
       }
 
       if (ready_set.any()) {
-        // Only suppress when at least one warp can issue to a free FU;
-        // otherwise let all warps through so the pipeline absorbs transient stalls.
-        BitVector<> eff_suppress(PER_ISSUE_WARPS);
-        auto unsuppressed = ready_set & ~suppress_set;
-        if (unsuppressed.any()) {
-          eff_suppress = suppress_set;
-        }
         // select one instruction from ready set
-        auto w = ibuffer_arbs_.at(iw).grant(ready_set, eff_suppress);
+        auto w = ibuffer_arbs_.at(iw).grant(ready_set);
         uint32_t wid = w * VX_CFG_ISSUE_WIDTH + iw;
         auto& ibuffer = ibuffers_.at(wid);
         auto trace = ibuffer->peek();
@@ -731,6 +724,15 @@ public:
           operands_.at(iw)->fetch_operands(uop_trace);
           // spend a dispatch credit for the target FU
           ++fu_credits_.at(iw).at((int)uop_trace->fu_type);
+          lsu_pending_.at(wid) += (uop_trace->fu_type == FUType::LSU);
+          {
+            auto lsu_p = std::get_if<LsuType>(&uop_trace->op_type);
+            fence_clean_.set(wid, lsu_p && *lsu_p == LsuType::CFENCE && !this->warp_dirty(wid));
+          }
+        #ifdef VX_CFG_EXT_TCU_ENABLE
+          if (uop_trace->fu_type == FUType::TCU)
+            tcu_unit_->tbuf()->issued(wid);
+        #endif
           DT(3, simobject_->name() << "-pipeline issue: " << *uop_trace);
           if (uop_trace->wb) {
             // update scoreboard
@@ -740,20 +742,14 @@ public:
           // A release's CFENCE: a barrier waits for its commit.
           if (uop_trace != trace && !trace->instr_ptr->is_macro_op())
             pending_instrs_.push_back(uop_trace);
-          // Update FU lock state: 10=acquire, 01=release. The lock keeps a
-          // uop sequence contiguous at its functional unit, but the operand
-          // collectors and their arbiter can reorder warps between issue
-          // and the unit's input, so the release is deferred until the unit
-          // accepts the sequence's last uop (see execute()).
+          // Update FU lock state: 10=acquire, 01=release. The merge of the
+          // operand collectors keeps the sequence contiguous from here to its
+          // unit, so the next warp can follow at once (see Operands::on_tick).
           {
-            auto fui = (int)uop_trace->fu_type;
-            bool fl = uop_trace->instr_ptr->get_fu_lock();
-            bool ful = uop_trace->instr_ptr->get_fu_unlock();
-            if (fl && !ful) {
-              fu_locked_.at(iw).set(fui);
-            } else if (!fl && ful) {
-              fu_unlock_pending_.at(iw).at(fui) = uop_trace;
-            }
+            bool first = uop_trace->instr_ptr->get_fu_lock();
+            bool last = uop_trace->instr_ptr->get_fu_unlock();
+            if (first != last)
+              fu_held_.at(iw) = first;
           }
           // Advance sequencer; pop ibuffer only when all micro-ops issued
           if (seq->advance()) {
@@ -784,6 +780,14 @@ public:
         }
       }
 
+      // The limit reaches the issue decision through two registers: the count's
+      // own going-full flag and each warp's copy of it (VX_scoreboard).
+      fu_full_.at(iw) = fu_goingfull_.at(iw);
+      for (uint32_t fu = 0; fu < (uint32_t)FUType::Count; ++fu) {
+        bool goingfull = fu_credits_.at(iw).at(fu) >= VX_CFG_DISPATCH_QUEUE_SIZE - 1;
+        fu_goingfull_.at(iw).set(fu, goingfull);
+      }
+
       // track scoreboard stalls
       if (any_scrb_blocked) {
         ++perf_stats_.scrb_stalls;
@@ -804,17 +808,10 @@ public:
         auto trace = dispatch->Outputs.at(b).peek();
         if (func_unit->input(b).try_send(trace)) {
           dispatch->Outputs.at(b).pop();
-          // return the dispatch credit on FU accept
+          // return the dispatch credit when the FU accepts the last packet
           uint32_t iw = trace->wid % VX_CFG_ISSUE_WIDTH;
-          if (fu_credits_.at(iw).at(fu) > 0)
+          if (trace->eop && fu_credits_.at(iw).at(fu) > 0)
             --fu_credits_.at(iw).at(fu);
-          // The sequence's last uop reached the unit: release its FU lock.
-          // A pid-split sequence hands the original trace over last.
-          auto& pending_unlock = fu_unlock_pending_.at(iw).at(fu);
-          if (pending_unlock == trace) {
-            fu_locked_.at(iw).reset(fu);
-            pending_unlock = nullptr;
-          }
         } else {
           // track functional unit stalls
           switch ((FUType)fu) {
@@ -894,11 +891,16 @@ public:
       // packet may reach commit before its peers; releasing on eop would
       // expose stale lanes to the next dependent instruction's
       // fetch_operands. Perf accounting still gates on eop.
+      bool complete = trace->eop;
       if (trace->wb) {
         operands_.at(iw)->writeback(trace);
-        if (scoreboard_->commit_packet(trace)) {
+        complete = scoreboard_->commit_packet(trace);
+        if (complete) {
           scoreboard_->release(trace);
         }
+      }
+      if (complete) {
+        lsu_pending_.at(trace->wid) -= (trace->fu_type == FUType::LSU);
       }
       scoreboard_->commit_fcsr(trace);
 
@@ -1003,10 +1005,56 @@ public:
     return have_first ? first_pc : Word(0);
   }
 
-  bool lsu_drained() const {
-    bool drained = std::static_pointer_cast<LsuUnit>(func_units_.at((int)FUType::LSU))->drained();
-    drained = drained && dlmem_xlate_->empty();
-    return drained;
+  // The instructions that wait for the warp's older ones do it here, where they
+  // hold up their own warp only. TMC waits whatever its mask, which is a
+  // register value: with none left the warp exits and its block's local memory
+  // may go to the next block. A fence or release orders the earlier accesses,
+  // not the other work: a stage is released while a wgmma still runs.
+  bool warp_drained(const instr_trace_t* trace) const {
+    const uint32_t wid = trace->wid;
+    if (is_fence_or_release(trace)) {
+      // The CFENCE of a release has waited for all the op waits for. The op waits
+      // for the CFENCE itself only if that has writes to drain.
+      bool is_op = std::get_if<AmoType>(&trace->op_type) != nullptr;
+      return (is_op && fence_clean_.test(wid))
+          || (lsu_pending_.at(wid) == 0 && this->mem_drained(wid));
+    }
+    auto wctl_p = std::get_if<WctlType>(&trace->op_type);
+    if (wctl_p == nullptr)
+      return true;
+    switch (*wctl_p) {
+    case WctlType::WSYNC:
+      return !this->has_pending_instrs(wid);
+    case WctlType::BAR:
+      return !this->has_pending_instrs(wid) && this->mem_drained(wid);
+    case WctlType::TMC:
+      return !this->has_pending_instrs(wid) && this->mem_drained(wid) && this->cpa_idle(wid);
+    default:
+      return true;
+    }
+  }
+
+  static bool is_fence_or_release(const instr_trace_t* trace) {
+    if (auto lsu_p = std::get_if<LsuType>(&trace->op_type)) {
+    #ifdef VX_CFG_EXT_DXA_ENABLE
+      if (*lsu_p == LsuType::PFENCE)
+        return true;
+    #endif
+      return *lsu_p == LsuType::FENCE || *lsu_p == LsuType::CFENCE;
+    }
+    if (std::get_if<AmoType>(&trace->op_type))
+      return std::get<IntrAmoArgs>(trace->instr_ptr->get_args()).rl;
+    return false;
+  }
+
+  // A CTA fence of the warp has global writes to drain.
+  bool warp_dirty(uint32_t wid) const {
+    return std::static_pointer_cast<LsuUnit>(func_units_.at((int)FUType::LSU))->warp_dirty(wid);
+  }
+
+  // The warp's writes have left the LSU and its accesses are performed.
+  bool mem_drained(uint32_t wid) const {
+    return dlmem_xlate_->writes_drained(wid) && this->dlmem_drained(wid);
   }
 
   int dcr_read(uint32_t addr, uint32_t tag, uint32_t* value) {
@@ -1171,6 +1219,8 @@ private:
 
   HashTable<instr_trace_t*> pending_icache_;
   std::list<instr_trace_t*, PoolAllocator<instr_trace_t*, 64>> pending_instrs_;
+  std::array<uint32_t, VX_CFG_NUM_WARPS> lsu_pending_{};  // issued LSU instructions not committed
+  std::bitset<VX_CFG_NUM_WARPS> fence_clean_;  // the last issued one was a CFENCE with nothing to drain
 
   uint64_t pending_ifetches_;
 
@@ -1182,9 +1232,10 @@ private:
 
   std::vector<Arbiter> ibuffer_arbs_;
 
-  std::vector<BitVector<>> fu_locked_;
-  std::vector<std::vector<const instr_trace_t*>> fu_unlock_pending_; // [iw][fu] last uop of a locked sequence, released on FU accept
   std::vector<std::vector<uint32_t>> fu_credits_; // [iw][fu] in-flight dispatch credits
+  std::vector<BitVector<>> fu_goingfull_; // [iw] units at their credit limit, first register
+  std::vector<BitVector<>> fu_full_;      // [iw] the same as the issue decision sees it
+  std::vector<bool> fu_held_;             // [iw] a uop sequence holds the slice
 
   std::vector<uint32_t> ibuf_inflight_;
 
@@ -1298,8 +1349,8 @@ bool Core::has_pending_instrs(uint32_t wid) const {
   return impl_->has_pending_instrs(wid);
 }
 
-bool Core::lsu_drained() const {
-  return impl_->lsu_drained();
+bool Core::mem_drained(uint32_t wid) const {
+  return impl_->mem_drained(wid);
 }
 
 void Core::resume(uint32_t wid) {
@@ -1406,10 +1457,6 @@ const std::shared_ptr<MemCoalescer>& Core::mem_coalescer(uint32_t idx) const {
 
 const std::shared_ptr<LocalMemSwitch>& Core::lmem_switch(uint32_t idx) const {
   return impl_->lmem_switch(idx);
-}
-
-bool Core::dlmem_drained(uint32_t wid) const {
-  return impl_->dlmem_drained(wid);
 }
 
 SimChannel<uint32_t>& Core::dlmem_ack_in() {

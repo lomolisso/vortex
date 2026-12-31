@@ -30,23 +30,8 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
     join_t    sjoin;
     barrier_t bar;
 
-    // Per-warp pipeline drain status (from scheduler)
-    wire [`VX_CFG_NUM_WARPS-1:0] warp_pending_alm_empty;
-
-    // LSU memory-scheduler drained signal (AND-reduced across all LSU blocks).
-    // Used by VX_wctl_unit to gate BAR (both vx_barrier and vx_barrier_arrive)
-    // so the barrier acts as a SMEM/GMEM fence — pending LSU memory ops finish
-    // before the warp suspends or the barrier arrival is registered. This is
-    // the CUDA __syncthreads / OpenCL barrier(CLK_LOCAL_MEM_FENCE) contract.
-    wire lsu_sched_drained;
-
     // Valid with bar_addr: the phase read targets the slot's cluster barrier.
     wire bar_cluster;
-    // Per warp: no remote DLMEM access in flight and every local access committed.
-    wire [`VX_CFG_NUM_WARPS-1:0] dlmem_drained;
-    // Per warp: no cp.async copy or arrive, nor a bulk_group source read, left; an exit
-    // waits for it, a barrier does not.
-    wire [`VX_CFG_NUM_WARPS-1:0] cpa_idle;
 
     // Return IPDOM stack address
     wire [NW_WIDTH-1:0] dvstack_wid;
@@ -75,11 +60,7 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
         output bar_addr,
         input  bar_phase,
 
-        input  warp_pending_alm_empty,
-        input  lsu_sched_drained,
         output bar_cluster,
-        input  dlmem_drained,
-        input  cpa_idle,
 
         output dvstack_wid,
         input  dvstack_ptr
@@ -104,11 +85,7 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
         input  bar_addr,
         output bar_phase,
 
-        output warp_pending_alm_empty,
-        output lsu_sched_drained,
         input  bar_cluster,
-        output dlmem_drained,
-        output cpa_idle,
 
         input dvstack_wid,
         output dvstack_ptr

@@ -25,13 +25,19 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     output tcu_perf_t       tcu_perf,
 `endif
 
-    // Bank-parallel LMEM read port
-    VX_mem_bus_if.master     tcu_lmem_if,
+    // Operand reads of the shared memory
+    VX_sm_row_rd_if.master   tcu_row_if,
 
     // Each warp's CTA local-memory slot base
     input wire [`VX_CFG_NUM_WARPS-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] tcu_slot_base,
     // each warp's CTA rank agrees with its warp id mod 4
     input wire [`VX_CFG_NUM_WARPS-1:0] tcu_wg_rank_ok,
+    // a CTA starts on this warp
+    input wire               tcu_start_valid,
+    input wire [NW_WIDTH-1:0] tcu_start_wid,
+    // tensor micro-ops that leave issue
+    input wire [`VX_CFG_ISSUE_WIDTH-1:0] tcu_issue_valid,
+    input wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0] tcu_issue_wid,
 
     // Per block, the release of a warp whose wgmma wait_group is satisfied.
     VX_sched_unlock_if.master unlock_if [`VX_CFG_NUM_TCU_BLOCKS],
@@ -54,7 +60,7 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     ) per_block_execute_if[BLOCK_SIZE]();
 
     // commit_group and wait_group are taken here, ahead of the AGU/core
-    // split: they use no FEDP slot, tile buffer or metadata path.
+    // split: they use no FEDP slot, operand fetch or metadata path.
     VX_execute_if #(
         .data_t (tcu_execute_t)
     ) lane_execute_if[BLOCK_SIZE]();
@@ -106,7 +112,7 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     end
 
     // -----------------------------------------------------------------------
-    // WGMMA feature (orchestrator): VX_tcu_tbuf + VX_tcu_lockstep + perf.
+    // WGMMA operands: the warpgroup's fetch engine
     // -----------------------------------------------------------------------
 
     wire [BLOCK_SIZE-1:0]                                          exec_valid_w;
@@ -118,9 +124,30 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         assign exec_data_w[bi]     = core_execute_if[bi].data;
     end
 
-    wire [BLOCK_SIZE-1:0][TCU_WG_A_DATA_SIZE-1:0][`VX_CFG_XLEN-1:0] tbuf_rs1_data;
-    wire [BLOCK_SIZE-1:0][TCU_WG_RS2_WIDTH-1:0][`VX_CFG_XLEN-1:0] tbuf_rs2_data;
-    wire [BLOCK_SIZE-1:0]                                         tbuf_ready_eff;
+    // The warps with a tensor micro-op between issue and their block.
+    wire [`VX_CFG_NUM_WARPS-1:0] coming;
+    for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_coming
+        localparam B = 32'(wid_to_isw(NW_WIDTH'(w)));
+        wire none;
+        VX_pending_size #(
+            .SIZE (64)
+        ) in_flight (
+            .clk   (clk),
+            .reset (reset),
+            .incr  (tcu_issue_valid[B] && (tcu_issue_wid[B] == NW_WIDTH'(w))),
+            .decr  (lane_execute_if[B].valid && lane_execute_if[B].ready && (lane_execute_if[B].data.header.wid == NW_WIDTH'(w))),
+            .empty (none),
+            `UNUSED_PIN (alm_empty),
+            `UNUSED_PIN (full),
+            `UNUSED_PIN (alm_full),
+            `UNUSED_PIN (size)
+        );
+        assign coming[w] = ~none;
+    end
+
+    wire [BLOCK_SIZE-1:0][TCU_WG_A_DATA_SIZE-1:0][`VX_CFG_XLEN-1:0] operand_a;
+    wire [BLOCK_SIZE-1:0][TCU_WG_RS2_WIDTH-1:0][`VX_CFG_XLEN-1:0] operand_b;
+    wire [BLOCK_SIZE-1:0]                                         operand_ready;
 
     VX_tcu_wgmma #(
         .INSTANCE_ID (`SFORMATF(("%s-wgmma", INSTANCE_ID))),
@@ -136,10 +163,13 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         .exec_data      (exec_data_w),
         .slot_base      (tcu_slot_base),
         .wg_rank_ok     (tcu_wg_rank_ok),
-        .tcu_lmem_if    (tcu_lmem_if),
-        .tbuf_rs1_data  (tbuf_rs1_data),
-        .tbuf_rs2_data  (tbuf_rs2_data),
-        .tbuf_ready_eff (tbuf_ready_eff)
+        .start_valid    (tcu_start_valid),
+        .start_wid      (tcu_start_wid),
+        .coming         (coming),
+        .tcu_row_if     (tcu_row_if),
+        .operand_a      (operand_a),
+        .operand_b      (operand_b),
+        .operand_ready  (operand_ready)
     );
 
     // -----------------------------------------------------------------------
@@ -155,9 +185,9 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             `SCOPE_IO_BIND (block_idx)
             .clk        (clk),
             .reset      (reset),
-            .tbuf_rs1_data (tbuf_rs1_data[block_idx]),
-            .tbuf_rs2_data (tbuf_rs2_data[block_idx]),
-            .tbuf_ready    (tbuf_ready_eff[block_idx]),
+            .tbuf_rs1_data (operand_a[block_idx]),
+            .tbuf_rs2_data (operand_b[block_idx]),
+            .tbuf_ready    (operand_ready[block_idx]),
             .wg_last_retire (wg_last_retire[block_idx]),
             .execute_if (core_execute_if[block_idx]),
             .result_if  (core_result_if[block_idx])

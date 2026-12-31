@@ -42,7 +42,7 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
 
     localparam REG_REM_BITS     = NUM_REGS_BITS - BANK_SEL_BITS;
 
-    localparam META_DATAW       = UUID_WIDTH + ISSUE_WIS_W + NCTA_WIDTH + SIMD_IDX_W + `VX_CFG_SIMD_WIDTH + PC_BITS + EX_BITS + INST_OP_BITS + INST_ARGS_BITS + 1 + NUM_XREGS + NUM_REGS_BITS + BYTESEL_BITS + 1 + 1;
+    localparam META_DATAW       = UUID_WIDTH + ISSUE_WIS_W + NCTA_WIDTH + SIMD_IDX_W + `VX_CFG_SIMD_WIDTH + PC_BITS + EX_BITS + INST_OP_BITS + INST_ARGS_BITS + 1 + NUM_XREGS + NUM_REGS_BITS + BYTESEL_BITS + 1 + 1 + 1 + 1;
     localparam OUT_DATAW        = $bits(operands_t);
 
     `UNUSED_VAR (writeback_if.data.sop)
@@ -203,6 +203,8 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
         scoreboard_if.data.op_args,
         scoreboard_if.data.rd,
         scoreboard_if.data.bytesel,
+        scoreboard_if.data.fu_lock,
+        scoreboard_if.data.fu_unlock,
         simd_sop,
         simd_eop
     };
@@ -456,6 +458,8 @@ module VX_opc_unit import VX_gpu_pkg::*; #(
             operands_if.data.op_args,
             operands_if.data.rd,
             operands_if.data.bytesel,
+            operands_if.data.fu_lock,
+            operands_if.data.fu_unlock,
             operands_if.data.rs3_data,
             operands_if.data.rs2_data,
             operands_if.data.rs1_data,

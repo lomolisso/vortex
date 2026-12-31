@@ -39,6 +39,7 @@ module VX_lsu_scheduler import VX_gpu_pkg::*; #(
     VX_lsu_sched_if.slave  client_if [NUM_CLIENTS],
 
     output wire             empty,
+    output wire             write_out,  // a write leaves the request queue
 
     VX_lsu_mem_if.master    lsu_mem_if
 );
@@ -238,7 +239,7 @@ module VX_lsu_scheduler import VX_gpu_pkg::*; #(
         .core_req_tag   (sched_req_tag),
         .core_req_ready (sched_req_ready),
         .req_queue_empty(sched_req_queue_empty),
-        `UNUSED_PIN (req_queue_rw_notify),
+        .req_queue_rw_notify(write_out),
 
         .core_rsp_valid (sched_rsp_valid),
         .core_rsp_mask  (sched_rsp_mask),

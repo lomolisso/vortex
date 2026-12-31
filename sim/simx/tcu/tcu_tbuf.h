@@ -14,69 +14,38 @@
 #pragma once
 
 #include "types.h"
-#include "tcu_h100.h"
+#include "tcu_fetch.h"
 
 namespace vortex {
 
-// TCU tile-buffer subsystem.
-//
-// Owns the A / B operand line caches for WGMMA and arbitrates their LMEM
-// traffic onto a single LMEM port pair.
-//
-//   abuf × Q   per-block A-tile line cache (one per warp lane)
-//   bbuf × 1   shared B-tile line cache (TB-shared across all Q blocks)
-//
-// All line caches are address-keyed. The consumer (TcuUnit) plans the set
-// of line addresses each cache should fetch for the current WGMMA, waits
-// for the corresponding `ready_*()` to clear, then extracts operand bytes
-// from the resident `mem_block_t` payloads via `read_*()`.
+// The operand fetch of WGMMA as a simulation object: the fetch engine and its
+// read port on the SM's array. It ticks before the TcuUnit that asks it.
 class TcuTbuf : public SimObject<TcuTbuf> {
 public:
   using Ptr = std::shared_ptr<TcuTbuf>;
 
-  // Single external LMEM port pair. Internal arbitration fans Q+1 sources
-  // (abuf × Q, bbuf × 1) into one bank-row request channel.
-  SimChannel<MemReq> lmem_req_out;
-  SimChannel<MemRsp> lmem_rsp_in;
-
-  // The local-memory inputs the buffers take.
-  static constexpr uint32_t LMEM_PORTS = 1;
+  SimChannel<SmSramRowRd>  row_req_out;
+  SimChannel<SmSramRowRsp> row_rsp_in;
 
   TcuTbuf(const SimContext& ctx, const char* name);
   virtual ~TcuTbuf();
 
-  // Plan/query/read API per role. `b` indexes the per-block lane.
-  void plan_a(uint32_t b, const std::vector<uint64_t>& line_addrs);
-  void plan_b(const std::vector<uint64_t>& line_addrs);
+  TcuFetch& fetch() { return fetch_; }
 
-  bool ready_a(uint32_t b) const;
-  bool ready_b() const;
+  // A tensor micro-op of warp wid leaves issue; its block takes it.
+  void issued(uint32_t wid) { ++in_flight_.at(wid); }
+  void taken(uint32_t wid)  { --in_flight_.at(wid); }
 
-  std::shared_ptr<mem_block_t> read_a(uint32_t b, uint64_t line_addr) const;
-  std::shared_ptr<mem_block_t> read_b(uint64_t line_addr) const;
-
-  void invalidate_a(uint32_t b);
-  void invalidate_b();
-
-  // Total LMEM port-cycles issued since last reset (perf counter).
-  uint64_t reads() const;
-
-#ifdef VX_CFG_EXT_TCU_ENABLE
-  // The descriptor-addressed buffers that replace the line caches.
-  TcuH100Bufs& h100() { return h100_; }
-  const TcuH100Bufs& h100() const { return h100_; }
-#endif
+  // Rows read since the last reset.
+  uint64_t reads() const { return fetch_.reads(); }
 
 protected:
   void on_reset();
   void on_tick();
 
 private:
-  class Impl;
-  Impl* impl_;
-#ifdef VX_CFG_EXT_TCU_ENABLE
-  TcuH100Bufs h100_;
-#endif
+  TcuFetch fetch_;
+  std::array<uint32_t, VX_CFG_NUM_WARPS> in_flight_{};
 
   friend class SimObject<TcuTbuf>;
 };

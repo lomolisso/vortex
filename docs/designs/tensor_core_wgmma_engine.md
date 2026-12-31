@@ -271,10 +271,9 @@ A fp32 result on a 64-bit build is NaN-boxed before it leaves.
 
 ![WGMMA operand sourcing](../assets/img/tcu_wgmma_operands.svg)
 
-A warpgroup is `Q` warps issuing the **same micro-op in the same cycle**.
+A warpgroup is `Q` warps running the same WGMMAs, each at its own pace.
 Each has its own A; all share one B. `VX_tcu_wgmma` owns everything that
-exists only because WGMMA does: the tile buffers, the lockstep gate, and the
-WGMMA perf counters.
+exists only because WGMMA does: the operand fetch and the WGMMA perf counters.
 
 ### 6.1 The descriptor
 
@@ -294,43 +293,34 @@ is why a shared memory visible to WGMMA cannot exceed 64 KB.
 Row-major is the layout of a DXA-loaded slab. The buffers' output muxes are
 layout-agnostic; only the fetch differs.
 
-### 6.2 A buffer — `VX_tcu_abuf`
+### 6.2 The fetch engine — `VX_tcu_fetch`
 
-One per block. It holds one **k-stripe**: the `M_STEPS` A blocks of the
-current `k`. Its refill key is `{descriptor, step_k}`, and it serves one A
-block per micro-op, selected by `step_m`.
+One engine serves the four blocks of a warpgroup. It reads whole operand
+**pieces**: a piece is 128 bytes, eight chunks of 16 bytes. An A piece is the 8
+rows of one block at one `k`; a B piece is 8 columns at one `k`. Each chunk
+goes through the descriptor's swizzle, and in every layout the eight chunks lie
+in eight different 16-byte columns of the shared memory, so one read with one
+row address per column brings the piece, whatever the swizzle.
 
-The buffer **refetches on the first compute micro-op of every WGMMA**, even
-when the descriptor is unchanged. A K-tile loop rewrites the slab in place
-and reissues the same instruction; residency keyed on the descriptor alone
-would serve the previous iteration's data.
+| buffer | size | serves |
+|---|---|---|
+| A | two tiles, a tile being one piece per block and `k` | its own block |
+| B | 16 pieces | all four blocks |
 
-Format-aware sub-word extraction happens in the core. The buffer passes
-words through.
+A 64×64×16 half-precision tile is 32 row reads: 16 of A, 16 of B.
 
-### 6.3 B buffer — `VX_tcu_bbuf`
+### 6.3 Order and lifetime
 
-One for the whole unit. It holds the bank row of B that contains block
-`(k, n)`, keyed on `{descriptor, bank-row index}`, and drives all `Q` cores
-from the same storage — structural fan-out, not arbitration. A row often
-holds several consecutive blocks, which the `TBUF_CACHE_HITS` counter
-reports.
+Pieces are fetched in micro-op order ahead of the warps, as long as a buffer is
+free. A buffer is reserved when the read is sent, so a reply always has a place.
+A B piece is freed only when all four warps have used it; a warp that runs
+behind therefore finds B still there instead of reading it again, and the warp
+ahead waits when the buffers are full.
 
-The blocks of a warpgroup issue the same WGMMAs but drift apart, so one block
-can start the next WGMMA while another still runs the previous one. Every
-request therefore carries its own block's descriptor, latched at that block's
-first compute micro-op, and the buffer latches the descriptor of each fetch it
-allocates; nothing in the key comes from whichever block started a WGMMA last.
-
-A refilled slab needs no forced refetch. The micro-ops run `m` innermost and
-`k` outermost, so a WGMMA starts on the tile's first bank row and ends on its
-last, and every tile spans at least four rows: the row left resident never
-holds the first row a later WGMMA needs, unless another block is reading that
-same slab at that moment, which the release protocol (`wait_group`, then the
-arrive that lets the producer refill) rules out.
-
-The `Q` A buffers and the B buffer are `Q + 1` readers of one
-bank-parallel local-memory port, merged by an arbiter.
+Warps of one warpgroup may be in different WGMMAs. The engine numbers each
+warp's WGMMAs and matches the four warps by number. The first micro-op brings
+the descriptors; nothing is kept from one WGMMA to the next, so memory rewritten
+between them is read again.
 
 ### 6.4 Descriptor transport and the setup micro-op
 
@@ -356,24 +346,6 @@ micro-ops reuse the latches.
 
 Sparse A stays compressed to `TC_K` words even with FEDP2K, so it never
 needs the upper-A operand.
-
-### 6.5 The lockstep gate — `VX_tcu_lockstep`
-
-The shared B buffer assumes **one CTA at a time**. A block records its CTA
-when its first compute micro-op enters and releases on its last. A block
-presenting a different CTA's WGMMA is deferred — `cta_conflict` — until the
-resident warpgroup drains.
-
-| situation | outcome |
-|---|---|
-| same CTA on several blocks | free — the production case |
-| different CTA, no expansion in progress | becomes the owner |
-| different CTA, expansion in progress | deferred |
-
-The ownership persists across memory-stall gaps, so another CTA cannot enter
-mid-expansion and corrupt the buffer's state. The consumer must AND
-`cta_conflict` into both the buffer request and the downstream ready; a
-simulation assertion catches a forgotten mask.
 
 ---
 
@@ -445,8 +417,7 @@ multipliers map onto DSP blocks through `VX_CFG_TCU_USE_DSP`.
 |---|---|
 | `VX_tcu_uops` | `TcuUopGen` — same order, same setup predicate |
 | `VX_tcu_core`, `VX_tcu_agu` | `TcuUnit` |
-| `VX_tcu_tbuf`, `abuf`, `bbuf` | `TcuTbuf` — `Q` A line caches and one B, over one local-memory channel |
-| `VX_tcu_lockstep` | the same per-block ownership rule |
+| `VX_tcu_fetch` | `TcuFetch` in `TcuTbuf` — same buffers, order and cycles |
 | `VX_tcu_meta` | separate sparse and MX metadata stores |
 
 Operand loads go through simulation channels; the tensor path never reads
@@ -468,7 +439,7 @@ waited on tile-buffer data), `TCU_TBUF_CACHE_HITS` (0xB04, B rows reused),
 
 | knob | default | meaning |
 |---|---|---|
-| `VX_CFG_EXT_TCU_ENABLE` | false | the extension: WGMMA, the tile buffers, the lockstep gate |
+| `VX_CFG_EXT_TCU_ENABLE` | false | the extension: WGMMA, the operand fetch engine |
 | `VX_CFG_TCU_TYPE` | `TFR` | FEDP backend |
 | `VX_CFG_TCU_USE_DSP` | 1 on FPGA synthesis | multipliers on DSP blocks |
 | `VX_CFG_NUM_TCU_BLOCKS` | issue width | `Q` |
@@ -509,7 +480,7 @@ packing helpers.
 
 ### 11.1 wgmma groups
 
-A WGMMA reads its shared-memory operands through the tile buffers after it
+A WGMMA reads its shared-memory operands through the fetch engine after it
 issues; its accumulators are ordinary registers, which the scoreboard
 orders. A warp that hands a slab back to its producer (an mbarrier arrive)
 must therefore first wait until the wgmmas that read the slab are done. The

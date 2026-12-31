@@ -284,7 +284,8 @@ tests:
   # follows the start state): every lane of four warps increments one word with
   # LR/SC and a hart gives up after 4096 failed SCs in a row, so a path that lets
   # one warp's atomics through at a time (the same warp then wins every round)
-  # shows as lost increments. rtlsim runs the same tests at 8 increments per hart.
+  # shows as lost increments. rtlsim runs the same tests at 8 increments per hart, and
+  # the acquire/release pair also at full length: 8 are too few to run out of retries.
   - id: org-amo-lrsc
     via: blackbox
     drivers: [simx]
@@ -315,7 +316,7 @@ tests:
     touches: *org_amo_gl_touches
   - id: org-amo-lrsc-aqrl
     via: blackbox
-    drivers: [simx]
+    drivers: [simx, rtlsim]
     app: amo
     configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}

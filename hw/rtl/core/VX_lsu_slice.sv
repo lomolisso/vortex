@@ -30,6 +30,8 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
 
     // Warps the scheduler activated this cycle.
     input wire [`VX_CFG_NUM_WARPS-1:0] warp_spawn,
+    // per warp, a CTA fence has global writes to drain
+    output wire [`VX_CFG_NUM_WARPS-1:0] warp_dirty,
     // Releases the warp an acquire AMO stalled at decode.
     VX_sched_unlock_if.master sched_unlock_if,
     // The last response of an mbarrier try_wait left the slice.
@@ -272,26 +274,14 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         end
     end
 
-    // Per warp: a global write was sent since the warp's last fence answered, and
-    // the global read packets still waiting for their response. A CTA fence waits
-    // for those reads, then drains the dcache only if the warp wrote globally.
-    localparam GLOAD_W = `CLOG2(`VX_CFG_LSU_QUEUE_IN_SIZE + `VX_CFG_LSU_PENDING_SIZE + 2 + 1) + PID_BITS;
-
+    // Per warp: a global write was sent since the warp's last fence answered. A CTA
+    // fence, which waited at issue for the warp's reads, drains the dcache only then.
+    // Atomics are answered from where they are performed, so that wait covers them;
+    // only a red.async, posted like a store, counts.
     reg [`VX_CFG_NUM_WARPS-1:0] gdirty;
-    reg [`VX_CFG_NUM_WARPS-1:0][GLOAD_W-1:0] gload;
+    assign warp_dirty = gdirty;
 
     wire req_has_global = (| lane_global) && ~req_is_fence;
-`ifdef VX_CFG_EXT_A_ENABLE
-    wire req_writes = (execute_if.data.op_args.lsu.is_store && ~execute_if.data.op_args.lsu.amo_valid)
-                   || (execute_if.data.op_args.lsu.amo_valid && (execute_if.data.op_args.lsu.amo_op != AMO_OP_LR));
-`else
-    wire req_writes = execute_if.data.op_args.lsu.is_store;
-`endif
-    // cp.async reads are ordered by their groups and mbarriers, not by fences.
-    wire req_gload = req_has_global && ~mem_req_rw && ~req_cpa;
-    wire rsp_gload;
-
-    wire cfence_hold = req_is_cfence && (gload[execute_if.data.header.wid] != '0);
     wire cfence_skip = req_is_cfence && ~gdirty[execute_if.data.header.wid];
     wire req_skip = (req_is_fence && (~execute_if.data.header.eop || cfence_skip)) || req_cpa_nomem;
     // A copy retires at issue like a store.
@@ -305,20 +295,17 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
                         && ~req_skip
                         && ~(no_rsp_buf_enable && ~no_rsp_buf_ready)
                         && ~fence_lock
-                        && ~cfence_hold
                         && ~cpa_stall;
 
     assign no_rsp_buf_valid = execute_if.valid
                            && no_rsp_buf_enable
                            && (req_skip || mem_req_ready)
                            && ~fence_lock
-                           && ~cfence_hold
                            && ~cpa_stall;
 
     wire execute_ready_base = (mem_req_ready || req_skip)
                            && ~(no_rsp_buf_enable && ~no_rsp_buf_ready)
-                           && ~fence_lock
-                           && ~cfence_hold;
+                           && ~fence_lock;
 
     assign execute_if.ready = execute_ready_base && ~cpa_stall;
 
@@ -593,7 +580,6 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
         mem_req_tag.pkt         = req_cpa_copy ? cpa_slot : pkt_waddr;
         mem_req_tag.flags.tw    = req_tw;
         mem_req_tag.flags.cpa_copy = req_cpa_copy;
-        mem_req_tag.flags.gload = req_gload;
         mem_req_tag.flags.aq    = req_aq;
         mem_req_tag.flags.rl    = req_rl;
         mem_req_tag.flags.fence = req_is_fence;
@@ -637,14 +623,12 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
     wire rsp_tw;
     assign rsp_tw  = mem_rsp_tag.flags.tw;
     assign rsp_cpa = mem_rsp_tag.flags.cpa_copy;
-    assign rsp_gload = mem_rsp_tag.flags.gload;
     assign rsp_aq    = mem_rsp_tag.flags.aq;
     assign rsp_rl    = mem_rsp_tag.flags.rl;
 
     always @(posedge clk) begin
         if (reset) begin
             gdirty <= '0;
-            gload  <= '0;
         end else begin
             // A new warp has no earlier write for its first release to order.
             gdirty <= gdirty & ~warp_spawn;
@@ -658,31 +642,12 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
                 gdirty[rsp_hdr.wid] <= 1'b0;
             end
         `endif
-            if (mem_req_fire && req_has_global && req_writes) begin
+            if (mem_req_fire && req_has_global && mem_req_rw) begin
                 gdirty[execute_if.data.header.wid] <= 1'b1;
-            end
-            if (mem_req_fire && req_gload && mem_rsp_fire && mem_rsp_eop && rsp_gload
-             && (execute_if.data.header.wid == rsp_hdr.wid)) begin
-                gload[rsp_hdr.wid] <= gload[rsp_hdr.wid];
-            end else begin
-                if (mem_req_fire && req_gload) begin
-                    gload[execute_if.data.header.wid] <= gload[execute_if.data.header.wid] + GLOAD_W'(1);
-                end
-                if (mem_rsp_fire && mem_rsp_eop && rsp_gload) begin
-                    gload[rsp_hdr.wid] <= gload[rsp_hdr.wid] - GLOAD_W'(1);
-                end
             end
         end
     end
 
-    for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_spawn_gload
-        `RUNTIME_ASSERT (~(warp_spawn[w] && (gload[w] != '0)),
-            ("%t: %s global loads in flight at warp spawn, wid=%0d", $time, INSTANCE_ID, w))
-    end
-    `RUNTIME_ASSERT (~(mem_req_fire && req_gload && (gload[execute_if.data.header.wid] == '1)),
-        ("%t: %s global load counter overflow, wid=%0d", $time, INSTANCE_ID, execute_if.data.header.wid))
-    `RUNTIME_ASSERT (~(mem_rsp_fire && mem_rsp_eop && rsp_gload && (gload[rsp_hdr.wid] == '0)),
-        ("%t: %s global load counter underflow, wid=%0d", $time, INSTANCE_ID, rsp_hdr.wid))
     assign rsp_hdr      = mem_rsp_tag.header;
     assign rsp_op_type  = mem_rsp_tag.op_type;
     assign rsp_align    = mem_rsp_tag.align;
@@ -868,13 +833,7 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
             `TRACE(2, (", tag=0x%0h (#%0d)\n", mem_rsp_tag, rsp_hdr.uuid))
         end
     end
-    reg cfence_wait_r;
     always @(posedge clk) begin
-        cfence_wait_r <= ~reset && execute_if.valid && cfence_hold;
-        if (~reset && execute_if.valid && cfence_hold && ~cfence_wait_r) begin
-            `TRACE(2, ("%t: %s cfence-wait: wid=%0d, gload=%0d (#%0d)\n", $time, INSTANCE_ID,
-                execute_if.data.header.wid, gload[execute_if.data.header.wid], execute_if.data.header.uuid))
-        end
         if (execute_if.valid && execute_if.ready && req_is_cfence && execute_if.data.header.eop) begin
             if (cfence_skip) begin
                 `TRACE(2, ("%t: %s cfence-skip: wid=%0d (#%0d)\n", $time, INSTANCE_ID, execute_if.data.header.wid, execute_if.data.header.uuid))

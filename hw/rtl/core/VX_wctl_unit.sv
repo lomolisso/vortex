@@ -186,28 +186,6 @@ module VX_wctl_unit import VX_gpu_pkg::*; #(
 
     // Send scheduler request
 
-    // WSYNC: hold execute until this warp's pipeline is drained (alm_empty=1
-    // means only WSYNC itself is pending — all prior instructions committed).
-    wire wsync_drain = execute_if.valid && is_wsync
-                    && !warp_ctl_if.warp_pending_alm_empty[execute_if.data.header.wid];
-
-    // A warp's barrier arrival counts, and a warp exits, only once its earlier
-    // instructions have committed, none of its remote accesses is in flight and
-    // its local-memory accesses have committed in their banks.
-    wire [`VX_CFG_NUM_WARPS-1:0] warp_drained = warp_ctl_if.warp_pending_alm_empty & warp_ctl_if.dlmem_drained;
-    wire wid_drained = warp_drained[execute_if.data.header.wid];
-
-    // BAR (vx_barrier or vx_barrier_arrive) also drains LSU before continuing.
-    wire bar_drain = execute_if.valid && is_bar && (!warp_ctl_if.lsu_sched_drained || !wid_drained);
-
-    // A committed store can still sit uncounted in the LSU or its translation stage.
-    // Nor may a warp leave cp.async copies or an arrive behind: its block's
-    // local memory could be handed to the next block before they land.
-    wire exit_drain = execute_if.valid && is_tmc && execute_if.data.header.eop
-                   && (rs1_data[`VX_CFG_NUM_THREADS-1:0] == '0)
-                   && (!warp_ctl_if.lsu_sched_drained || !wid_drained
-                    || !warp_ctl_if.cpa_idle[execute_if.data.header.wid]);
-
     wire execute_fire = execute_if.valid && execute_if.ready;
     assign wctl_valid = execute_fire && execute_if.data.header.eop;
 
@@ -265,14 +243,14 @@ module VX_wctl_unit import VX_gpu_pkg::*; #(
     ) rsp_buf (
         .clk       (clk),
         .reset     (reset),
-        .valid_in  (execute_if.valid && !wsync_drain && !bar_drain && !exit_drain),
+        .valid_in  (execute_if.valid),
         .ready_in  (rsp_buf_ready),
         .data_in   ({execute_if.data.header, warp_ctl_if.dvstack_ptr, warp_ctl_if.bar_phase, bar_rsp_valid}),
         .data_out  ({result_if.data.header,  dvstack_ptr_r,           bar_phase_r,           bar_rsp_valid_r}),
         .valid_out (result_if.valid),
         .ready_out (result_if.ready)
     );
-    assign execute_if.ready = rsp_buf_ready && !wsync_drain && !bar_drain && !exit_drain;
+    assign execute_if.ready = rsp_buf_ready;
 
     // Result data
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_result_if

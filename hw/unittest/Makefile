@@ -6,7 +6,7 @@ include $(ROOT_DIR)/config.mk
 DLMEM_UNIT_DIRS := dlmem_noc cta_gang cluster_dispatch bar_unit dlmem_xlate dlmem_ep
 DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(DLMEM_UNIT_DIRS)))))
 # The H100 SM path's units: RV64 only, listed once their directory exists.
-H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port
+H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port tcu_fetch
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
 # The shared L2's slice, and slices of several partitions with the links between
 # them: their benches build the machine shape of the H100 path.
@@ -23,6 +23,7 @@ all:
 	$(MAKE) -C mem_to_axi
 	$(MAKE) -C core
 	$(MAKE) -C issue
+	$(MAKE) -C issue_credit
 	$(MAKE) -C lmem_switch
 	$(MAKE) -C mem_unit
 	$(MAKE) -C tcu_fedp
@@ -64,6 +65,7 @@ run:
 	$(MAKE) -C mem_to_axi run
 	$(MAKE) -C core run
 	$(MAKE) -C issue run
+	$(MAKE) -C issue_credit run
 	$(MAKE) -C lmem_switch run
 	$(MAKE) -C mem_unit run
 	$(MAKE) -C tcu_fedp run
@@ -880,31 +882,30 @@ run-tcu-dsp:
 	$(call tcu_tfr_suite)
 	$(call tcu_h100_suite,TFR)
 
-# Tile buffers through H100 wgmma descriptors: the bench's own Makefile sets
-# the shape. Three seeds of 80 phases each; the final clean keeps a
-# plain build from reusing the H100 objects.
-run-tcu-tbuf:
-ifeq ($(XLEN),64)
-	$(MAKE) -C tcu_tbuf clean
-	$(MAKE) -C tcu_tbuf
-	$(MAKE) -C tcu_tbuf run OPTS="--seed=1 --phases=80"
-	$(MAKE) -C tcu_tbuf run OPTS="--seed=2 --phases=80"
-	$(MAKE) -C tcu_tbuf run OPTS="--seed=3 --phases=80"
-	$(MAKE) -C tcu_tbuf clean
-else
-	@echo "run-tcu-tbuf: H100 wgmma descriptors are RV64 only; nothing to run at XLEN $(XLEN)"
-endif
+# One issue slice between the hazard check and the units, with one operand
+# collector per slice, with two and with four, then with instructions of two
+# packets. A failure does not end the loop.
+ISSUE_CREDIT_CONFIGS := -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_SIMD_WIDTH=4 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE
+ISSUE_CREDIT_CONFIGS += -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_TCU_ENABLE
+run-issue-credit:
+	rc=0; for s in "8 4" "32 4" "64 4" "8 8" "32 8"; do \
+	  c="$(ISSUE_CREDIT_CONFIGS) -DVX_CFG_NUM_WARPS=$${s% *} -DVX_CFG_NUM_THREADS=$${s#* }"; \
+	  $(MAKE) -C issue_credit clean && \
+	  $(MAKE) -C issue_credit CONFIGS="$$c" && \
+	  $(MAKE) -C issue_credit run CONFIGS="$$c" || rc=1; \
+	done; exit $$rc
 
-# The WGMMA CTA gate: directed same-cycle starts and random runs (RV64 only).
-run-tcu-lockstep:
+# The tensor unit's operand fetch (RV64 only), alone and against the SimX engine
+# cycle by cycle, then the SimX engine alone on the same scenarios.
+run-tcu-fetch:
 ifeq ($(XLEN),64)
-	$(MAKE) -C tcu_lockstep clean
-	$(MAKE) -C tcu_lockstep
-	$(MAKE) -C tcu_lockstep run OPTS="--seed=1"
-	$(MAKE) -C tcu_lockstep run OPTS="--seed=2"
-	$(MAKE) -C tcu_lockstep clean
+	$(MAKE) -C tcu_fetch clean
+	$(MAKE) -C tcu_fetch
+	$(MAKE) -C tcu_fetch run
+	$(MAKE) -C tcu_fetch clean
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/tcu_fetch run
 else
-	@echo "run-tcu-lockstep: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
+	@echo "run-tcu-fetch: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
 endif
 
 clean:
@@ -916,6 +917,7 @@ clean:
 	$(MAKE) -C mem_to_axi clean
 	$(MAKE) -C core clean
 	$(MAKE) -C issue clean
+	$(MAKE) -C issue_credit clean
 	$(MAKE) -C lmem_switch clean
 	$(MAKE) -C mem_unit clean
 	$(MAKE) -C lane_dispatch clean
@@ -926,8 +928,6 @@ clean:
 	$(MAKE) -C kmu clean
 	$(MAKE) -C dxa_core clean
 	$(MAKE) -C tcu_unit clean
-	$(MAKE) -C tcu_tbuf clean
-	$(MAKE) -C tcu_lockstep clean
 	$(MAKE) -C cp_arbiter clean
 	$(MAKE) -C cp_engine clean
 	$(MAKE) -C cp_launch clean

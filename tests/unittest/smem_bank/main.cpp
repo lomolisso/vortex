@@ -138,7 +138,10 @@ public:
     }
     for (uint32_t k = 0; k < ROW_RD_CLIENTS; ++k) {
       if (!rowq_[k].empty() && !row_sent_[k]) {
-        sram_->RowRdIn.at(k).send(SmSramRowRd{rowq_[k].front().first, rowq_[k].front().second}, 0);
+        SmSramRowRd rd(rowq_[k].front().first, rowq_[k].front().second);
+        for (uint32_t c = 0; c < ROW_COLS; ++c)
+          rd.row.at(c) = col_row(k, rowq_[k].front().first, c);
+        sram_->RowRdIn.at(k).send(rd, 0);
         row_sent_[k] = true;
       }
     }
@@ -290,11 +293,11 @@ public:
         if (it == row_of_.end() || rsp.data.size() != SmSram::ROW_BYTES) {
           e.data_ok = false;
         } else {
-          const uint64_t w0 = (uint64_t)it->second * SmSram::ROW_BYTES / WORD_SIZE;
           for (uint32_t w = 0; w < SmSram::ROW_BYTES / WORD_SIZE; ++w) {
+            const uint64_t row = col_row(k, it->second, w * WORD_SIZE / ROW_COL_BYTES);
             uint64_t v = 0;
             std::memcpy(&v, rsp.data.data() + w * WORD_SIZE, WORD_SIZE);
-            e.data_ok &= (v == word_value(w0 + w));
+            e.data_ok &= (v == word_value(row * SmSram::ROW_BYTES / WORD_SIZE + w));
           }
         }
         next_.push_back(e);

@@ -85,19 +85,55 @@ module VX_operands import VX_gpu_pkg::*; #(
     `ITF_TO_AOS (per_opc_operands, per_opc_operands_if, `VX_CFG_NUM_OPCS, OUT_DATAW)
 
     wire [`VX_CFG_NUM_OPCS-1:0] arb_valid_in, arb_ready_in;
+    wire [`VX_CFG_NUM_OPCS-1:0] packet_allowed, seq_allowed;
+    assign arb_valid_in = per_opc_operands_valid & packet_allowed & seq_allowed;
+    assign per_opc_operands_ready = arb_ready_in & packet_allowed & seq_allowed;
+
+    if (`VX_CFG_NUM_OPCS != 1) begin : g_seq_lock
+        // Warps leave their collectors out of issue order, so a unit takes a uop
+        // sequence from one collector until its last uop has passed. The other
+        // units stay open to the other collectors.
+        reg [NUM_EX_UNITS-1:0] seq_open;
+        reg [NUM_EX_UNITS-1:0][NUM_OPCS_W-1:0] seq_opc;
+        wire [`VX_CFG_NUM_OPCS-1:0][EX_BITS-1:0] opc_ex;
+        wire [`VX_CFG_NUM_OPCS-1:0] opc_first, opc_last;
+        for (genvar i = 0; i < `VX_CFG_NUM_OPCS; ++i) begin : g_allowed
+            wire fire = arb_valid_in[i] && per_opc_operands_ready[i];
+            assign opc_ex[i] = per_opc_operands_if[i].data.ex_type;
+            assign opc_first[i] = fire && per_opc_operands_if[i].data.fu_lock && ~per_opc_operands_if[i].data.fu_unlock;
+            assign opc_last[i] = fire && per_opc_operands_if[i].data.fu_unlock && per_opc_operands_if[i].data.eop;
+            assign seq_allowed[i] = ~seq_open[opc_ex[i]] || (seq_opc[opc_ex[i]] == NUM_OPCS_W'(i));
+        end
+        always @(posedge clk) begin
+            if (reset) begin
+                seq_open <= '0;
+            end else begin
+                for (integer i = 0; i < `VX_CFG_NUM_OPCS; ++i) begin
+                    if (opc_first[i]) begin
+                        seq_open[opc_ex[i]] <= 1;
+                        seq_opc[opc_ex[i]] <= NUM_OPCS_W'(i);
+                    end
+                    if (opc_last[i]) begin
+                        seq_open[opc_ex[i]] <= 0;
+                    end
+                end
+            end
+        end
+    end else begin : g_no_seq_lock
+        assign seq_allowed = '1;
+    end
+
     if (OUT_ARB_STICKY) begin : g_opc_lock
         // A collector can drop valid between the SIMD packets of one instruction
         // (operand bank conflict), which ends a sticky grant; the lock holds the
         // other collectors off until that instruction's eop packet is accepted.
         reg locked;
         reg [NUM_OPCS_W-1:0] locked_opc;
-        wire [`VX_CFG_NUM_OPCS-1:0] opc_eop, opc_allowed;
+        wire [`VX_CFG_NUM_OPCS-1:0] opc_eop;
         for (genvar i = 0; i < `VX_CFG_NUM_OPCS; ++i) begin : g_allowed
             assign opc_eop[i] = per_opc_operands_if[i].data.eop;
-            assign opc_allowed[i] = ~locked || (locked_opc == NUM_OPCS_W'(i));
+            assign packet_allowed[i] = ~locked || (locked_opc == NUM_OPCS_W'(i));
         end
-        assign arb_valid_in = per_opc_operands_valid & opc_allowed;
-        assign per_opc_operands_ready = arb_ready_in & opc_allowed;
         always @(posedge clk) begin
             if (reset) begin
                 locked <= 0;
@@ -112,8 +148,7 @@ module VX_operands import VX_gpu_pkg::*; #(
             end
         end
     end else begin : g_no_opc_lock
-        assign arb_valid_in = per_opc_operands_valid;
-        assign per_opc_operands_ready = arb_ready_in;
+        assign packet_allowed = '1;
     end
 
     // Round-robin (not fixed-priority): collectors are fed by wis % NUM_OPCS,

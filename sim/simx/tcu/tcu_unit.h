@@ -66,9 +66,9 @@ public:
 
 	struct PerfStats {
 		uint64_t latency = 0;
-		uint64_t tbuf_stalls = 0;      // cycles stalled on TcuTbufA/TcuSharedB readiness
+		uint64_t tbuf_stalls = 0;      // cycles a micro-op waited on A or B, per operand
 		uint64_t tbuf_cache_hits = 0;  // WGMMA entries with all lines already resident (cross-WGMMA reuse)
-		uint64_t lmem_reads = 0;       // sum of TcuTbufA + TcuSharedB LmemReqs issued
+		uint64_t lmem_reads = 0;       // shared-memory rows read by the operand fetch
 
 		PerfStats& operator+=(const PerfStats& rhs) {
 			this->latency          += rhs.latency;
@@ -93,37 +93,7 @@ public:
   // cycle T is sent at T+1, so the warp can be picked at T+2.
   static constexpr uint32_t WAIT_UNLOCK_DELAY = 1;
 
-	void wmma(uint32_t wid,
-	          uint32_t fmt_s,
-	          uint32_t fmt_d,
-	          uint32_t step_m,
-	          uint32_t step_n,
-	          uint32_t step_k,
-	          const RegDataVec& rs1_data,
-	          const RegDataVec& rs2_data,
-	          const RegDataVec& rs3_data,
-	          RegDataVec& rd_data,
-	          bool is_sparse);
-
-	void wgmma(uint32_t wid,
-	           uint32_t fmt_s,
-	           uint32_t fmt_d,
-	           uint32_t step_m,
-	           uint32_t step_n,
-	           uint32_t step_k,
-	           uint32_t a_desc,
-	           uint32_t b_desc,
-	           const RegDataVec& rs1_data,
-	           const RegDataVec& rs2_data,
-	           const RegDataVec& rs3_data,
-	           RegDataVec& rd_data,
-	           bool is_sparse,
-	           uint32_t cd_nregs,
-	           uint32_t is_a_smem,
-	           uint32_t is_setup_uop);
-
-	// Tile-buffer subsystem (owns abuf×Q + bbuf + LMEM arb).
-	// Exposed so that `Core` can bind its single LMEM port pair.
+	// The operand fetch, exposed so that `Core` can bind its shared-memory port.
 	TcuTbuf::Ptr& tbuf();
 
 	const PerfStats& perf_stats() const;

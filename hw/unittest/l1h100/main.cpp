@@ -48,6 +48,7 @@ constexpr uint32_t OP_ADD        = 2;
 constexpr uint32_t ATTR_IO       = 1;
 constexpr uint32_t ATTR_AMO      = 4;
 constexpr uint32_t RD_TCU_PORT   = 0;
+constexpr uint32_t ROW_COLS      = std::max<uint32_t>(LINE / 16, 1);
 
 static_assert(NL <= MAX_LANES, "the bench drives at most 32 lanes");
 static_assert(VX_CFG_LSU_PENDING_SIZE >= NUM_TAGS, "the bench keeps up to NUM_TAGS requests in flight");
@@ -159,7 +160,8 @@ public:
     // TCU's higher priority; a presented row is held until taken
     const bool rv = rows_on_ && (row_pend_ || (row_phase_ & 1) == 0);
     set_bits(t->rd_valid, RD_TCU_PORT, 1, rv);
-    set_bits(t->rd_row, RD_TCU_PORT * 32, 32, row_ % s_rows_);
+    for (uint32_t c = 0; c < ROW_COLS; ++c)
+      set_bits(t->rd_row, (RD_TCU_PORT * ROW_COLS + c) * 32, 32, row_ % s_rows_);
     t->eval();
 
     if (v && get_bits(t->gl_in_ready, 0, 1)) {

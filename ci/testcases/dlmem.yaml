@@ -31,7 +31,7 @@ defaults:
             tests/regression/dlmem_local, tests/regression/dlmem_store,
             tests/regression/dlmem_load, tests/regression/dlmem_atomic,
             tests/regression/dlmem_stress, tests/regression/lmem_bar_order,
-            tests/regression/dlmem_amo_order, sw/common/mbar_ref.h,
+            tests/regression/dlmem_amo_order, tests/regression/release_order, sw/common/mbar_ref.h,
             hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, sim/simx/amo,
             sim/simx/types.h, VX_config.toml, VX_types.toml,
             hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/dlmem/VX_uop_release.sv, sim/simx/sequencer,
@@ -1822,6 +1822,72 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-m mpaq -n 1000"
+  # A release (.rl AMO, mbarrier arrive) must not pass its own warp's one older
+  # access (store, atomic without a result, load, bulk store) to its own shared,
+  # peer shared or global memory, at every gap from 0 to 8 instructions (63
+  # rounds); the reader is another warp of the SM or a warp of the other SM.
+  - id: release_order-own
+    app: release_order
+    drivers: [simx]
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-n 63 -a own"
+  - id: release_order-own-rtl
+    app: release_order
+    drivers: [rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-n 63 -a own"
+  - id: release_order-peer
+    app: release_order
+    drivers: [simx]
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-n 63 -a peer"
+  - id: release_order-peer-rtl
+    app: release_order
+    drivers: [rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-n 63 -a peer"
+  - id: release_order-glob
+    app: release_order
+    drivers: [simx]
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-n 63 -a glob"
+  - id: release_order-glob-rtl
+    app: release_order
+    drivers: [rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-n 63 -a glob"
+  # Two loads with half their lanes slow, then a warp sync, a barrier or the exit:
+  # none may pass before the last lane's answer. With 16 LSU lanes a load is two
+  # packets, and the slow lanes sit in one of them.
+  - id: release_order-split
+    app: release_order
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-a split"
+  - id: release_order-split-l16
+    app: release_order
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_NUM_LSU_LANES=16"
+    shape: {cores: 2, warps: 8, threads: 32, l2cache: true}
+    xlen: [64]
+    args: "-a split"
   # Fixed latency probes: an .aq AMO must hold the warp for its round trip, an
   # .rl AMO must wait for an earlier remote store's ack; plain AMOs must not.
   - id: dlmem_amo_order-lat

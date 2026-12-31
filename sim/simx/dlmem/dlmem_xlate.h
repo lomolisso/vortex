@@ -62,6 +62,12 @@ public:
   // No request held or in flight toward the stage.
   bool empty() const;
 
+  // No write of the warp held here. It retires on its way in, before the
+  // trackers count it.
+  bool writes_drained(uint32_t wid) const {
+    return writes_.at(wid) == 0;
+  }
+
   // Installed by the owning core: the tracker is a same-domain sibling whose
   // per-warp state the RTL reads as a wire, too wide and too frequent for a channel.
   void set_drained_query(DrainedQuery query) {
@@ -86,6 +92,7 @@ private:
   bool abort_on_remote_;
   std::vector<RowPtr> rows_;
   std::vector<std::deque<RowPtr>> entry_rows_;  // per block, one per request in ReqIn
+  std::vector<uint32_t> writes_;  // per warp, the writes in ReqIn
   uint32_t stride_;
   DrainedQuery drained_;
 

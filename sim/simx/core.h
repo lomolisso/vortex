@@ -121,7 +121,9 @@ public:
   void resume(uint32_t wid);
 
   bool has_pending_instrs(uint32_t wid) const;
-  bool lsu_drained() const;
+  // The warp's writes have left the LSU, no remote access of it is unperformed
+  // and no local access uncommitted.
+  bool mem_drained(uint32_t wid) const;
 
   void barrier_arrive(uint32_t bar_id, uint32_t count, uint32_t wid, bool is_sync_bar);
 
@@ -145,28 +147,20 @@ public:
     return socket_;
   }
 
-#ifdef VX_CFG_EXT_TCU_ENABLE
-  static constexpr uint32_t LMEM_TCU_PORTS = TcuTbuf::LMEM_PORTS;
-#else
-  static constexpr uint32_t LMEM_TCU_PORTS = 0;
-#endif
-
 #ifdef VX_CFG_EXT_DXA_ENABLE
   // LocalMem ports: the LSU's; the DLMEM ingress and the DXA completion's
-  // complete_tx requests in their round-robin class; then the DXA's from
-  // here, then the TCU tile buffer.
+  // complete_tx requests in their round-robin class; then the DXA's from here.
   static constexpr uint32_t LMEM_INGRESS_PORT = LSU_NUM_REQS;
   static constexpr uint32_t LMEM_DXA_COMPL_PORT = LSU_NUM_REQS + 1;
   static constexpr uint32_t LMEM_DXA_PORT = LSU_NUM_REQS + 2;
   // A peer's DXA words over the DLMEM network: the last DMA port, after the
-  // DXA's row ports and the TCU tile buffer.
+  // DXA's row ports.
   static constexpr uint32_t LMEM_DXA_ROW_PORT = LMEM_DXA_PORT
       + ((VX_CFG_LMEM_PORT_BYTES > VX_CFG_MEM_BLOCK_SIZE)
-         ? (VX_CFG_LMEM_PORT_BYTES / VX_CFG_MEM_BLOCK_SIZE) : 1)
-      + LMEM_TCU_PORTS;
+         ? (VX_CFG_LMEM_PORT_BYTES / VX_CFG_MEM_BLOCK_SIZE) : 1);
 #else
   // LocalMem ports: the LSU's, the DLMEM ingress in their round-robin class,
-  // then the DXA's from here, then the TCU tile buffer.
+  // then the DXA's from here.
   static constexpr uint32_t LMEM_INGRESS_PORT = LSU_NUM_REQS;
   static constexpr uint32_t LMEM_DXA_PORT = LSU_NUM_REQS + 1;
 #endif
@@ -201,10 +195,6 @@ public:
 
   // Used by LsuUnit to drive the per-block load/store switch.
   const std::shared_ptr<LocalMemSwitch>& lmem_switch(uint32_t idx) const;
-
-  // Both trackers' registered drained[wid]: no remote access of the warp
-  // unperformed and no local access of it uncommitted.
-  bool dlmem_drained(uint32_t wid) const;
 
   // Store acks and load/AMO/SC answers from the socket's DLMEM egress, as warp ids.
   SimChannel<uint32_t>& dlmem_ack_in();

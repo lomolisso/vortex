@@ -33,6 +33,9 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     VX_decode_sched_if.slave decode_sched_if,
     VX_issue_sched_if.slave issue_sched_if [`VX_CFG_ISSUE_WIDTH],
     VX_commit_sched_if.slave commit_sched_if,
+    // per warp, every issued instruction has committed, every one of the LSU has
+    output wire [`VX_CFG_NUM_WARPS-1:0] warp_idle,
+    output wire [`VX_CFG_NUM_WARPS-1:0] warp_lsu_idle,
 
     // KMU bus
     VX_kmu_bus_if.slave     kmu_bus_if,
@@ -69,6 +72,9 @@ module VX_scheduler import VX_gpu_pkg::*; #(
 `ifdef VX_CFG_EXT_TCU_ENABLE
     // each warp's CTA rank agrees with its warp id mod 4
     output wire [`VX_CFG_NUM_WARPS-1:0] wg_rank_ok,
+    // a CTA starts on this warp
+    output wire                         warp_start_valid,
+    output wire [NW_WIDTH-1:0]          warp_start_wid,
 `endif
 
     // status
@@ -170,6 +176,11 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     `endif
         .busy       (cta_dispatcher_busy)
     );
+
+`ifdef VX_CFG_EXT_TCU_ENABLE
+    assign warp_start_valid = cta_fire;
+    assign warp_start_wid   = cta_wid;
+`endif
 
     assign sched_csr_if.cta_csrs = cta_rd_csrs;
     assign sched_csr_if.cta_lane = cta_rd_lane;
@@ -693,13 +704,35 @@ module VX_scheduler import VX_gpu_pkg::*; #(
             `UNUSED_PIN (alm_full),
             `UNUSED_PIN (size)
         );
+
+        VX_pending_size #(
+            .SIZE (256)
+        ) per_warp_lsu_ctr (
+            .clk       (clk),
+            .reset     (reset),
+            .incr      (issue_sched_if[isw].valid && (issue_sched_if[isw].wis == ISSUE_WIS_W'(wis))
+                     && (issue_sched_if[isw].ex_type == EX_BITS'(EX_LSU))),
+            .decr      (commit_sched_if.committed_lsu[i]),
+            .empty     (warp_lsu_idle[i]),
+            `UNUSED_PIN (alm_empty),
+            `UNUSED_PIN (full),
+            `UNUSED_PIN (alm_full),
+            `UNUSED_PIN (size)
+        );
     end
 
     wire busy_buf;
     `BUFFER_EX(busy_buf, (active_warps_n != 0 || ~(&pending_warp_empty)), 1'b1, 1, 1);
     assign busy = busy_buf || cta_dispatcher_busy;
 
-    assign warp_ctl_if.warp_pending_alm_empty = pending_warp_alm_empty;
+    assign warp_idle = pending_warp_empty;
+
+    // these wait at issue for the warp's older instructions, so only they are left
+    `RUNTIME_ASSERT (~(warp_ctl_if.wsync_valid || cta_warp_done) || pending_warp_alm_empty[warp_ctl_if.wid],
+        ("%t: %s barrier, wsync or exit ahead of its warp's older instructions, wid=%0d", $time, INSTANCE_ID, warp_ctl_if.wid))
+`ifndef SIMULATION
+    `UNUSED_VAR (pending_warp_alm_empty)
+`endif
 
     // export CSRs
     assign sched_csr_if.cycles = cycles;

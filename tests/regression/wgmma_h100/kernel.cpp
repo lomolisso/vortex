@@ -77,9 +77,14 @@ inline __attribute__((always_inline)) void spin_cycles(uint32_t n) {
     ;
 }
 
+inline __attribute__((always_inline)) void spin_loops(uint32_t n) {
+  __asm__ volatile ("1: addi %0, %0, -1\n\tbnez %0, 1b" : "+r"(n));
+}
+
 // C > 0: a chain of exactly C wgmmas, unrolled, so the accumulators stay in
 // f0.. from the first wgmma to the last (no stack copies between them).
-// C == 0: the chain length from the argument block, in a loop (and ring mode).
+// C == 0: the chain length from the argument block, in a loop (and ring mode,
+// and a late warp 0).
 template <int N, typename Dt, typename At, bool TA, bool TB, int C>
 __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
   using Acc = h::acc<N, Dt>;
@@ -138,11 +143,29 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
       __asm__ volatile ("li a0, -1\n\tli a1, -1" ::: "a0", "a1");
       h::wgmma<N, Dt, At, At, TA, TB>(desc_a(i), desc_b(i), d, !(arg->zero_first && i == 0));
       wgmma_commit_group();
-      if (i != 0)
+      // It waits for the whole warpgroup, so for a late warp too.
+      if (i != 0 && !(C == 0 && arg->late))
         wgmma_wait_group<1>();
     }
   };
 
+  if constexpr (C == 0) {
+    if (arg->late == LATE_SFU && g == 0 && warp == 0) {
+      spin_loops(arg->skew / kSpinTurn);
+      if (t & 1)                          // a divergent branch goes through the SFU
+        __asm__ volatile ("nop");
+    } else if (arg->late == LATE_BAR && g == 0 && warp == 0) {
+      bar_sync(1, 128);
+    } else if (arg->late == LATE_MBAR && g == 0 && warp == 0) {
+      while (!ptx::mbarrier_try_wait_parity((uint64_t*)(lm + kLateMbar), 0))
+        ;
+    } else if (arg->late == LATE_MBAR && g == 1) {
+      spin_loops(arg->skew / kSpinTurn);  // behind warps 1-3
+    }
+  }
+
+  if (arg->in_step)
+    bar_sync(1, 128);
   wgmma_fence();
   if constexpr (C > 0) {
     vt::detail::unroll_for<C>([&](auto i) __attribute__((always_inline)) { step((uint32_t)i); });
@@ -150,7 +173,14 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
     for (uint32_t i = 0; i < chain; ++i)
       step(i);
   }
+  if (C == 0 && g == 0 && (arg->late == LATE_SFU || (arg->late == LATE_BAR && warp != 0)))
+    bar_sync(1, 128);
   wgmma_wait_group<0>();
+  if (C == 0 && arg->late == LATE_MBAR && g == 1) {
+    bar_sync(1, 128);
+    if (t == 0)
+      (void)ptx::mbarrier_arrive((uint64_t*)(lm + kLateMbar));
+  }
 
   uint64_t* out = (uint64_t*)arg->d_addr + slot;
   uint32_t* frag = (uint32_t*)arg->frag_addr + slot;
@@ -160,11 +190,87 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
   });
 }
 
+// The steady rate: a chain of C wgmmas, no wait inside, that alternates between
+// a few operand pairs, so that every descriptor stays in a register: one
+// reloaded from the stack holds its wgmma back until the load returns. Warp w
+// starts w * skew cycles late.
+template <int N, typename Dt, typename At, int C>
+__attribute__((noinline)) void run_rate(const kernel_arg_t* arg, char* lm) {
+  using Acc = h::acc<N, Dt>;
+  const uint32_t t = threadIdx.x, warp = t / 32;
+  const uint32_t* c = (const uint32_t*)arg->c_addr + t;
+  const h::swz mode = (h::swz)arg->layout;
+  uint64_t da[kRateTiles], db[kRateTiles];
+  vt::detail::unroll_for<kRateTiles>([&](auto i) __attribute__((always_inline)) {
+    da[i] = h::make_desc(lm + arg->a_start[0][i], mode, arg->lbo_a, arg->sbo_a);
+    db[i] = h::make_desc(lm + arg->b_start[0][i], mode, arg->lbo_b, arg->sbo_b);
+  });
+  if (t == 0) {
+    uint64_t* out = (uint64_t*)arg->desc_addr;
+    vt::detail::unroll_for<kRateTiles>([&](auto i) __attribute__((always_inline)) {
+      out[2 * i] = da[i];
+      out[2 * i + 1] = db[i];
+    });
+  }
+  // The descriptors are values the compiler can neither rebuild nor drop.
+  vt::detail::unroll_for<kRateTiles>([&](auto i) __attribute__((always_inline)) {
+    uint64_t &a = da[i], &b = db[i];
+    __asm__ volatile ("" : "+r"(a), "+r"(b));
+  });
+  // Whole turns of a fixed length: a period measured by each launch rounds a
+  // start to different turns in the chains, whose difference is then no rate.
+  const uint32_t loops = 1 + (arg->skew * warp + kSpinTurn / 2) / kSpinTurn;
+  // Two passes over the same code from the same accumulators; the second one
+  // counts. The first brings the code into the instruction cache. Its warps start
+  // in step, so that it reads the needed rows only, whatever its misses cost.
+  Acc d;
+  uint64_t t0 = 0, t1 = 0;
+  uint32_t passes = 2;
+  __asm__ volatile ("" : "+r"(passes));
+  do {
+    vt::detail::unroll_for<Acc::NRC>([&](auto r) __attribute__((always_inline)) {
+      d.data[r] = __builtin_bit_cast(float, c[(size_t)r * 128]);
+    });
+    wgmma_fence();
+    bar_sync(1, 128);
+    spin_loops(passes == 2 ? 1 : loops);
+    t0 = csr_read(VX_CSR_MCYCLE);
+    vt::detail::unroll_for<C>([&](auto i) __attribute__((always_inline)) {
+      h::wgmma<N, Dt, At, At, false, false>(da[i % kRateTiles], db[i % kRateTiles], d, true);
+      wgmma_commit_group();
+    });
+    wgmma_wait_group<0>();
+    t1 = csr_read(VX_CSR_MCYCLE);
+    __asm__ volatile ("" : "+r"(passes));
+  } while (--passes != 0);
+  if (t % 32 == 0) {
+    stamp_t* s = (stamp_t*)arg->stamp_addr + warp;
+    s->t0 = t0;
+    s->t1 = t1;
+  }
+  uint64_t* out = (uint64_t*)arg->d_addr + t;
+  uint32_t* frag = (uint32_t*)arg->frag_addr + t;
+  vt::detail::unroll_for<Acc::NRC>([&](auto r) __attribute__((always_inline)) {
+    out[(size_t)r * 128] = d.bits64(r);
+    frag[(size_t)r * 128] = (Acc::row(t, r) << 16) | Acc::col(t, r, 0);
+  });
+}
+
+// The rate is measured on the widest tile, K-major.
+template <typename Dt, typename At>
+void rate(const kernel_arg_t* arg, char* lm) {
+  constexpr int N = std::is_same_v<Dt, vt::fp16> ? 128 : 64;
+  switch (arg->chain) {
+  case kRateChains[0]: run_rate<N, Dt, At, kRateChains[0]>(arg, lm); break;
+  case kRateChains[1]: run_rate<N, Dt, At, kRateChains[1]>(arg, lm); break;
+  }
+}
+
 // The chain lengths the catalog uses run unrolled; any other length, and the
 // ring (whose timing is set by its skew), loop.
 template <int N, typename Dt, typename At, bool TA, bool TB>
 void by_chain(const kernel_arg_t* arg, char* lm) {
-  switch (arg->ring ? 0 : arg->chain) {
+  switch (arg->ring || arg->late ? 0 : arg->chain) {
   case 2: run<N, Dt, At, TA, TB, 2>(arg, lm); break;
   case 4: run<N, Dt, At, TA, TB, 4>(arg, lm); break;
   case 6: run<N, Dt, At, TA, TB, 6>(arg, lm); break;
@@ -206,6 +312,8 @@ __attribute__((noinline)) void body(kernel_arg_t* arg) {
     pl->slot = (uint32_t)(csr_read(VX_CSR_CTA_LMEM_ADDR) - csr_read(VX_CSR_LOCAL_MEM_BASE));
     pl->warp = (uint32_t)vx_warp_id();
   }
+  if (arg->late == LATE_MBAR && threadIdx.x == 0)
+    cuda::ptx::mbarrier_init((uint64_t*)(lm + kLateMbar), 1);
   if (arg->ring) {
     if (threadIdx.x == 0) {
       uint64_t* full = (uint64_t*)(lm + kRingMbar);
@@ -221,6 +329,13 @@ __attribute__((noinline)) void body(kernel_arg_t* arg) {
     fill_tma(arg, lm);
   } else {
     fill_sw(arg, lm);
+  }
+  if (arg->stamp_addr) {
+    if (arg->pair == PAIR_F16F16)
+      rate<vt::fp16, vt::fp16>(arg, lm);
+    else
+      rate<vt::fp32, vt::fp16>(arg, lm);
+    return;
   }
   switch (arg->pair) {
   case PAIR_F16F32: by_major<vt::fp32, vt::fp16>(arg, lm); break;

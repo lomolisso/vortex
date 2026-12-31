@@ -16,13 +16,16 @@
 interface VX_commit_sched_if import VX_gpu_pkg::*; ();
 
     wire [`VX_CFG_NUM_WARPS-1:0] committed_warps;
+    wire [`VX_CFG_NUM_WARPS-1:0] committed_lsu;     // those of the LSU
 
     modport master (
-        output committed_warps
+        output committed_warps,
+        output committed_lsu
     );
 
     modport slave (
-        input committed_warps
+        input committed_warps,
+        input committed_lsu
     );
 
 endinterface

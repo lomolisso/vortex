@@ -394,8 +394,8 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     `ifdef VX_CFG_EXT_DXA_ENABLE
         VX_mem_bus_if #(
             .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
-            .TAG_WIDTH  (LMEM_DMA_IN_TAG_MAX),
-            .ATTR_WIDTH (LMEM_DMA_ATTR_W),
+            .TAG_WIDTH  (DXA_LMEM_OUT_TAG_W),
+            .ATTR_WIDTH (DXA_LMEM_ATTR_W),
             .ADDR_WIDTH (LMEM_DMA_ADDR_WIDTH)
         ) dma_if();
 

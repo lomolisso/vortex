@@ -32,8 +32,8 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
 `endif
 
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    // TCU LMEM read port
-    VX_mem_bus_if.slave     tcu_lmem_if,
+    // Tensor operand reads
+    VX_sm_row_rd_if.slave   tcu_row_if,
 `endif
 
     // Remote lanes toward the DLMEM egress, and the ingress's local-memory port
@@ -191,7 +191,7 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     `UNUSED_PARAM (PB)
     `UNUSED_PARAM (HPW_BITS)
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    localparam RT_TCU_W = TCU_LMEM_TAG_W + PB;
+    localparam RT_TCU_W = TCU_ROW_TAG_W;
 `else
     localparam RT_TCU_W = 1;
 `endif
@@ -203,27 +203,28 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     localparam ROW_TAG_W = `MAX(`MAX(RT_TCU_W, RT_DXA_W), LSU_TAG_WIDTH + ROW_WORD_BITS);
     localparam RD_Q = 4;  // row-read responses a client may have between grant and pop
 
-    // Row reads: per client a response queue; a client presents only with room for its reply.
-    wire [2:0]                         rd_c_req;
-    wire [2:0][SM_SRAM_ROW_W-1:0]      rd_c_row;
-    wire [2:0][ROW_TAG_W-1:0]          rd_c_tag;
     wire [2:0]                         rd_valid, rd_ready, rd_rsp_valid;
-    wire [2:0][SM_SRAM_ROW_W-1:0]      rd_row;
+    wire [2:0][SM_SRAM_ROW_COLS-1:0][SM_SRAM_ROW_W-1:0] rd_row;
     wire [2:0][ROW_TAG_W-1:0]          rd_tag;
     wire [ROW_BYTES*8-1:0]             rd_rsp_data;
     wire [ROW_TAG_W-1:0]               rd_rsp_tag;
-    wire [2:0]                         rd_c_fire, rd_c_rsp_valid, rd_c_rsp_ready;
-    wire [2:0][ROW_BYTES*8-1:0]        rd_c_rsp_data;
-    wire [2:0][ROW_TAG_W-1:0]          rd_c_rsp_tag;
-    wire [2:0][`CLOG2(RD_Q+1)-1:0]     rd_c_out;
 
-    for (genvar c = 0; c < 3; ++c) begin : g_rd_clients
+    // TMA (1) and DSMEM (2) row reads: a response queue each; a client presents only with room for its reply.
+    wire [2:1]                         rd_c_req;
+    wire [2:1][SM_SRAM_ROW_W-1:0]      rd_c_row;
+    wire [2:1][ROW_TAG_W-1:0]          rd_c_tag;
+    wire [2:1]                         rd_c_fire, rd_c_rsp_valid, rd_c_rsp_ready;
+    wire [2:1][ROW_BYTES*8-1:0]        rd_c_rsp_data;
+    wire [2:1][ROW_TAG_W-1:0]          rd_c_rsp_tag;
+    wire [2:1][`CLOG2(RD_Q+1)-1:0]     rd_c_out;
+
+    for (genvar c = 1; c < 3; ++c) begin : g_rd_clients
         reg [`CLOG2(RD_Q+1)-1:0] infl_r;
         wire [`CLOG2(RD_Q+1)-1:0] q_size;
         wire q_empty;
         assign rd_c_out[c]  = infl_r + q_size;
         assign rd_valid[c]  = rd_c_req[c] && (rd_c_out[c] < `CLOG2(RD_Q+1)'(RD_Q));
-        assign rd_row[c]    = rd_c_row[c];
+        assign rd_row[c]    = {SM_SRAM_ROW_COLS{rd_c_row[c]}};
         assign rd_tag[c]    = rd_c_tag[c];
         assign rd_c_fire[c] = rd_valid[c] && rd_ready[c];
         always @(posedge clk) begin
@@ -273,27 +274,20 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     wire                    gl_req_valid, gl_req_ready, gl_rsp_ready;
     sm_sram_req_t           gl_req_data;
 
-    // TCU tile reads.
+    // Tensor operand reads: the fetch engine has a buffer for every reply.
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    wire [PB-1:0] tcu_part = PB'(tcu_lmem_if.req_data.addr);
-    assign rd_c_req[0] = tcu_lmem_if.req_valid;
-    assign rd_c_row[0] = SM_SRAM_ROW_W'(tcu_lmem_if.req_data.addr >> LMEM_PART_BITS);
-    assign rd_c_tag[0] = ROW_TAG_W'({tcu_lmem_if.req_data.tag, tcu_part});
-    assign tcu_lmem_if.req_ready = rd_c_fire[0];
-    `RUNTIME_ASSERT(~tcu_lmem_if.req_valid || ~tcu_lmem_if.req_data.rw, ("%t: *** %s TCU write to shared memory", $time, INSTANCE_ID))
-    `UNUSED_VAR ({tcu_lmem_if.req_data.data, tcu_lmem_if.req_data.byteen, tcu_lmem_if.req_data.attr})
-    wire [PB-1:0] tcu_rsp_part = PB'(rd_c_rsp_tag[0]);
-    `UNUSED_VAR (tcu_rsp_part)
-    assign tcu_lmem_if.rsp_valid     = rd_c_rsp_valid[0];
-    assign tcu_lmem_if.rsp_data.data = rd_c_rsp_data[0][((LMEM_ROW_PARTS > 1) ? 32'(tcu_rsp_part) : 32'd0) * LMEM_DMA_DATA_SIZE * 8 +: LMEM_DMA_DATA_SIZE * 8];
-    assign tcu_lmem_if.rsp_data.tag  = TCU_LMEM_TAG_W'(rd_c_rsp_tag[0] >> PB);
-    assign rd_c_rsp_ready[0]         = tcu_lmem_if.rsp_ready;
+    assign rd_valid[0] = tcu_row_if.req_valid;
+    assign rd_row[0]   = tcu_row_if.req_row;
+    assign rd_tag[0]   = ROW_TAG_W'(tcu_row_if.req_tag);
+    assign tcu_row_if.req_ready = rd_ready[0];
+    assign tcu_row_if.rsp_valid = rd_rsp_valid[0];
+    assign tcu_row_if.rsp_data  = rd_rsp_data;
+    assign tcu_row_if.rsp_tag   = TCU_ROW_TAG_W'(rd_rsp_tag);
 `else
-    assign rd_c_req[0] = 1'b0;
-    assign rd_c_row[0] = '0;
-    assign rd_c_tag[0] = '0;
-    assign rd_c_rsp_ready[0] = 1'b1;
-    `UNUSED_VAR ({rd_c_rsp_valid[0], rd_c_rsp_data[0], rd_c_rsp_tag[0]})
+    assign rd_valid[0] = 1'b0;
+    assign rd_row[0]   = '0;
+    assign rd_tag[0]   = '0;
+    `UNUSED_VAR ({rd_ready[0], rd_rsp_valid[0]})
 `endif
 
     // TMA rows: reads (stores to global) and writes (loads into shared
@@ -321,11 +315,11 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     wire [LMEM_DMA_ADDR_WIDTH-1:0]   wd_addr;
     wire [LMEM_DMA_DATA_SIZE-1:0]    wd_byteen;
     wire [LMEM_DMA_DATA_SIZE*8-1:0]  wd_data;
-    wire [LMEM_DMA_ATTR_W-1:0]       wd_attr;
+    wire [DXA_LMEM_ATTR_W-1:0]       wd_attr;
     assign wd_addr   = peer_wr ? dlmem_dma_if.req_data.addr   : dxa_lmem_bus_if.req_data.addr;
     assign wd_byteen = peer_wr ? dlmem_dma_if.req_data.byteen : dxa_lmem_bus_if.req_data.byteen;
     assign wd_data   = peer_wr ? dlmem_dma_if.req_data.data   : dxa_lmem_bus_if.req_data.data;
-    assign wd_attr   = peer_wr ? LMEM_DMA_ATTR_W'(dlmem_dma_if.req_data.attr) : LMEM_DMA_ATTR_W'(dxa_lmem_bus_if.req_data.attr);
+    assign wd_attr   = peer_wr ? dlmem_dma_if.req_data.attr : dxa_lmem_bus_if.req_data.attr;
     assign dlmem_dma_if.req_ready = wr_ready[1] && ~peer_last_hold;
     assign dlmem_dma_if.rsp_valid = 1'b0;
     assign dlmem_dma_if.rsp_data  = '0;

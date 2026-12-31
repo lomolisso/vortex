@@ -151,6 +151,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     wire [`VX_CFG_NUM_WARPS-1:0] bg_rd_pending;
     wire                         bg_wr_pending;
 `endif
+    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] lsu_warp_dirty;
     // Per warp, no cp.async work left in any block's unit.
     wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] cpa_idle;
     reg  [`VX_CFG_NUM_WARPS-1:0]                         cpa_warp_idle;
@@ -191,12 +192,9 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     ) mmu_icache_if[1]();
 
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    VX_mem_bus_if #(
-        .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
-        .TAG_WIDTH  (TCU_LMEM_TAG_W),
-        .ATTR_WIDTH (LMEM_DMA_ATTR_W),
-        .ADDR_WIDTH (LMEM_DMA_ADDR_WIDTH)
-    ) tcu_lmem_if();
+    VX_sm_row_rd_if #(
+        .TAG_WIDTH (TCU_ROW_TAG_W)
+    ) tcu_row_if();
 `endif
 
 
@@ -286,6 +284,15 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0]      cta_warp_slot;
 `ifdef VX_CFG_EXT_TCU_ENABLE
     wire [`VX_CFG_NUM_WARPS-1:0]                    tcu_wg_rank_ok;
+    wire                                            tcu_start_valid;
+    wire [NW_WIDTH-1:0]                             tcu_start_wid;
+    // tensor micro-ops that leave issue
+    wire [`VX_CFG_ISSUE_WIDTH-1:0]                  tcu_issue_valid;
+    wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0]    tcu_issue_wid;
+    for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_tcu_issue
+        assign tcu_issue_valid[i] = issue_sched_if[i].valid && (issue_sched_if[i].ex_type == EX_BITS'(EX_TCU));
+        assign tcu_issue_wid[i]   = wis_to_wid(issue_sched_if[i].wis, ISSUE_ISW_W'(i));
+    end
 `endif
     // The peer table's DXA read port
     wire [NW_WIDTH-1:0]                             dxa_peer_rd_slot;
@@ -294,6 +301,10 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     wire [`VX_CFG_LMEM_LOG_SIZE:0]                  dxa_peer_stride;
     assign dxa_slot_stride = dxa_peer_stride;
 `endif
+
+    // what the instructions that wait for their warp's older ones look at
+    wire [`VX_CFG_NUM_WARPS-1:0] warp_idle, warp_lsu_idle;
+    warp_drain_t [`VX_CFG_NUM_WARPS-1:0] warp_drain;
 
     VX_scheduler #(
         .INSTANCE_ID (`SFORMATF(("%s-scheduler", INSTANCE_ID))),
@@ -315,6 +326,8 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .decode_sched_if(decode_sched_if),
         .issue_sched_if (issue_sched_if),
         .commit_sched_if(commit_sched_if),
+        .warp_idle      (warp_idle),
+        .warp_lsu_idle  (warp_lsu_idle),
 
         .kmu_bus_if     (kmu_bus_if),
 
@@ -341,6 +354,8 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     `endif
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .wg_rank_ok     (tcu_wg_rank_ok),
+        .warp_start_valid (tcu_start_valid),
+        .warp_start_wid (tcu_start_wid),
     `endif
 
         .busy           (sched_busy)
@@ -400,7 +415,8 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .decode_if      (decode_if),
         .writeback_if   (writeback_if),
         .dispatch_if    (dispatch_if),
-        .issue_sched_if (issue_sched_if)
+        .issue_sched_if (issue_sched_if),
+        .warp_drain     (warp_drain)
     );
 
     VX_execute #(
@@ -431,6 +447,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .mbar_retire_wid (mbar_retire_wid),
         .cpa_lmem_if    (cpa_lmem_if),
         .cpa_unlock_if  (cpa_unlock_if),
+        .lsu_warp_dirty (lsu_warp_dirty),
         .cpa_idle       (cpa_idle),
 
         .dispatch_if    (dispatch_if),
@@ -441,7 +458,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .dcr_csr_if     (dcr_csr_if),
 
     `ifdef VX_CFG_EXT_TCU_ENABLE
-        .tcu_lmem_if    (tcu_lmem_if),
+        .tcu_row_if     (tcu_row_if),
     `endif
     `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_req_bus_if (dxa_req_bus_if),
@@ -462,6 +479,10 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     `endif
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
+        .tcu_start_valid (tcu_start_valid),
+        .tcu_start_wid  (tcu_start_wid),
+        .tcu_issue_valid (tcu_issue_valid),
+        .tcu_issue_wid  (tcu_issue_wid),
     `endif
     `ifdef VX_CFG_EXT_TEX_ENABLE
         .tex_bus_if     (tex_bus_if),
@@ -542,6 +563,11 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     // Symmetric NUM_CLIENTS keeps module generation uniform — tied-off clients
     // cost only a few muxes inside the round-robin arbiter.
     localparam LSU_SCHED_NUM_CLIENTS = 1;
+    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] lsu_write_out;
+    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] lsu_write_drained;
+
+    // The warp's writes have left the LSU and its shared accesses are performed.
+    reg [`VX_CFG_NUM_WARPS-1:0] warp_mem_drained;
     for (genvar block_idx = 0; block_idx < `VX_CFG_NUM_LSU_BLOCKS; ++block_idx) begin : g_lsu_scheduler
         VX_lsu_sched_if sched_client_if [LSU_SCHED_NUM_CLIENTS]();
 
@@ -567,7 +593,33 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
             .reset      (reset),
             .client_if  (sched_client_if),
             .empty      (lsu_sched_raw_empty[block_idx]),
+            .write_out  (lsu_write_out[block_idx]),
             .lsu_mem_if (lsu_mem_if[block_idx])
+        );
+
+        // A write retires on its way into the translation; from its exit on the
+        // trackers of remote and local accesses count it.
+        lsu_client_tag_t client_tag;
+        assign client_tag = lsu_client_if[block_idx].req_data.tag;
+        `UNUSED_VAR (client_tag)
+
+        // A fence or release waited at issue; only a release's own packets precede it.
+        `RUNTIME_ASSERT (~(lsu_client_if[block_idx].req_valid
+                        && (client_tag.flags.fence || (client_tag.flags.rl && client_tag.header.sop)))
+                      || warp_mem_drained[client_tag.header.wid],
+            ("%t: %s fence or release ahead of its warp's accesses, wid=%0d", $time, INSTANCE_ID, client_tag.header.wid))
+
+        VX_lsu_write_track #(
+            .INSTANCE_ID (`SFORMATF(("%s-lsuwrite%0d", INSTANCE_ID, block_idx))),
+            .DEPTH       (XLATE_BUF_SIZE + `VX_CFG_LSU_QUEUE_IN_SIZE + 2)
+        ) lsu_write_track (
+            .clk     (clk),
+            .reset   (reset),
+            .enter   (lsu_client_if[block_idx].req_valid && lsu_client_if[block_idx].req_ready
+                   && lsu_client_if[block_idx].req_data.rw),
+            .wid     (client_tag.header.wid),
+            .leave   (lsu_write_out[block_idx]),
+            .drained (lsu_write_drained[block_idx])
         );
     end
 
@@ -589,8 +641,8 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 `ifdef VX_CFG_EXT_DXA_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE  (LMEM_DMA_DATA_SIZE),
-        .TAG_WIDTH  (LMEM_DMA_IN_TAG_MAX),
-        .ATTR_WIDTH (LMEM_DMA_ATTR_W),
+        .TAG_WIDTH  (DXA_LMEM_OUT_TAG_W),
+        .ATTR_WIDTH (DXA_LMEM_ATTR_W),
         .ADDR_WIDTH (LMEM_DMA_ADDR_WIDTH)
     ) dlmem_dma_if();
 `endif
@@ -606,7 +658,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .coalescer_perf(coalescer_perf),
     `endif
     `ifdef VX_CFG_EXT_TCU_ENABLE
-        .tcu_lmem_if   (tcu_lmem_if),
+        .tcu_row_if    (tcu_row_if),
     `endif
     `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_lmem_bus_if(dxa_lmem_bus_if),
@@ -752,16 +804,40 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
                || ~(&cpa_warp_idle);
 `endif
 
-    // BAR (vx_barrier / vx_barrier_arrive) drains LSU + MMU before suspending or registering arrival.
-    assign warp_ctl_if.lsu_sched_drained = (&lsu_sched_empty) && mmu_empty;
-    assign warp_ctl_if.dlmem_drained = dlmem_drained & lmem_acc_drained;
+    reg [`VX_CFG_NUM_WARPS-1:0] warp_dirty;
+    always @(*) begin
+        warp_dirty = '0;
+        warp_mem_drained = dlmem_drained & lmem_acc_drained;
+        for (integer b = 0; b < `VX_CFG_NUM_LSU_BLOCKS; ++b) begin
+            warp_dirty |= lsu_warp_dirty[b];
+            warp_mem_drained &= lsu_write_drained[b];
+        end
+    end
 `ifdef VX_CFG_EXT_DXA_ENABLE
     // A warp's exit also waits for its bulk_group sources to be read: its
     // block's local memory could be handed to the next block.
-    assign warp_ctl_if.cpa_idle = cpa_warp_idle & ~bg_rd_pending;
+    wire [`VX_CFG_NUM_WARPS-1:0] warp_copies_done = cpa_warp_idle & ~bg_rd_pending;
 `else
-    assign warp_ctl_if.cpa_idle = cpa_warp_idle;
+    wire [`VX_CFG_NUM_WARPS-1:0] warp_copies_done = cpa_warp_idle;
 `endif
+
+    // The MMU does not know the warp of a translation, so it counts for all.
+    for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_warp_drain
+        assign warp_drain[w].idle   = warp_idle[w];
+        assign warp_drain[w].lsu    = warp_lsu_idle[w];
+        assign warp_drain[w].mem    = warp_mem_drained[w];
+        assign warp_drain[w].clean  = ~warp_dirty[w];
+        assign warp_drain[w].mmu    = mmu_empty;
+        assign warp_drain[w].copies = warp_copies_done[w];
+    end
+
+    `RUNTIME_ASSERT (~decode_if.valid || decode_if.ready,
+        ("%t: %s: no room for a fetched instruction, wid=%0d PC=0x%0h: decode stalls every warp",
+            $time, INSTANCE_ID, decode_if.data.wid, to_fullPC(decode_if.data.PC)))
+
+    `RUNTIME_ASSERT (~(warp_ctl_if.tmc_valid && (warp_ctl_if.tmc.tmask == '0))
+                  || (warp_mem_drained[warp_ctl_if.wid] && warp_copies_done[warp_ctl_if.wid]),
+        ("%t: %s exit ahead of the warp's memory accesses, wid=%0d", $time, INSTANCE_ID, warp_ctl_if.wid))
 
 `ifdef PERF_ENABLE
 

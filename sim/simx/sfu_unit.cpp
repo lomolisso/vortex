@@ -408,43 +408,14 @@ void SfuUnit::on_tick() {
 		if (output.full())
 			continue; // stall — no side effects this tick
 
-		// WSYNC has a structural gate: cannot complete until prior insts retire.
-		// BAR (vx_barrier and vx_barrier_arrive) drains LSU before continuing —
-		// implements CUDA __syncthreads / OpenCL barrier(CLK_LOCAL_MEM_FENCE) semantic.
+		// Barriers, wsync and thread-mask changes waited at issue for the warp's
+		// older instructions (Core::warp_drained).
 		if (auto wctl_p = std::get_if<WctlType>(&trace->op_type)) {
-			if (trace->eop) {
-				if (*wctl_p == WctlType::WSYNC) {
-					if (core_->has_pending_instrs(trace->wid))
-						continue; // wait for the warp's prior instrs to retire
-				} else if (*wctl_p == WctlType::BAR) {
-					if (!core_->lsu_drained())
-						continue; // drain LSU before the barrier
-					// an arrival counts only once the warp's earlier instructions
-					// committed, its remote accesses are performed and its local
-					// accesses are committed
-					if (core_->has_pending_instrs(trace->wid) || !core_->dlmem_drained(trace->wid))
-						continue;
-				}
-				else if (*wctl_p == WctlType::TMC) {
-					// a warp leaves its slot only with nothing of it still in flight;
-					// a committed store can wait uncounted in the LSU or the translation
-					auto& rs1 = trace->src_data[0];
-					int last = VX_CFG_NUM_THREADS - 1;
-					while (last > 0 && !trace->tmask.test(last))
-						--last;
-					bool is_exit = true;
-					for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
-						is_exit = is_exit && !((rs1.at(last).u >> t) & 1);
-					}
-					if (is_exit && (!core_->lsu_drained() || core_->has_pending_instrs(trace->wid)
-					             || !core_->dlmem_drained(trace->wid)))
-						continue;
-					// nor with cp.async copies or an arrive still to land in its
-					// block's local memory, which the next block may own by then
-					if (is_exit && !core_->cpa_idle(trace->wid))
-						continue;
-				}
-			}
+			const bool waited = (*wctl_p == WctlType::WSYNC || *wctl_p == WctlType::BAR || *wctl_p == WctlType::TMC);
+			__assert(!waited || !core_->has_pending_instrs(trace->wid),
+			         "ahead of its warp's older instructions: " << *trace);
+			__assert(!waited || *wctl_p == WctlType::WSYNC || core_->mem_drained(trace->wid),
+			         "ahead of its warp's memory accesses: " << *trace);
 		}
 
 		bool release_warp = trace->fetch_stall;

@@ -9,7 +9,15 @@
 // Type pairs (fmt_s -> fmt_d).
 enum : uint32_t { PAIR_F16F32 = 0, PAIR_F16F16, PAIR_BF16F32, PAIR_E4M3F32, PAIR_E5M2F32, PAIR_COUNT };
 
+// Warp 0 starts its chain late and needs something else first: the SFU, while
+// warps 1-3 already stand at a bar.sync behind their chains; that same bar.sync,
+// which it executes before its chain; or warpgroup 1's finished chain.
+enum : uint32_t { LATE_NONE = 0, LATE_SFU, LATE_BAR, LATE_MBAR };
+
 constexpr uint32_t kMaxChain = 8;      // wgmmas chained along k
+constexpr uint32_t kRateTiles = 2;     // rate mode: operand pairs the chain alternates between
+constexpr uint32_t kRateChains[] = {16, 24}; // rate mode: the chains per skew
+constexpr uint32_t kSpinTurn = 28;     // rate mode: cycles of one turn of the start delay, about
 constexpr uint32_t kMaxGroups = 6;     // warpgroups per block
 constexpr uint32_t kMaxCtas = 4;       // blocks
 constexpr uint32_t kMaxBoxes = 512;    // tensor-load boxes of one block's fill
@@ -35,8 +43,14 @@ typedef struct {
   uint32_t core, slot, warp, pad;
 } place_t;
 
+// Rate mode: when a warp issued its first wgmma and when its last completed.
+typedef struct {
+  uint64_t t0, t1;
+} stamp_t;
+
 // mbarriers of ring mode: full[2] at kRingMbar, empty[2] after them.
 constexpr uint32_t kRingMbar = 0x40;
+constexpr uint32_t kLateMbar = 0x40;   // LATE_MBAR: warpgroup 1's chain has finished
 
 // Block b, warpgroup g, chained wgmma i. Operands sit at the same CTA-relative
 // offsets in every block, with the block's own data. Outputs are per block:
@@ -51,6 +65,7 @@ typedef struct {
   uint64_t desc_addr;
   uint64_t frag_addr;
   uint64_t place_addr;
+  uint64_t stamp_addr;                 // rate mode: stamp_t[4], one per warp; else 0
   uint32_t pair, n, tnsp_a, tnsp_b;
   uint32_t groups, chain, zero_first, tma;
   uint32_t layout, lbo_a, sbo_a, lbo_b, sbo_b;
@@ -60,7 +75,8 @@ typedef struct {
   // producer warp (the block's warp 4) through full/empty mbarriers. Stage s's
   // boxes are box_t[ring_box_lo[s] .. + ring_box_n[s]); wgmma i's tile is the
   // box coordinates moved by i * ki along k (dimension kdim[map] of the box).
-  uint32_t ring, ki, skew;
+  uint32_t ring, ki, skew, late;
+  uint32_t in_step;       // the warps start their chains together
   uint32_t ring_box_lo[2], ring_box_n[2], ring_tx[2];
   uint32_t kdim[MAP_COUNT];
   uint32_t a_start[kMaxGroups][kMaxChain];

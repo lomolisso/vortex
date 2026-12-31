@@ -13,20 +13,16 @@
 
 `include "VX_define.vh"
 
-// WGMMA orchestrator. Owns everything that exists only because WGMMA
-// exists: dispatch-IF unpack into tbuf request, VX_tcu_tbuf instantiation,
-// CTA lockstep gate, and WGMMA-specific perf counters.
+// The WGMMA side of the tensor unit: the warpgroup's operand fetch
+// (VX_tcu_fetch) between the blocks' micro-ops and the shared memory, and the
+// WGMMA performance counters.
 //
-// Observation-only on the dispatch path: this module does not drive
-// .ready. The wrapper (VX_tcu_unit) feeds tbuf_ready_eff into tcu_core,
-// which produces the actual handshake .ready going back to dispatch.
+// It observes the dispatch path and does not drive its ready: VX_tcu_unit
+// passes operand_ready to each VX_tcu_core, which makes the handshake.
 
 module VX_tcu_wgmma import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
-    parameter `STRING INSTANCE_ID     = "",
-    parameter         BLOCK_SIZE      = `VX_CFG_NUM_TCU_BLOCKS,
-    parameter         BANK_ADDR_WIDTH = `VX_CFG_LMEM_LOG_SIZE
-                                      - $clog2(`VX_CFG_XLEN / 8)
-                                      - $clog2(`VX_CFG_LMEM_NUM_BANKS)
+    parameter `STRING INSTANCE_ID = "",
+    parameter         BLOCK_SIZE  = `VX_CFG_NUM_TCU_BLOCKS
 ) (
     input wire clk,
     input wire reset,
@@ -35,7 +31,7 @@ module VX_tcu_wgmma import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     output tcu_perf_t                                                    tcu_perf,
 `endif
 
-    // Observation of dispatch path (read-only; does not drive .ready).
+    // Each block's micro-op.
     input  wire [BLOCK_SIZE-1:0]                                         exec_valid,
     input  wire [BLOCK_SIZE-1:0]                                         exec_ready,
     input  tcu_execute_t                                                 exec_data [BLOCK_SIZE],
@@ -45,195 +41,137 @@ module VX_tcu_wgmma import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     // Each warp's CTA rank agrees with its warp id mod 4: the A rows come
     // from the TCU block index.
     input  wire [`VX_CFG_NUM_WARPS-1:0]                                  wg_rank_ok,
+    // A CTA starts on this warp.
+    input  wire                                                          start_valid,
+    input  wire [NW_WIDTH-1:0]                                           start_wid,
+    // The warps with a tensor micro-op between issue and their block.
+    input  wire [`VX_CFG_NUM_WARPS-1:0]                                  coming,
 
-    // Bank-parallel LMEM read port.
-    VX_mem_bus_if.master                                                 tcu_lmem_if,
+    // Row reads of the shared memory.
+    VX_sm_row_rd_if.master                                               tcu_row_if,
 
-    // Outputs to tcu_core (consumed by the wrapper).
-    output wire [BLOCK_SIZE-1:0][TCU_WG_A_DATA_SIZE-1:0][`VX_CFG_XLEN-1:0] tbuf_rs1_data,
-    output wire [BLOCK_SIZE-1:0][TCU_WG_RS2_WIDTH-1:0][`VX_CFG_XLEN-1:0] tbuf_rs2_data,
-    output wire [BLOCK_SIZE-1:0]                                         tbuf_ready_eff
+    // Each block's operands, ready with the micro-op at its input.
+    output wire [BLOCK_SIZE-1:0][TCU_WG_A_DATA_SIZE-1:0][`VX_CFG_XLEN-1:0] operand_a,
+    output wire [BLOCK_SIZE-1:0][TCU_WG_RS2_WIDTH-1:0][`VX_CFG_XLEN-1:0] operand_b,
+    output wire [BLOCK_SIZE-1:0]                                         operand_ready
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
-    // -----------------------------------------------------------------------
-    // CTA lockstep gate. is_first_uop / is_last_uop come from op_args.tcu,
-    // set by VX_tcu_uops alongside fu_lock/fu_unlock.
-    // -----------------------------------------------------------------------
-    wire [BLOCK_SIZE-1:0]                  cta_conflict;
-    wire [BLOCK_SIZE-1:0]                  is_wgmma_b_w;
-    wire [BLOCK_SIZE-1:0][NCTA_WIDTH-1:0]  new_cta_b_w;
-    wire [BLOCK_SIZE-1:0]                  exec_fire_b_w;
-    wire [BLOCK_SIZE-1:0]                  is_first_uop_b_w;
-    wire [BLOCK_SIZE-1:0]                  is_last_uop_b_w;
-    wire [BLOCK_SIZE-1:0]                  is_setup_uop_b_w;
-    wire [BLOCK_SIZE-1:0]                  needs_setup_b_w;
+    `STATIC_ASSERT (`VX_CFG_XLEN == 64, ("a wgmma descriptor is 64 bits"))
+    `STATIC_ASSERT (TCU_WG_A_DATA_SIZE == 32, ("a fetched A piece is 8 rows of 4 words"))
+    `STATIC_ASSERT (TCU_WG_RS2_WIDTH == 32, ("a fetched B piece is 8 columns of 4 words"))
 
-    logic [BLOCK_SIZE-1:0][`VX_CFG_XLEN-1:0] desc_a_r;
-    logic [BLOCK_SIZE-1:0][`VX_CFG_XLEN-1:0] desc_b_r;
+    wire [BLOCK_SIZE-1:0]                                  op_valid, op_first, op_fire;
+    wire [BLOCK_SIZE-1:0][NW_WIDTH-1:0]                    op_wid;
+    wire [BLOCK_SIZE-1:0][3:0]                             op_step_m, op_step_k;
+    wire [BLOCK_SIZE-1:0][4:0]                             op_step_n;
+    wire [BLOCK_SIZE-1:0][1:0]                             op_cd_nregs;
+    wire [BLOCK_SIZE-1:0]                                  op_packed, op_esize16;
+    wire [BLOCK_SIZE-1:0][63:0]                            op_desc_a, op_desc_b;
+    wire [BLOCK_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0]       op_slot_base;
+    wire [BLOCK_SIZE-1:0][31:0][31:0]                      op_a, op_b;
 
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_lockstep_inputs
-        wire is_wgmma_op = (exec_data[bi].op_type == INST_TCU_WGMMA)
-                       ;
-        assign is_setup_uop_b_w[bi] = is_wgmma_op && !exec_data[bi].header.wb;
-        assign needs_setup_b_w[bi] =
-                1'b0
-                ;
-        assign is_wgmma_b_w[bi]     = exec_valid[bi] && is_wgmma_op && !is_setup_uop_b_w[bi];
-        assign new_cta_b_w[bi]      = exec_data[bi].header.cta_id;
-        assign exec_fire_b_w[bi]    = exec_valid[bi] && exec_ready[bi];
-        assign is_first_uop_b_w[bi] = is_wgmma_op && exec_data[bi].op_args.tcu.is_first_uop;
-        assign is_last_uop_b_w[bi]  = is_wgmma_op && exec_data[bi].op_args.tcu.is_last_uop;
-    end
-
-    always_ff @(posedge clk) begin
-        if (reset) begin
-            desc_a_r <= '0;
-            desc_b_r <= '0;
-        end else begin
-            for (int bi = 0; bi < BLOCK_SIZE; ++bi) begin
-                if (exec_valid[bi] && exec_ready[bi]
-                 && (is_setup_uop_b_w[bi]
-                  || (is_first_uop_b_w[bi] && !needs_setup_b_w[bi]))) begin
-                    if (exec_data[bi].op_args.tcu.a_from_smem)
-                        desc_a_r[bi] <= exec_data[bi].rs1_data[0];
-                    desc_b_r[bi] <= exec_data[bi].rs2_data[0];
-                end
-            end
-        end
-    end
-
-    VX_tcu_lockstep #(
-        .INSTANCE_ID (`SFORMATF(("%s-lockstep", INSTANCE_ID))),
-        .BLOCK_SIZE  (BLOCK_SIZE)
-    ) lockstep (
-        .clk            (clk),
-        .reset          (reset),
-        .is_wgmma_b     (is_wgmma_b_w),
-        .new_cta_b      (new_cta_b_w),
-        .exec_fire_b    (exec_fire_b_w),
-        .is_first_uop_b (is_first_uop_b_w),
-        .is_last_uop_b  (is_last_uop_b_w),
-        .cta_conflict   (cta_conflict)
-    );
-
-    // -----------------------------------------------------------------------
-    // Per-block uop observation → VX_tcu_tbuf request.
-    // req[b].valid is masked by cta_conflict so the shared bbuf doesn't
-    // refill its bank-row for a CTA whose fire is currently gated by
-    // lockstep.
-    // -----------------------------------------------------------------------
-    tcu_tbuf_req_t [BLOCK_SIZE-1:0] req;
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_tbuf_inputs
-        wire is_wgmma_b = (exec_data[bi].op_type == INST_TCU_WGMMA)
-                       ;
-        wire is_setup_uop = is_wgmma_b && !exec_data[bi].header.wb;
-        assign req[bi].valid        = exec_valid[bi] && is_wgmma_b && !is_setup_uop
-                                    && !cta_conflict[bi];
-        assign req[bi].uuid         = exec_data[bi].header.uuid;
-        assign req[bi].wid          = exec_data[bi].header.wid;
-        assign req[bi].cta_id       = exec_data[bi].header.cta_id;
-        assign req[bi].step_m       = exec_data[bi].op_args.tcu.step_m;
-        assign req[bi].step_k       = exec_data[bi].op_args.tcu.step_k;
-        assign req[bi].step_n       = exec_data[bi].op_args.tcu.step_n;
-        assign req[bi].cd_nregs     = exec_data[bi].op_args.tcu.cd_nregs;
-        wire use_live_desc = is_first_uop_b_w[bi]
-                          && !needs_setup_b_w[bi];
-        assign req[bi].desc_a       = use_live_desc ? exec_data[bi].rs1_data[0] : desc_a_r[bi];
-        assign req[bi].desc_b       = use_live_desc ? exec_data[bi].rs2_data[0] : desc_b_r[bi];
-        assign req[bi].a_is_smem    = exec_data[bi].op_args.tcu.a_from_smem;
-        assign req[bi].is_first_uop = exec_data[bi].op_args.tcu.is_first_uop;
-        assign req[bi].is_last_uop  = exec_data[bi].op_args.tcu.is_last_uop;
-        assign req[bi].setup_fire   = exec_valid[bi] && exec_ready[bi] && is_setup_uop;
-    end
-
-    wire [BLOCK_SIZE-1:0] tbuf_ready;
-
-    wire [BLOCK_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] req_slot_base;
-    wire [BLOCK_SIZE-1:0]                            req_esize16;
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_h100_inputs
+    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_ops
         wire [TCU_FMT_WIDTH-1:0] fmt_s = exec_data[bi].op_args.tcu.fmt_s;
-        assign req_slot_base[bi] = slot_base[exec_data[bi].header.wid];
-        assign req_esize16[bi]   = (fmt_s == TCU_FMT_WIDTH'(TCU_FP16_ID))
-                                || (fmt_s == TCU_FMT_WIDTH'(TCU_BF16_ID));
-    end
+        assign op_valid[bi]     = exec_valid[bi] && (exec_data[bi].op_type == INST_TCU_WGMMA);
+        assign op_fire[bi]      = op_valid[bi] && exec_ready[bi];
+        assign op_first[bi]     = exec_data[bi].op_args.tcu.is_first_uop;
+        assign op_wid[bi]       = exec_data[bi].header.wid;
+        assign op_step_m[bi]    = exec_data[bi].op_args.tcu.step_m;
+        assign op_step_n[bi]    = exec_data[bi].op_args.tcu.step_n;
+        assign op_step_k[bi]    = exec_data[bi].op_args.tcu.step_k;
+        assign op_cd_nregs[bi]  = exec_data[bi].op_args.tcu.cd_nregs;
+        assign op_packed[bi]    = (exec_data[bi].op_args.tcu.fmt_d == TCU_FMT_WIDTH'(TCU_FP16_ID));
+        assign op_esize16[bi]   = (fmt_s == TCU_FMT_WIDTH'(TCU_FP16_ID))
+                               || (fmt_s == TCU_FMT_WIDTH'(TCU_BF16_ID));
+        // The descriptors travel with the first micro-op only.
+        assign op_desc_a[bi]    = 64'(exec_data[bi].rs1_data[0]);
+        assign op_desc_b[bi]    = 64'(exec_data[bi].rs2_data[0]);
+        assign op_slot_base[bi] = slot_base[exec_data[bi].header.wid];
 
-`ifdef PERF_ENABLE
-    wire [PERF_CTR_BITS-1:0] tbuf_stalls_w;
-    wire [PERF_CTR_BITS-1:0] tbuf_cache_hits_w;
-    wire [PERF_CTR_BITS-1:0] lmem_reads_w;
-`endif
+        for (genvar i = 0; i < 32; ++i) begin : g_words
+            assign operand_a[bi][i] = `VX_CFG_XLEN'(op_a[bi][i]);
+            assign operand_b[bi][i] = `VX_CFG_XLEN'(op_b[bi][i]);
+        end
 
-    VX_tcu_tbuf #(
-        .INSTANCE_ID    (`SFORMATF(("%s-tbuf", INSTANCE_ID))),
-        .NUM_BANKS      (`VX_CFG_LMEM_NUM_BANKS),
-        .BANK_ADDR_WIDTH(BANK_ADDR_WIDTH),
-        .BLOCK_SIZE     (BLOCK_SIZE)
-    ) tbuf (
-        .clk            (clk),
-        .reset          (reset),
-    `ifdef PERF_ENABLE
-        .tbuf_stalls    (tbuf_stalls_w),
-        .tbuf_cache_hits(tbuf_cache_hits_w),
-        .lmem_reads     (lmem_reads_w),
-    `endif
-        .req            (req),
-        .req_slot_base  (req_slot_base),
-        .req_esize16    (req_esize16),
-        .tcu_lmem_if    (tcu_lmem_if),
-        .tbuf_rs1_data  (tbuf_rs1_data),
-        .tbuf_rs2_data  (tbuf_rs2_data),
-        .tbuf_ready     (tbuf_ready)
-    );
-
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_rank_check
-        `RUNTIME_ASSERT(!(exec_valid[bi] && exec_ready[bi] && is_first_uop_b_w[bi])
-                     || wg_rank_ok[exec_data[bi].header.wid],
-            ("%t: H100 WGMMA needs each CTA's warps 4-aligned (wid=%0d)", $time, exec_data[bi].header.wid))
+        `RUNTIME_ASSERT(~op_fire[bi] || ~op_first[bi] || wg_rank_ok[op_wid[bi]],
+            ("%t: H100 WGMMA needs each CTA's warps 4-aligned (wid=%0d)", $time, op_wid[bi]))
+        `RUNTIME_ASSERT(~op_valid[bi] || exec_data[bi].op_args.tcu.a_from_smem,
+            ("%t: WGMMA takes A from shared memory (wid=%0d)", $time, op_wid[bi]))
     end
 `ifndef SIMULATION
     `UNUSED_VAR (wg_rank_ok)
 `endif
-`ifdef DBG_TRACE_TCU
-    reg [BLOCK_SIZE-1:0] cta_conflict_trace_r;
-    always @(posedge clk) begin
-        cta_conflict_trace_r <= reset ? '0 : cta_conflict;
+
+    // The shared-memory window may be smaller than the array.
+    localparam ROW_ADDRW = `VX_CFG_LMEM_LOG_SIZE - SM_SRAM_BOFF_W;
+    wire [SM_SRAM_ROW_COLS-1:0][ROW_ADDRW-1:0] req_row;
+    for (genvar c = 0; c < SM_SRAM_ROW_COLS; ++c) begin : g_req_row
+        assign tcu_row_if.req_row[c] = SM_SRAM_ROW_W'(req_row[c]);
     end
-    // Each fired WGMMA micro-op and each change of a block's CTA wait, for
-    // trace diffs against SimX.
+
+    VX_tcu_fetch #(
+        .INSTANCE_ID (`SFORMATF(("%s-fetch", INSTANCE_ID))),
+        .LMEM_LOG    (`VX_CFG_LMEM_LOG_SIZE),
+        .BLOCK_SIZE  (BLOCK_SIZE),
+        .B_PIECES    (TCU_FETCH_B_PIECES),
+        .ROW_COLS    (SM_SRAM_ROW_COLS),
+        .ROW_ADDRW   (ROW_ADDRW),
+        .TAG_WIDTH   (TCU_ROW_TAG_W)
+    ) fetch (
+        .clk           (clk),
+        .reset         (reset),
+    `ifdef PERF_ENABLE
+        .perf_stalls   (tcu_perf.tbuf_stalls),
+        .perf_hits     (tcu_perf.tbuf_cache_hits),
+        .perf_reads    (tcu_perf.lmem_reads),
+    `endif
+        .start_valid   (start_valid),
+        .start_wid     (start_wid),
+        .coming        (coming),
+        .op_valid      (op_valid),
+        .op_first      (op_first),
+        .op_wid        (op_wid),
+        .op_step_m     (op_step_m),
+        .op_step_n     (op_step_n),
+        .op_step_k     (op_step_k),
+        .op_cd_nregs   (op_cd_nregs),
+        .op_packed     (op_packed),
+        .op_esize16    (op_esize16),
+        .op_desc_a     (op_desc_a),
+        .op_desc_b     (op_desc_b),
+        .op_slot_base  (op_slot_base),
+        .op_fire       (op_fire),
+        .op_ready      (operand_ready),
+        .op_a          (op_a),
+        .op_b          (op_b),
+        .mem_req_valid (tcu_row_if.req_valid),
+        .mem_req_row   (req_row),
+        .mem_req_tag   (tcu_row_if.req_tag),
+        .mem_req_ready (tcu_row_if.req_ready),
+        .mem_rsp_valid (tcu_row_if.rsp_valid),
+        .mem_rsp_data  (tcu_row_if.rsp_data),
+        .mem_rsp_tag   (tcu_row_if.rsp_tag)
+    );
+
+`ifdef DBG_TRACE_TCU
+    // Each fired WGMMA micro-op, for trace diffs against SimX.
     always @(posedge clk) begin
         if (!reset) begin
             for (int bi = 0; bi < BLOCK_SIZE; ++bi) begin
-                if (exec_valid[bi] && exec_ready[bi] && is_wgmma_b_w[bi])
+                if (op_fire[bi])
                     `TRACE(1, ("%t: tcutr uop b=%0d wid=%0d m=%0d n=%0d k=%0d\n", $time, bi,
-                        exec_data[bi].header.wid, exec_data[bi].op_args.tcu.step_m,
-                        exec_data[bi].op_args.tcu.step_n, exec_data[bi].op_args.tcu.step_k))
-                if (cta_conflict[bi] != cta_conflict_trace_r[bi])
-                    `TRACE(1, ("%t: tcutr cta b=%0d wid=%0d %s\n", $time, bi,
-                        exec_data[bi].header.wid, cta_conflict[bi] ? "wait" : "ok"))
+                        op_wid[bi], op_step_m[bi], op_step_n[bi], op_step_k[bi]))
             end
         end
     end
 `endif
 
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_tbuf_eff
-        assign tbuf_ready_eff[bi] = is_setup_uop_b_w[bi] ? 1'b1
-                                  : (tbuf_ready[bi] && !cta_conflict[bi]);
-    end
-
-    // -----------------------------------------------------------------------
-    // WGMMA perf counters (instrs / stalls).
-    // -----------------------------------------------------------------------
 `ifdef PERF_ENABLE
-    assign tcu_perf.tbuf_stalls     = tbuf_stalls_w;
-    assign tcu_perf.tbuf_cache_hits = tbuf_cache_hits_w;
-    assign tcu_perf.lmem_reads      = lmem_reads_w;
-
     logic wgmma_fire_b  [BLOCK_SIZE];
     logic wgmma_stall_b [BLOCK_SIZE];
     for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_wgmma_perf
-        wire is_wgmma_p = (exec_data[bi].op_type == INST_TCU_WGMMA)
-                       ;
+        wire is_wgmma_p = (exec_data[bi].op_type == INST_TCU_WGMMA);
         assign wgmma_fire_b [bi] = exec_valid[bi] && exec_ready[bi] && is_wgmma_p;
         assign wgmma_stall_b[bi] = exec_valid[bi] && !exec_ready[bi] && is_wgmma_p;
     end

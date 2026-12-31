@@ -44,6 +44,7 @@ DlmemXlate::DlmemXlate(const SimContext& ctx,
   , abort_on_remote_(abort_on_remote)
   , rows_(cfg.nw, std::make_shared<const dlmem_ref::Row>(dlmem_ref::Row{0, {}}))
   , entry_rows_(num_blocks)
+  , writes_(cfg.nw, 0)
   , stride_(0) {
   __assert(num_blocks != 0, "no LSU block");
   __assert(cfg.ncc != 0 && cfg.nw != 0, "empty DLMEM cluster shape");
@@ -54,6 +55,7 @@ DlmemXlate::DlmemXlate(const SimContext& ctx,
     ReqIn.at(b).tx_callback([this, b](const LsuReq& req, uint64_t /*cycle*/) {
       __assert(req.cta_id < cfg_.nw, "cta_id " << req.cta_id << " out of range");
       entry_rows_.at(b).push_back(rows_.at(req.cta_id));
+      writes_.at(req.wid) += req.is_write();
     });
   }
 }
@@ -81,6 +83,7 @@ void DlmemXlate::on_reset() {
   for (auto& rows : entry_rows_) {
     rows.clear();
   }
+  std::fill(writes_.begin(), writes_.end(), 0);
   stride_ = 0;
 }
 
@@ -135,6 +138,7 @@ void DlmemXlate::on_tick() {
       auto& entry_rows = entry_rows_.at(b);
       __assert(!entry_rows.empty(), "block " << b << " request without its entry row");
       LsuReq req = in.peek();
+      writes_.at(req.wid) -= req.is_write();
       uint32_t remote = this->translate(req, *entry_rows.front());
       // A fence does not wait for responses, so loads and AMOs are tracked
       // as stores are. The tracker counts it in this cycle, as the RTL's

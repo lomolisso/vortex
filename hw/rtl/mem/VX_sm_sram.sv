@@ -44,7 +44,8 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
 
     // Row reads; answered SM_SRAM_BANK_STAGES + SM_SRAM_RSP_STAGES after the grant, no back-pressure.
     input  wire [RD_ROWS-1:0]                    rd_valid,
-    input  wire [RD_ROWS-1:0][SM_SRAM_ROW_W-1:0] rd_row,
+    // one row address per 16-byte column
+    input  wire [RD_ROWS-1:0][SM_SRAM_ROW_COLS-1:0][SM_SRAM_ROW_W-1:0] rd_row,
     input  wire [RD_ROWS-1:0][ROW_TAG_W-1:0]     rd_tag,
     output wire [RD_ROWS-1:0]                    rd_ready,
     output wire [RD_ROWS-1:0]                    rd_rsp_valid,
@@ -1259,7 +1260,7 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             for (integer c = 0; c < RD_ROWS; ++c) begin
                 if (rd_gnt[c]) begin
                     rd_en = 1'b1;
-                    raddr = rd_row[c];
+                    raddr = rd_row[c][bk * BANK_BYTES / SM_SRAM_COL_BYTES];
                 end
             end
             if (rd_gnt[RD_LSU] && eng_sel[0][bk]) begin
@@ -1578,8 +1579,10 @@ module VX_sm_sram import VX_gpu_pkg::*; #(
             ("%t: *** %s lane %0d row 0x%0h outside its region", $time, INSTANCE_ID, i, pick_item.row[i]))
     end
     for (genvar c = 0; c < RD_ROWS; ++c) begin : g_rd_region
-        `RUNTIME_ASSERT(~rd_gnt[c] || ((ROW_W+1)'(rd_row[c]) < cfg.s_rows),
-            ("%t: *** %s row read 0x%0h outside shared memory", $time, INSTANCE_ID, rd_row[c]))
+        for (genvar k = 0; k < SM_SRAM_ROW_COLS; ++k) begin : g_cols
+            `RUNTIME_ASSERT(~rd_gnt[c] || ((ROW_W+1)'(rd_row[c][k]) < cfg.s_rows),
+                ("%t: *** %s row read 0x%0h of column %0d outside shared memory", $time, INSTANCE_ID, rd_row[c][k], k))
+        end
     end
     `RUNTIME_ASSERT(~wr_gnt[0] || ((ROW_W+1)'(wr_data[0].row) >= l1_base),
         ("%t: *** %s refill row 0x%0h outside the L1", $time, INSTANCE_ID, wr_data[0].row))

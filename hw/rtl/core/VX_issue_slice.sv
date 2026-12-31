@@ -29,8 +29,10 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
     VX_decode_if.slave      decode_if,
     VX_writeback_if.slave   writeback_if,
     VX_dispatch_if.master   dispatch_if [NUM_EX_UNITS],
+    input warp_drain_t [PER_ISSUE_WARPS-1:0] warp_drain,
     output wire             warp_issued,
-    output wire [ISSUE_WIS_W-1:0] warp_issued_wis
+    output wire [ISSUE_WIS_W-1:0] warp_issued_wis,
+    output wire [EX_BITS-1:0] warp_issued_ex
 );
     VX_ibuffer_if ibuffer_if [PER_ISSUE_WARPS]();
     VX_scoreboard_if scoreboard_if();
@@ -62,8 +64,12 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
     `endif
         .fu_release     (fu_release),
         .writeback_if   (writeback_if),
+        .warp_drain     (warp_drain),
         .ibuffer_if     (ibuffer_if),
-        .scoreboard_if  (scoreboard_if)
+        .scoreboard_if  (scoreboard_if),
+        .issued_valid   (warp_issued),
+        .issued_wis     (warp_issued_wis),
+        .issued_ex      (warp_issued_ex)
     );
 
     VX_operands #(
@@ -94,11 +100,6 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
         .fu_release     (fu_release),
         .dispatch_if    (dispatch_if)
     );
-
-    // notify scheduler
-    wire scoreboard_fire = scoreboard_if.valid && scoreboard_if.ready;
-    assign warp_issued     = scoreboard_fire;
-    assign warp_issued_wis = scoreboard_if.data.wis;
 
 `ifdef SCOPE
 `ifdef DBG_SCOPE_ISSUE

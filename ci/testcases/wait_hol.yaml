@@ -1,0 +1,31 @@
+# An instruction that waits for its own warp's older instructions (barrier, wsync,
+# fence, release, exit) does so at issue: while a load miss of warp 0 is open ahead
+# of it, warp 1 keeps its access to the special-function and the load/store unit
+# (tests/regression/wait_hol/main.cpp).
+category: wait_hol
+defaults:
+  tier: smoke
+  touches: [hw/rtl/core, sim/simx/core.cpp, sim/simx/sfu_unit.cpp, sim/simx/lsu_unit.cpp,
+            sim/simx/wctl_unit.cpp, sim/simx/dlmem, hw/rtl/dlmem, tests/regression/wait_hol,
+            tests/regression/release_wait]
+  configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+tests:
+  - id: own-warp-only
+    app: wait_hol
+    drivers: [simx, rtlsim]
+    shape: {warps: 4, threads: 32, l2cache: true}
+  - id: own-warp-only-lsu16
+    app: wait_hol
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
+    shape: {warps: 4, threads: 32, l2cache: true}
+  # The other half of the rule: they do wait for every older load and atomic.
+  - id: older-accesses
+    app: release_wait
+    drivers: [simx, rtlsim]
+    shape: {warps: 4, threads: 32, l2cache: true}
+  - id: older-accesses-lsu16
+    app: release_wait
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_NUM_LSU_LANES=16"
+    shape: {warps: 4, threads: 32, l2cache: true}

@@ -91,7 +91,9 @@ Operands::Operands(const SimContext &ctx, const char* name, Core* core)
     , Input(this)
     , Output(this)
     , core_(core)
-    , opc_units_(VX_CFG_NUM_OPCS) {
+    , opc_units_(VX_CFG_NUM_OPCS)
+    , merge_arb_(ArbiterType::RoundRobin, 1u << log2ceil(VX_CFG_NUM_OPCS))
+    , seq_opc_((uint32_t)FUType::Count, -1) {
   static_assert(VX_CFG_NUM_OPCS <= PER_ISSUE_WARPS, "invalid VX_CFG_NUM_OPCS value");
   char sname[100];
 
@@ -107,14 +109,7 @@ Operands::Operands(const SimContext &ctx, const char* name, Core* core)
     opc_units_.at(i) = SimPlatform::instance().create_object<OpcUnit>(sname, per_opc_warps, num_threads);
   }
 
-  if (VX_CFG_NUM_OPCS >= 2) {
-    snprintf(sname, 100, "%s-rsp_arb", name);
-    rsp_arb_ = TraceArbiter::Create(sname, ArbiterType::RoundRobin, VX_CFG_NUM_OPCS, 1);
-    for (uint32_t i = 0; i < VX_CFG_NUM_OPCS; ++i) {
-      opc_units_.at(i)->Output.bind(&rsp_arb_->Inputs.at(i));
-    }
-    rsp_arb_->Outputs.at(0).bind(&this->Output);
-  } else {
+  if (VX_CFG_NUM_OPCS < 2) {
     // pass-thru
     this->Input.bind(&opc_units_.at(0)->Input);
     opc_units_.at(0)->Output.bind(&this->Output);
@@ -126,14 +121,42 @@ Operands::~Operands() {
 }
 
 void Operands::on_reset() {
-  //--
+  merge_arb_.reset();
+  collecting_ = 0;
+  std::fill(seq_opc_.begin(), seq_opc_.end(), -1);
 }
 
 void Operands::on_tick() {
   // pass-thru with a single collector: the input is bound to it
-  if (VX_CFG_NUM_OPCS < 2 || Input.size() == 0) {
+  if (VX_CFG_NUM_OPCS < 2 || (collecting_ == 0 && Input.size() == 0)) {
     this->tick_sleep();
     return;
+  }
+
+  // Merge the collectors. Warps leave their collectors out of issue order, so
+  // a unit takes a uop sequence from one collector until its last uop has
+  // passed. The other units stay open to the other collectors.
+  BitVector<> requests(1u << log2ceil(VX_CFG_NUM_OPCS));
+  for (uint32_t i = 0; i < VX_CFG_NUM_OPCS; ++i) {
+    auto& collected = opc_units_.at(i)->Output;
+    if (collected.empty())
+      continue;
+    int owner = seq_opc_.at((uint32_t)collected.peek()->fu_type);
+    requests.set(i, owner < 0 || owner == (int)i);
+  }
+  if (requests.any()) {
+    uint32_t i = merge_arb_.grant(requests);
+    auto& collected = opc_units_.at(i)->Output;
+    auto trace = collected.peek();
+    if (this->Output.try_send(trace, (VX_CFG_NUM_OPCS > 2) ? 1 : 0)) {
+      bool first = trace->instr_ptr->get_fu_lock();
+      bool last = trace->instr_ptr->get_fu_unlock();
+      if (first != last) {
+        seq_opc_.at((uint32_t)trace->fu_type) = first ? (int)i : -1;
+      }
+      collected.pop();
+      --collecting_;
+    }
   }
 
   // process requests
@@ -142,6 +165,7 @@ void Operands::on_tick() {
   auto trace = this->Input.peek();
   if (opc_units_.at(wid_to_opc_idx(trace->wid))->Input.try_send(trace)) {
     Input.pop();
+    ++collecting_;
   }
 }
 

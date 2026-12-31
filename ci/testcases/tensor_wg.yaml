@@ -745,3 +745,355 @@ tests:
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-l 128 -t f16f32 -n 64 -c 2 -r 2"
+# Operand fetch on the H100 SM path. -s: the steady rate of back-to-back
+# wgmmas on prebuilt descriptors at five warp skews has a limit; -e (implied):
+# the tensor unit reads exactly the shared-memory rows the operands need. The
+# others check formats, layouts and several warpgroups on the shared B buffer.
+- id: org-wgmma_h100-rate-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: &org_fetch_touches [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core, hw/rtl/mem, hw/rtl/tcu, sim/simx/core.cpp,
+            sim/simx/mem, sim/simx/tcu, sw/common/tcu_desc_ref.h, tests/regression/wgmma_h100]
+  args: "-l 128 -t f16f32 -n 64 -s 135"
+- id: org-wgmma_h100-rate-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 128 -t f16f16 -n 128 -s 200"
+- id: org-wgmma_h100-rows-sw64-e4m3
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 64 -t e4m3f32 -n 64 -c 2 -r 2 -e"
+- id: org-wgmma_h100-rows-sw32-bf16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 32 -a mn -t bf16f32 -n 32 -c 2 -r 2 -e"
+- id: org-wgmma_h100-rows-none-mn-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l none -a mn -b k -t f16f16 -n 128 -c 2 -r 2 -e"
+- id: org-wgmma_h100-rows-sw128-e5m2
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 128 -t e5m2f32 -n 16 -c 2 -r 2 -e"
+- id: org-wgmma_h100-rows-hi64k
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 64 -o -a mn -b mn -t f16f32 -n 64 -c 6 -r 2 -e"
+- id: org-wgmma_h100-m2-tma-mn
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *org_fetch_touches
+  args: "-m 2 -g tma -l 128 -a mn -t f16f16 -n 128 -c 2 -r 2"
+- id: org-wgmma_h100-ring
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *org_fetch_touches
+  args: "-R -k 20000 -l 128 -t f16f32 -n 64 -c 6 -r 2"
+- id: org-wgmma_h100-w4
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 16, threads: 32, l2cache: true}
+  touches: *org_fetch_touches
+  args: "-l 128 -w 4 -t f16f32 -n 64 -c 2 -r 2"
+- id: org-wgmma_h100-w6-distinct-a
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 32, threads: 32, l2cache: true}
+  touches: *org_fetch_touches
+  args: "-l 128 -w 6 -A -t e4m3f32 -n 64 -c 2 -r 2"
+# wgmma_chk: random legal programs on the shared B buffer of the operand fetch.
+# Every accumulator bit is compared with the test's own fixed-point reference and
+# with the golden. The warps of a warpgroup reach their wgmma at different times
+# and different warpgroups interleave, so a hang is a failure here as well.
+# -m rate: the limits are the design's. -m stress -L: no access of another warp
+# may wait longer than two tiles (2 x 135 cycles) and its own path. random
+# mix runs on SimX only: bulk loads next to bulk stores stop the RTL, with the
+# operand buffers before the shared fetch engine too.
+- id: org-wgmma_chk-rand
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: &chk_touches [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core, hw/rtl/mem, hw/rtl/tcu, sim/simx/core.cpp,
+            sim/simx/sfu_unit.cpp, sim/simx/mem, sim/simx/tcu, sw/common/tcu_desc_ref.h,
+            sw/common/tcu_fedp_ref.h, tests/regression/wgmma_chk]
+  args: "-m rand -r 3 -c 8"
+- id: org-wgmma_chk-cross-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m cross -r 4 -c 6 -t f16f16 -n 128 -s 5"
+- id: org-wgmma_chk-late
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m late -c 2 -t f16f32 -n 64"
+- id: org-wgmma_chk-turns-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m turns -g 2 -r 4 -c 8 -t f16f32 -n 64"
+- id: org-wgmma_chk-turns-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m turns -g 2 -r 4 -c 8 -t f16f16 -n 128"
+- id: org-wgmma_chk-mix
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m mix -r 2 -c 8 -t f16f32 -n 64"
+- id: org-wgmma_chk-mix-tma
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m mix -x tma -r 1 -c 6 -t f16f32 -n 64"
+- id: org-wgmma_chk-mix-f16f16
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m mix -r 2 -c 8 -t f16f16 -n 128 -s 2"
+- id: org-wgmma_chk-stress
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m stress -g 1 -r 1 -t f16f32 -n 64 -x lsh,ssh,ash -c 18 -L 400"
+- id: org-wgmma_chk-exit
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m exit -B 6 -S 0xC000 -r 4 -c 6"
+- id: org-wgmma_chk-rate-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m rate -w 4 -g 1 -r 12 -t f16f32 -n 64 -L 135"
+- id: org-wgmma_chk-rate-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m rate -w 4 -g 1 -r 12 -t f16f16 -n 128 -L 200"
+- id: org-wgmma_chk-rand-w32
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  tier: nightly
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 32, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m rand -w 32 -g 6 -r 4 -c 6"
+- id: org-wgmma_chk-rand-w64
+  via: blackbox
+  drivers: [simx]
+  xlen: [64]
+  tier: nightly
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 64, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m rand -w 64 -g 6 -r 4 -c 6"
+# One warp of a warpgroup is thousands of cycles late with its wgmma, and what makes
+# it late waits for another warp: a barrier the other three are in (after a wgmma of
+# their own), an mbarrier another warpgroup releases after its wgmma, the shared
+# special-function unit. The tensor unit must give the pieces it holds for the late
+# warp to the wgmmas that wait.
+- id: wgmma_h100-late-bar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: &late_w8 {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: &late_touches [hw/rtl/tcu, sim/simx/tcu, hw/rtl/core, sim/simx/core.cpp, sim/simx/sfu_unit.cpp,
+            sim/simx/lsu_unit.cpp, tests/regression/wgmma_h100, tests/regression/wgmma_rand]
+  args: "-l 128 -t f16f32 -n 64 -c 2 -r 1 -H bar -w 1 -k 3000"
+- id: wgmma_h100-late-mbar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-l 128 -t f16f32 -n 64 -c 2 -r 1 -H mbar -w 2 -k 3000"
+- id: wgmma_h100-late-sfu
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-l 128 -t f16f32 -n 64 -c 2 -r 1 -H sfu -w 1 -k 3000"
+# Random programs around the wgmmas (wgmma_rand/main.cpp): barriers, mbarrier waits,
+# fences and loads that miss before and between the wgmmas of the four warps. Seeds
+# 3 and 5 of sync, the cross and the mix cases stopped for ever when a barrier waited
+# at the head of the shared special-function unit.
+- id: wgmma_rand-sync-s3
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m sync -r 1 -c 10 -s 3"
+- id: wgmma_rand-sync-s5
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m sync -r 1 -c 10 -s 5"
+- id: wgmma_rand-rand
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m rand -r 2 -c 8"
+- id: wgmma_rand-cross
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m cross -r 4 -c 6 -t f16f16 -n 128 -s 5"
+- id: wgmma_rand-mix
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m mix -x nobst -r 2 -c 8 -t f16f32 -n 64"
+- id: wgmma_rand-mix-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m mix -x nobst -r 2 -c 8 -t f16f16 -n 128 -s 2"
+# Bulk loads of some warps beside bulk stores of others, around the wgmmas. Red on RTL:
+# a copy never completes and the program does not end. The tensor unit has no part in
+# it, the engine before the shared operand fetch stops the same way.
+- id: wgmma_rand-mix-copies
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_rand
+  configs: *h100_cfg
+  shape: *late_w8
+  touches: *late_touches
+  args: "-m mix -x tma,bst -r 1 -c 6 -t f16f32 -n 64"

@@ -70,7 +70,7 @@ module VX_tcu_core import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
                  ;
     wire wg_a_smem = execute_if.data.op_args.tcu.a_from_smem;
 
-    // A/B operand mux: tile buffer (smem) or register file. The
+    // A/B operand mux: shared memory (fetch engine) or register file. The
     // RF-side rs2_data is NUM_THREADS lanes wide; the WGMMA bbuf can be
     // wider (TCU_WG_RS2_WIDTH lanes). Pad/truncate to the wgmma width on
     // the false branch so both arms match TCU_WG_RS2_WIDTH * XLEN bits.

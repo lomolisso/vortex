@@ -6,7 +6,7 @@ include $(ROOT_DIR)/config.mk
 DLMEM_UNIT_DIRS := dlmem_noc cta_gang cluster_dispatch dlmem_xlate dlmem_ep lmem_switch mbar_waiters dxa_compl dxa_bulk cpa_unit bg_unit dxa_tmap dxa_tmap_core
 DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(DLMEM_UNIT_DIRS)))))
 # The H100 SM path's SimX twins (RV64), listed once their directory exists.
-H100_SM_UNIT_DIRS := smem_bank l1_sector sm_port
+H100_SM_UNIT_DIRS := smem_bank l1_sector sm_port tcu_fetch issue_order
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
 
 # The DRAM path: the golden map at both XLENs; DramSim's H100 model needs XLEN 64.

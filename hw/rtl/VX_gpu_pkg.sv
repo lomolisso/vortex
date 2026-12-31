@@ -793,6 +793,34 @@ package VX_gpu_pkg;
             || (op == INST_SFU_WSYNC);
     endfunction
 
+    // What is left of a warp's older instructions, for the instructions that
+    // wait for them. The wait is at issue, where it holds up its own warp only.
+    typedef struct packed {
+        logic idle;     // all of them have committed
+        logic lsu;      // those of the LSU have
+        logic mem;      // the writes have left the LSU, every shared access is performed
+        logic clean;    // no global write since the last fence that drained them
+        logic mmu;      // no translation in flight
+        logic copies;   // no cp.async copy or arrive, no bulk source read
+    } warp_drain_t;
+
+    // A barrier's arrival counts, and a warp exits, only behind the warp's own
+    // work. TMC waits whatever its mask, which is a register value.
+    function automatic logic inst_sfu_drained(input logic [INST_SFU_BITS-1:0] op, input warp_drain_t left);
+        case (op)
+            INST_SFU_WSYNC: return left.idle;
+            INST_SFU_BAR:   return left.idle && left.mem && left.mmu;
+            INST_SFU_TMC:   return left.idle && left.mem && left.mmu && left.copies;
+            default:        return 1'b1;
+        endcase
+    endfunction
+
+    // A fence or release orders the warp's earlier accesses, not its other work:
+    // a stage is released while a wgmma of the warp still runs.
+    function automatic logic inst_lsu_drained(input logic [INST_LSU_BITS-1:0] op, input logic is_release, input warp_drain_t left);
+        return ~(inst_lsu_is_fence(op) || is_release) || (left.lsu && left.mem);
+    endfunction
+
     function automatic logic inst_sfu_is_csr(input logic [INST_SFU_BITS-1:0] op);
         return (op >= 6 && op <= 8);
     endfunction
@@ -1452,6 +1480,8 @@ package VX_gpu_pkg;
         logic [NUM_REGS_BITS-1:0]   rs1;
         logic [NUM_REGS_BITS-1:0]   rs2;
         logic [NUM_REGS_BITS-1:0]   rs3;
+        logic                       fu_lock;
+        logic                       fu_unlock;
     } scoreboard_t;
 
     typedef struct packed {
@@ -1468,6 +1498,8 @@ package VX_gpu_pkg;
         logic [NUM_XREGS-1:0]               wr_xregs;
         logic [NUM_REGS_BITS-1:0]           rd;
         logic [BYTESEL_BITS-1:0]            bytesel;
+        logic                               fu_lock;
+        logic                               fu_unlock;
         logic [`VX_CFG_SIMD_WIDTH-1:0][`VX_CFG_XLEN-1:0]  rs1_data;
         logic [`VX_CFG_SIMD_WIDTH-1:0][`VX_CFG_XLEN-1:0]  rs2_data;
         logic [`VX_CFG_SIMD_WIDTH-1:0][`VX_CFG_XLEN-1:0]  rs3_data;
@@ -1586,11 +1618,11 @@ package VX_gpu_pkg;
 
 `ifdef VX_CFG_EXT_TCU_ENABLE
     typedef struct packed {
-        logic [PERF_CTR_BITS-1:0] lmem_reads;        // LMEM read transactions issued by tile buffer
-        logic [PERF_CTR_BITS-1:0] tbuf_cache_hits;   // B tile reuse hits from tile buffer cache
-        logic [PERF_CTR_BITS-1:0] wgmma_stalls;      // cycles: WGMMA valid but stalled (tbuf or mdata)
+        logic [PERF_CTR_BITS-1:0] lmem_reads;        // LMEM read transactions of the operand fetch
+        logic [PERF_CTR_BITS-1:0] tbuf_cache_hits;   // B pieces a warp found already fetched
+        logic [PERF_CTR_BITS-1:0] wgmma_stalls;      // cycles: WGMMA valid but stalled (operand or mdata)
         logic [PERF_CTR_BITS-1:0] wgmma_instrs;      // WGMMA µops executed
-        logic [PERF_CTR_BITS-1:0] tbuf_stalls;         // cycles: WGMMA valid but stalled (uop cannot enter TCU core because tbuf data not ready)
+        logic [PERF_CTR_BITS-1:0] tbuf_stalls;         // cycles: WGMMA valid but stalled (uop cannot enter TCU core because operand not ready)
     } tcu_perf_t;
 `endif
 
@@ -1737,7 +1769,6 @@ package VX_gpu_pkg;
     // The LSU slice's client tag over VX_lsu_sched_if: what a response needs to retire, and the
     // request flags the DLMEM translation stage reads on the way to the scheduler.
     typedef struct packed {
-        logic gload;
         logic tw;
         logic cpa_copy;
         logic aq;
@@ -1812,15 +1843,6 @@ package VX_gpu_pkg;
     localparam DXA_LMEM_TAG_W = DXA_LMEM_ENGINE_TAG_W + NC_BITS;
     localparam DXA_LMEM_OUT_TAG_W = DXA_LMEM_TAG_W + `ARB_SEL_BITS(`VX_CFG_NUM_DXA_CORES, 1);
 
-    // TCU lmem tag and attr widths for DMA arb.
-    // Masters into the TCU LMEM port: BLOCK_SIZE abufs + 1 shared bbuf.
-    // (Sparse metadata does not fetch from LMEM — it preloads into the
-    // VX_tcu_sp_meta SRAM via TCU_LD ahead of the MMA dispatch.)
-    localparam TCU_LMEM_ATTR_W = 1;
-    localparam TCU_LMEM_BLK_TAG_W = UUID_WIDTH + 1;
-    localparam TCU_LMEM_NUM_MASTERS = `VX_CFG_NUM_TCU_BLOCKS + 1;
-    localparam TCU_LMEM_TAG_W = TCU_LMEM_BLK_TAG_W + `ARB_SEL_BITS(TCU_LMEM_NUM_MASTERS, 1);
-
     // LMEM DMA port parameters. (The raster FWD needs no LMEM DMA agent —
     // the raster stamp rides the launch itself.)
     localparam LMEM_DMA_EN         = (`VX_CFG_EXT_DXA_ENABLED + `VX_CFG_EXT_TCU_ENABLED) != 0;
@@ -1850,6 +1872,9 @@ package VX_gpu_pkg;
     localparam SM_SRAM_ROWS            = `VX_CFG_SM_SRAM_BYTES / SM_SRAM_ROW_BYTES;
     localparam SM_SRAM_ROW_W           = `CLOG2(SM_SRAM_ROWS);
     localparam SM_SRAM_BOFF_W          = `CLOG2(SM_SRAM_ROW_BYTES);
+    // The columns of a row that a row read addresses separately: a swizzle's unit.
+    localparam SM_SRAM_COL_BYTES       = 16;
+    localparam SM_SRAM_ROW_COLS        = `UP(SM_SRAM_ROW_BYTES / SM_SRAM_COL_BYTES);
     localparam L1_RESERVE_ROWS         = `VX_CFG_L1_RESERVE_BYTES / SM_SRAM_ROW_BYTES;
     localparam L1_SLOT_W               = `CLOG2(`VX_CFG_L1_MAX_LINES);
     // The L1's miss-bus tag: {uuid, is_atomic, an entry id, a fence's lane, or an atomic lane's {LSU block + tag, word in the line, lane}}.
@@ -1957,18 +1982,9 @@ package VX_gpu_pkg;
         logic [`VX_CFG_NUM_LSU_LANES-1:0]      mask;
         logic [`VX_CFG_NUM_LSU_LANES-1:0][SM_SRAM_LANE_DATA_W-1:0] data;
     } sm_sram_rsp_t;
-    localparam LMEM_DMA_ATTR_W     = `MAX(DXA_LMEM_ATTR_W, TCU_LMEM_ATTR_W);
-    localparam LMEM_DMA_DXA_IDX    = 0;
-    localparam LMEM_DMA_TCU_IDX    = LMEM_DMA_DXA_IDX + `VX_CFG_EXT_DXA_ENABLED;
-`ifdef VX_CFG_EXT_DXA_ENABLE
-    // Row flits of remote DXA copies, from the DLMEM ingress, last in priority.
-    localparam LMEM_DMA_ROW_IDX    = LMEM_DMA_TCU_IDX + `VX_CFG_EXT_TCU_ENABLED;
-    localparam LMEM_DMA_INPUTS     = LMEM_DMA_ROW_IDX + 1;
-`else
-    localparam LMEM_DMA_INPUTS     = `VX_CFG_EXT_DXA_ENABLED + `VX_CFG_EXT_TCU_ENABLED;
-`endif
-    localparam LMEM_DMA_IN_TAG_MAX = `MAX(DXA_LMEM_OUT_TAG_W, TCU_LMEM_TAG_W);
-    localparam LMEM_DMA_TAG_WIDTH  = LMEM_DMA_IN_TAG_MAX + `ARB_SEL_BITS(LMEM_DMA_INPUTS, 1);
+    // A tensor row read's tag: {B, the column of each 16-byte chunk, block, buffer} (VX_tcu_fetch).
+    localparam TCU_FETCH_B_PIECES  = 16;
+    localparam TCU_ROW_TAG_W       = 1 + 8 * `CLOG2(SM_SRAM_ROW_COLS) + `CLOG2(`VX_CFG_NUM_TCU_BLOCKS) + `CLOG2(TCU_FETCH_B_PIECES);
 
     ////////////////////////// Icache Parameters //////////////////////////////
 

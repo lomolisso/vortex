@@ -20,6 +20,7 @@
 #include "instr.h"
 #include "VX_config.h"
 #include <deque>
+#include <unordered_map>
 #include "cpa_unit.h"
 
 namespace vortex {
@@ -75,6 +76,11 @@ public:
 	LsuUnit(const SimContext& ctx, const char* name, Core*);
 	~LsuUnit();
 
+	// A CTA fence of the warp has global writes to drain.
+	bool warp_dirty(uint32_t wid) const {
+		return gdirty_.at(wid);
+	}
+
 	// Per-block requests and fences toward the aperture translation stage.
 	std::vector<SimChannel<LsuReq>> XlateReqOut;
 
@@ -110,9 +116,6 @@ private:
 	void process_pfence_rsp(uint32_t b);
 public:
 #endif
-
-	// Returns true when all LSU blocks have no in-flight requests.
-	bool drained() const;
 
 protected:
 	void on_reset() override;
@@ -186,6 +189,10 @@ private:
 	// commit_group, wait_group and the arrive: no memory access, retired at issue.
 	void process_cpa_ctrl(uint32_t b, instr_trace_t* trace);
 
+	// A split instruction ends with its last answered packet, whichever that is:
+	// returns the trace to commit for this packet, with its eop set accordingly.
+	instr_trace_t* end_packet(instr_trace_t* trace);
+
 	// Called for every result beat sent to Outputs[b].
 	void mark_unlock(uint32_t b, instr_trace_t* beat, bool is_final);
 
@@ -215,7 +222,6 @@ private:
 		bool        is_tcu     = false;
 		uint32_t    client_tag = 0;
 		bool        is_fence   = false;
-		bool        gload      = false;  // a global read packet, counted in gload_
 	};
 
 	// Per-block LSU state. Each member is a named hardware sub-block.
@@ -243,6 +249,16 @@ private:
 
 	std::array<lsu_state_t, VX_CFG_NUM_LSU_BLOCKS> states_;
 	uint64_t pending_loads_;
+
+	// Split loads and atomics with packets still to answer, by issue_id. The core
+	// tracks an instruction by its eop packet's trace, kept here if answered early.
+	struct split_t {
+		uint32_t       done = 0;
+		instr_trace_t* eop = nullptr;
+	};
+	std::unordered_map<uint64_t, split_t> splits_;
+	// Load and atomic packets of each warp not fully answered.
+	std::vector<uint32_t> warp_reads_;
 
 	// Packets of each warp's acquire AMO answered so far; a warp has at most one,
 	// since it stays stalled until the last is released.
@@ -272,15 +288,8 @@ private:
 	bool pending_full(uint32_t b) const {
 		return states_.at(b).pending_reqs.size() + cpa_reads_.at(b) >= VX_CFG_LSU_PENDING_SIZE;
 	}
-	// Per warp: a global write was sent since its last fence answered, and its
-	// global read packets (loads, LR, AMOs) still waiting for their response.
-	// Both are registers: a CFENCE sees this cycle's updates the next cycle.
-	// The RTL counter's range: every packet the warp's slice can hold, all in flight.
-	static constexpr uint32_t GLOAD_MAX = (1u << (log2ceil(VX_CFG_LSU_QUEUE_IN_SIZE + VX_CFG_LSU_PENDING_SIZE + 3)
-	                                             + log2ceil(VX_CFG_NUM_THREADS / VX_CFG_NUM_LSU_LANES))) - 1;
+	// Per warp: a global store was sent since its last fence answered.
 	std::vector<bool>     gdirty_;
-	std::vector<uint32_t> gload_;
-	std::vector<uint32_t> gload_dec_;
 };
 
 }

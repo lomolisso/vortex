@@ -47,6 +47,8 @@ module VX_execute import VX_gpu_pkg::*; #(
     // Per LSU block, the cp.async unit's local-memory port and wait_group release.
     VX_lsu_mem_if.master      cpa_lmem_if [`VX_CFG_NUM_LSU_BLOCKS],
     VX_sched_unlock_if.master cpa_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
+    // Per LSU block and warp, a CTA fence has global writes to drain.
+    output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] lsu_warp_dirty,
     // Per LSU block and warp, no cp.async work left in the block's unit.
     output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] cpa_idle,
 
@@ -72,6 +74,12 @@ module VX_execute import VX_gpu_pkg::*; #(
 `ifdef VX_CFG_EXT_TCU_ENABLE
     // each warp's CTA rank agrees with its warp id mod 4
     input wire [`VX_CFG_NUM_WARPS-1:0]               tcu_wg_rank_ok,
+    // a CTA starts on this warp
+    input wire                                       tcu_start_valid,
+    input wire [NW_WIDTH-1:0]                        tcu_start_wid,
+    // tensor micro-ops that leave issue
+    input wire [`VX_CFG_ISSUE_WIDTH-1:0]             tcu_issue_valid,
+    input wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0] tcu_issue_wid,
 `endif
     // bulk_group operation progress from the socket DXA, and the waits' releases
     input wire                                       dxa_bg_compl_valid,
@@ -101,8 +109,8 @@ module VX_execute import VX_gpu_pkg::*; #(
     VX_warp_ctl_if.master   warp_ctl_if,
 
 `ifdef VX_CFG_EXT_TCU_ENABLE
-    // TCU tile-buffer local-memory read port
-    VX_mem_bus_if.master    tcu_lmem_if,
+    // Tensor operand reads of the shared memory
+    VX_sm_row_rd_if.master  tcu_row_if,
 `endif
 
     // DCR-CSR interface
@@ -135,6 +143,7 @@ module VX_execute import VX_gpu_pkg::*; #(
         .dispatch_if         (dispatch_if[EX_LSU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .commit_if           (commit_if[EX_LSU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .active_warps        (sched_csr_if.active_warps),
+        .warp_dirty          (lsu_warp_dirty),
         .per_block_unlock_if (lsu_unlock_if),
         .mbar_retire_valid   (mbar_retire_valid),
         .mbar_retire_wid     (mbar_retire_wid),
@@ -169,9 +178,13 @@ module VX_execute import VX_gpu_pkg::*; #(
     `ifdef PERF_ENABLE
         .tcu_perf       (tcu_perf),
     `endif
-        .tcu_lmem_if    (tcu_lmem_if),
+        .tcu_row_if     (tcu_row_if),
         .tcu_slot_base  (tcu_slot_base),
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
+        .tcu_start_valid (tcu_start_valid),
+        .tcu_start_wid  (tcu_start_wid),
+        .tcu_issue_valid (tcu_issue_valid),
+        .tcu_issue_wid  (tcu_issue_wid),
         .unlock_if      (tcu_unlock_if),
         .dispatch_if    (dispatch_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH]),
         .commit_if      (commit_if[EX_TCU * `VX_CFG_ISSUE_WIDTH +: `VX_CFG_ISSUE_WIDTH])

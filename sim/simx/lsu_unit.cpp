@@ -138,16 +138,6 @@ SimChannel<LsuReq>& LsuUnit::req_out(uint32_t b) {
 	return XlateReqOut.at(b);
 }
 
-// Returns true when all blocks' input queues are empty and no reads are outstanding.
-bool LsuUnit::drained() const {
-	for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
-		if (!Inputs.at(b).empty()) return false;
-		if (!states_.at(b).req_queue.empty()) return false;
-		if (!states_.at(b).pending_reqs.empty()) return false;
-	}
-	return true;
-}
-
 void LsuUnit::on_reset() {
 	for (auto& state : states_) {
 		state.reset();
@@ -168,8 +158,33 @@ void LsuUnit::on_reset() {
 		cpa_read_lanes_.at(b).assign(CpaUnit::SLOTS * CpaUnit::NUM_PIDS, 0);
 	}
 	gdirty_.assign(VX_CFG_NUM_WARPS, false);
-	gload_.assign(VX_CFG_NUM_WARPS, 0);
-	gload_dec_.assign(VX_CFG_NUM_WARPS, 0);
+	splits_.clear();
+	warp_reads_.assign(VX_CFG_NUM_WARPS, 0);
+}
+
+instr_trace_t* LsuUnit::end_packet(instr_trace_t* trace) {
+	if (trace->num_pkts == 1)
+		return trace;
+	auto& split = splits_[trace->issue_id];
+	if (++split.done < trace->num_pkts) {
+		if (!trace->eop)
+			return trace;
+		split.eop = trace;
+		auto beat = new (core_->trace_pool().allocate(1)) instr_trace_t(*trace);
+		beat->eop = false;
+		return beat;
+	}
+	auto last = trace;
+	if (!trace->eop) {
+		last = split.eop;
+		last->~instr_trace_t();
+		new (last) instr_trace_t(*trace);
+		last->eop = true;
+		trace->~instr_trace_t();
+		core_->trace_pool().deallocate(trace, 1);
+	}
+	splits_.erase(last->issue_id);
+	return last;
 }
 
 bool LsuUnit::is_acquire_amo(const instr_trace_t* trace) {
@@ -650,16 +665,19 @@ void LsuUnit::process_response_step(uint32_t b) {
 	}
 	entry.count -= lsu_rsp.mask.count(); // track remaining
 	bool is_final = (entry.count == 0);
-	if (is_final && entry.gload) {
-		++gload_dec_.at(trace->wid);
-	}
 	if (is_final && is_fence) {
 		gdirty_.at(trace->wid) = false;
 	}
 	if (is_final) {
 		state.pending_reqs.release(lsu_rsp.tag);
 	}
+	if (is_final && !is_fence) {
+		--warp_reads_.at(trace->wid);
+	}
 	if (is_final && entry.eop) {
+		if (!is_fence) {
+			trace = this->end_packet(trace);
+		}
 		// Load writeback crosses one more registered stage than the
 		// direct-commit path before reaching the commit arbiter.
 		output.send(trace, 2);
@@ -731,6 +749,8 @@ void LsuUnit::issue_fence(uint32_t b, instr_trace_t* trace) {
 	auto& state = states_.at(b);
 	if (state.pending_reqs.full() || this->req_out(b).full())
 		return; // stall
+	__assert(core_->mem_drained(trace->wid) && warp_reads_.at(trace->wid) == 0,
+	         "fence ahead of its warp's accesses: " << *trace);
 
 	LsuReq lsu_req(VX_CFG_NUM_LSU_LANES);
 	lsu_req.op = MemOp::FLUSH;
@@ -789,18 +809,13 @@ bool LsuUnit::lane_is_global(uint64_t addr) {
 	return (addr >> wl) != (uint64_t(VX_MEM_DLMEM_BASE_ADDR) >> wl);
 }
 
-// Every packet waits until the warp's global reads are answered. The last
-// packet then sends a CTA fence token if the warp wrote globally since its
-// last fence; any other packet retires without a request, like a store.
+// The warp's reads were answered before the fence issued. The last packet
+// sends a CTA fence token if the warp wrote globally since its last fence;
+// any other packet retires without a request, like a store.
 void LsuUnit::process_cfence(uint32_t b, instr_trace_t* trace) {
 	auto& state = states_.at(b);
-	if (gload_.at(trace->wid) != 0) {
-		if (!trace->log_once(true)) {
-			DT(4, this->name() << " cfence-wait: gload=" << gload_.at(trace->wid) << ", " << *trace);
-		}
-		return;
-	}
-	trace->log_once(false);
+	__assert(core_->mem_drained(trace->wid) && warp_reads_.at(trace->wid) == 0,
+	         "fence ahead of its warp's accesses: " << *trace);
 	if (trace->eop && gdirty_.at(trace->wid)) {
 		this->issue_fence(b, trace);
 		return;
@@ -1003,13 +1018,10 @@ void LsuUnit::process_request_step(uint32_t b) {
 		for (uint32_t i = 0; i < VX_CFG_NUM_LSU_LANES; ++i) {
 			has_global |= lsu_req.mask.test(i) && lane_is_global(lsu_req.addrs.at(i));
 		}
-		if (has_global && (is_write || (is_amo && *amo_tag != AmoType::LR))) {
+		// Atomics are answered from where they are performed: the wait for the
+		// answer already orders them.
+		if (has_global && is_write) {
 			gdirty_.at(trace->wid) = true;
-		}
-		const bool req_gload = has_global && (!is_write || is_amo);
-		if (req_gload) {
-			__assert(gload_.at(trace->wid) < GLOAD_MAX, "global load counter overflow, wid=" << trace->wid);
-			++gload_.at(trace->wid);
 		}
 
 		uint32_t tag = 0;
@@ -1027,8 +1039,8 @@ void LsuUnit::process_request_step(uint32_t b) {
 				entry_args = std::get<IntrLsuArgs>(trace->instr_ptr->get_args());
 			}
 			pending_req_t entry{trace, count, is_eop, std::move(lane_entries), entry_args, true};
-			entry.gload = req_gload;
 			tag = state.pending_reqs.allocate(std::move(entry));
+			++warp_reads_.at(trace->wid);
 		}
 		lsu_req.tag  = tag;
 		lsu_req.cid  = trace->cid;
@@ -1076,15 +1088,9 @@ void LsuUnit::on_tick() {
 		for (uint32_t w = 0; w < VX_CFG_NUM_WARPS; ++w) {
 			if (!spawned.test(w))
 				continue;
-			__assert(gload_.at(w) == 0, "global loads in flight at warp spawn, wid=" << w);
 			gdirty_.at(w) = false;
 		}
 		SpawnIn.pop();
-	}
-	for (uint32_t w = 0; w < VX_CFG_NUM_WARPS; ++w) {
-		__assert(gload_.at(w) >= gload_dec_.at(w), "global load counter underflow, wid=" << w);
-		gload_.at(w) -= gload_dec_.at(w);
-		gload_dec_.at(w) = 0;
 	}
 }
 

@@ -45,8 +45,6 @@ RULES = [(re.compile(p), *rest) for p, *rest in [
     (CORE + r".*\.g_bank\[(?P<b>\d+)\]\.g_tm\[(?P<m>\d+)\]\.tag_ram$", "l1 tags", AT_CORE, "b * (m_max + 1) + m"),
     (CORE + r".*\.g_bank\[(?P<b>\d+)\]\.g_vm\[(?P<m>\d+)\]\.valid_ram$", "l1 valid", AT_CORE, "b * (m_max + 1) + m"),
     (CORE + r".*\.g_banks\[(?P<b>\d+)\]\.bank_ram$", "sm array", AT_CORE, "b"),
-    (CORE + r".*\.g_abufs\[(?P<b>\d+)\]\..*storage_ram$", "tensor buffer A", AT_CORE, "b"),
-    (CORE + r".*bbuf\..*storage_ram$", "tensor buffer B", AT_CORE, None),
 ]]
 
 

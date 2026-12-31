@@ -82,6 +82,13 @@ enum EvType : uint32_t {
 // writes of LSU block 0, and two one-lane atomic clients (AMO_DXA, AMO_DSMEM).
 constexpr uint32_t ROW_RD_CLIENTS = 3;
 constexpr uint32_t AMO1_CLIENTS   = 2;
+// A row read gives a row per 16-byte column. The tensor unit's reads use it
+// (swizzled operands), the others name one row.
+constexpr uint32_t ROW_COL_BYTES  = 16;
+constexpr uint32_t ROW_COLS       = std::max<uint32_t>(VX_CFG_SM_DATAPATH_BYTES / ROW_COL_BYTES, 1);
+constexpr uint32_t col_row(uint32_t client, uint32_t row, uint32_t col) {
+  return client == RD_TCU ? row ^ col : row;
+}
 // VX_gpu_pkg's SM_SRAM_AMO_STAGES: an AMO read grant's write-back cycle.
 constexpr uint32_t AMO_WB_DELAY   = 2;
 

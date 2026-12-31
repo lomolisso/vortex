@@ -30,6 +30,8 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
 
     // The scheduler's active warps, whose activations reset the slices' per-warp release state.
     input wire [`VX_CFG_NUM_WARPS-1:0] active_warps,
+    // Per block and warp, a CTA fence has global writes to drain.
+    output wire [`VX_CFG_NUM_LSU_BLOCKS-1:0][`VX_CFG_NUM_WARPS-1:0] warp_dirty,
     // Per-block release of warps stalled by an acquire AMO.
     VX_sched_unlock_if.master per_block_unlock_if [`VX_CFG_NUM_LSU_BLOCKS],
     // Per block, the retire of an mbarrier try_wait.
@@ -90,6 +92,7 @@ module VX_lsu_unit import VX_gpu_pkg::*; #(
             .execute_if       (per_block_execute_if[block_idx]),
             .result_if        (per_block_result_if[block_idx]),
             .warp_spawn       (warp_spawn),
+            .warp_dirty       (warp_dirty[block_idx]),
             .sched_unlock_if  (per_block_unlock_if[block_idx]),
             .mbar_retire_valid(mbar_retire_valid[block_idx]),
             .mbar_retire_wid  (mbar_retire_wid[block_idx]),
