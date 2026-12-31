@@ -11,7 +11,9 @@
 //             visible.
 //   -t order: core 0 sends core 1 -n messages (default 32) of scattered stores
 //             behind a fence and a flag. Needs an L1 per core and a shared
-//             cache.
+//             cache. With -s <slices> every message goes to one slice of that
+//             cache, which the other cores keep busy with stores, and the
+//             flags to others.
 //   -x cluster: DLMEM. Clusters of -c blocks (default 2, DEFAULT policy, so
 //             on different cores) pass -n messages (default 16) in pairs
 //             through global memory with vx_fence_cluster(); the reader's L1
@@ -46,6 +48,7 @@ uint32_t count = 0;
 uint32_t mode = FENCE_MODE_VECADD;
 uint32_t budget = 20000;
 uint32_t cluster_k = 2;
+uint32_t slices = 1;
 bool cluster_parity = false;
 
 vx_device_h device = nullptr;
@@ -54,6 +57,7 @@ vx_buffer_h src1_buffer = nullptr;
 vx_buffer_h dst_buffer = nullptr;
 vx_buffer_h ctrl_buffer = nullptr;
 vx_buffer_h rec_buffer = nullptr;
+vx_buffer_h flood_buffer = nullptr;
 vx_queue_h  queue = nullptr;
 vx_module_h module_ = nullptr;
 vx_kernel_h kernel = nullptr;
@@ -63,12 +67,12 @@ static void show_usage() {
    std::cout << "Vortex Test." << std::endl;
    std::cout << "Usage: [-k: kernel] [-t vecadd|storm|order] [-n words (vecadd), timed iterations (storm) or messages (cluster)]"
              << " [-b storm fencer budget in cycles, default 20000]"
-             << " [-x cluster|cluster-parity] [-c cluster size, default 2] [-h: help]" << std::endl;
+             << " [-x cluster|cluster-parity] [-c cluster size, default 2] [-s slices (order), default 1] [-h: help]" << std::endl;
 }
 
 static void parse_args(int argc, char **argv) {
   int c;
-  while ((c = getopt(argc, argv, "n:k:t:b:x:c:h")) != -1) {
+  while ((c = getopt(argc, argv, "n:k:t:b:x:c:s:h")) != -1) {
     switch (c) {
     case 'n':
       count = atoi(optarg);
@@ -78,6 +82,9 @@ static void parse_args(int argc, char **argv) {
       break;
     case 'c':
       cluster_k = atoi(optarg);
+      break;
+    case 's':
+      slices = std::max(1, atoi(optarg));
       break;
     case 'x':
       mode = FENCE_MODE_CLUSTER;
@@ -123,6 +130,7 @@ void cleanup() {
     if (dst_buffer)  vx_buffer_release(dst_buffer);
     if (ctrl_buffer) vx_buffer_release(ctrl_buffer);
     if (rec_buffer)  vx_buffer_release(rec_buffer);
+    if (flood_buffer) vx_buffer_release(flood_buffer);
     if (kernel)  vx_kernel_release(kernel);
     if (module_) vx_module_release(module_);
     if (queue)   vx_queue_release(queue);
@@ -386,14 +394,18 @@ static int run_order(uint32_t num_cores, uint32_t num_warps, uint32_t num_thread
     return 1;
   }
   const uint32_t rounds = count ? count : 32;
+  const uint32_t lines  = order_lines(slices);
   const uint32_t total_threads = num_cores * num_warps * num_threads;
   kernel_arg.mode         = FENCE_MODE_ORDER;
   kernel_arg.storm_iters  = rounds;
   kernel_arg.storm_budget = 1u << 16;
 
-  // Offsets count from a 128-byte boundary.
-  std::vector<uint8_t>  h_data(rounds * ORDER_BYTES + 128, ORDER_FILL);
-  std::vector<uint32_t> h_flag(2 * STORM_LINE_WORDS + 32, 0);
+  kernel_arg.order_slices = slices;
+
+  // Offsets count from a multiple of all slices' lines.
+  const uint64_t align = uint64_t(slices) * ORDER_STRIDE;
+  std::vector<uint8_t>  h_data(uint64_t(rounds) * lines * ORDER_STRIDE * slices + align, ORDER_FILL);
+  std::vector<uint32_t> h_flag(3 * STORM_LINE_WORDS + align / sizeof(uint32_t), 0);
   std::vector<uint32_t> h_rec(total_threads * ORDER_REC_WORDS, 0);
   const uint64_t flag_size = h_flag.size() * sizeof(uint32_t);
   const uint64_t rec_size  = h_rec.size() * sizeof(uint32_t);
@@ -403,9 +415,15 @@ static int run_order(uint32_t num_cores, uint32_t num_warps, uint32_t num_thread
   RT_CHECK(vx_buffer_address(ctrl_buffer, &kernel_arg.ctrl_addr));
   RT_CHECK(vx_buffer_create(device, rec_size, VX_MEM_READ_WRITE, &rec_buffer));
   RT_CHECK(vx_buffer_address(rec_buffer, &kernel_arg.rec_addr));
-  const uint64_t shift = -kernel_arg.src0_addr & 127;
+  const auto to_boundary = [&](uint64_t addr) { return (align - addr % align) % align; };
+  const uint64_t shift = to_boundary(kernel_arg.src0_addr);
   kernel_arg.src0_addr += shift;
-  kernel_arg.ctrl_addr = (kernel_arg.ctrl_addr + 127) & ~uint64_t(127);
+  kernel_arg.ctrl_addr += to_boundary(kernel_arg.ctrl_addr);
+  if (slices > 1) {
+    RT_CHECK(vx_buffer_create(device, (ORDER_FLOOD_LINES + 1) * align, VX_MEM_READ_WRITE, &flood_buffer));
+    RT_CHECK(vx_buffer_address(flood_buffer, &kernel_arg.flood_addr));
+    kernel_arg.flood_addr += to_boundary(kernel_arg.flood_addr);
+  }
   RT_CHECK(vx_enqueue_write(queue, src0_buffer, 0, h_data.data(), h_data.size(), 0, nullptr, nullptr));
   RT_CHECK(vx_enqueue_write(queue, ctrl_buffer, 0, h_flag.data(), flag_size, 0, nullptr, nullptr));
   RT_CHECK(vx_enqueue_write(queue, rec_buffer, 0, h_rec.data(), rec_size, 0, nullptr, nullptr));
@@ -425,19 +443,19 @@ static int run_order(uint32_t num_cores, uint32_t num_warps, uint32_t num_thread
     stale    += r[ORDER_REC_STALE];
     timeouts += r[ORDER_REC_TIMEOUT];
     for (uint32_t m = 0; m < rounds; ++m) {
-      for (uint32_t i = 0; i < ORDER_LINES; ++i)
-        lost += (h_data[shift + order_offset(m, i, lane)] != order_value(m, i, lane));
+      for (uint32_t i = 0; i < lines; ++i)
+        lost += (h_data[shift + order_offset(m, i, lane, slices)] != order_value(m, i, lane));
     }
   }
   for (uint32_t m = 0; m < rounds; ++m) {
-    for (uint32_t i = 0; i < ORDER_LINES; ++i) {
+    for (uint32_t i = 0; i < lines; ++i) {
       for (uint32_t lane = 0; lane < num_threads; ++lane)
-        h_data[shift + order_offset(m, i, lane)] = ORDER_FILL;
+        h_data[shift + order_offset(m, i, lane, slices)] = ORDER_FILL;
     }
   }
   for (uint8_t b : h_data)
     clobbered += (b != ORDER_FILL);
-  std::cout << "order: " << rounds << " messages of " << ORDER_LINES * num_threads << " bytes, " << stale
+  std::cout << "order: " << rounds << " messages of " << lines * num_threads << " bytes, " << stale
             << " stale, " << lost << " lost, " << clobbered << " clobbered, " << timeouts << " flags never came" << std::endl;
   return errors + stale + lost + clobbered + timeouts;
 }

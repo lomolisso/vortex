@@ -421,7 +421,8 @@ protected:
     auto& rsp = In.peek();
     auto  e   = open_->take(rsp.tag);
     auto  pkt = std::make_shared<Pkt>();
-    pkt->hdr.op    = packet_ref::DATA;
+    // A fence that names no sector asks for an acknowledgement.
+    pkt->hdr.op    = e.smask ? packet_ref::DATA : packet_ref::ACK;
     pkt->hdr.dst   = e.ret;
     pkt->hdr.tag   = e.tag;
     pkt->hdr.smask = e.smask;

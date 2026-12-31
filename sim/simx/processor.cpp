@@ -88,6 +88,10 @@ ProcessorImpl::ProcessorImpl()
     }
   }
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  hub_ = Hub::Create("hub", VX_CFG_NUM_SLICES);
+#endif
+
   // Launch bus: a registered, credit-gated lane from the KMU to the chip's
   // cluster admission, then one lane per GPC into its launch fan-out; each
   // GPC's gang table trades events, pending releases and grants with it.
@@ -145,7 +149,8 @@ ProcessorImpl::ProcessorImpl()
 #endif
 
   // RVA atomicity is device-wide: every hart's AMOs and reservations must meet in one LLC instance.
-  static_assert((VX_CFG_L3_ENABLED != 0)
+  // Behind the crossbars that is the slice which holds the address.
+  static_assert((VX_CFG_L3_ENABLED != 0) || (VX_CFG_NOC_XBAR_ENABLED != 0)
                 || ((VX_CFG_NUM_CLUSTERS * ((VX_CFG_L2_ENABLED != 0) ? 1
                        : (NUM_SOCKETS * VX_CFG_NUM_DCACHES * VX_CFG_DCACHE_ENABLED))) == 1),
                 "the A extension needs one shared last-level cache: enable L2 (one cluster) or L3 (several clusters)");
@@ -190,6 +195,16 @@ ProcessorImpl::ProcessorImpl()
 #endif
   static_assert(VX_CFG_EXT_A_ENABLED, "mbarriers require the A extension");
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  // The slices are outside of the GPCs: the crossbars' links are the crossing.
+  for (uint32_t s = 0; s < VX_CFG_NUM_SLICES; ++s) {
+    const uint32_t n = VX_CFG_NUM_SLICES / VX_CFG_NUM_PARTITIONS;
+    partitions_.at(s / n)->mem_req_out(s % n).bind(&l3cache_->core_req_in.at(s));
+    l3cache_->core_rsp_out.at(s).bind(&partitions_.at(s / n)->mem_rsp_in(s % n));
+    partitions_.at(s / n)->hub_req_out(s % n).bind(&hub_->req_in.at(s));
+    hub_->rsp_out.at(s).bind(&partitions_.at(s / n)->hub_rsp_in(s % n));
+  }
+#else
   // connect L3 core interfaces; neither side registers its send, so a GPC boundary adds a stage
   for (uint32_t i = 0; i < VX_CFG_NUM_CLUSTERS; ++i) {
     const auto& d = this->gpc_domain(i);
@@ -201,6 +216,7 @@ ProcessorImpl::ProcessorImpl()
       d.stage(sname, l3cache_->core_rsp_out.at(k), clusters_.at(i)->mem_rsp_in.at(j), true);
     }
   }
+#endif
 
 #ifdef VX_CFG_VM_ENABLE
   // Device-level walker: every cluster's L2-TLB miss link folds through the
@@ -314,19 +330,24 @@ void ProcessorImpl::flush_caches() {
       if (!cluster->rtcache_flush_done()) { all_done = false; break; }
 #endif
     }
-    if (all_done && SimPlatform::instance().idle())
+    if (all_done && this->fabric_idle())
       break;
     SimPlatform::instance().tick();
   }
 
   // L2 caches.
-  for (auto& cluster : clusters_) {
-    cluster->l2_flush_begin();
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  auto& l2_owners = partitions_;
+#else
+  auto& l2_owners = clusters_;
+#endif
+  for (auto& owner : l2_owners) {
+    owner->l2_flush_begin();
   }
   while (true) {
     bool all_done = true;
-    for (auto& cluster : clusters_) {
-      if (!cluster->l2_flush_done()) { all_done = false; break; }
+    for (auto& owner : l2_owners) {
+      if (!owner->l2_flush_done()) { all_done = false; break; }
     }
     if (all_done && SimPlatform::instance().idle())
       break;
@@ -366,7 +387,7 @@ int ProcessorImpl::run() {
     // work: cache pipelines wrap a SimChannel inside TFifo, so cache-pipe
     // state (and any in-flight cache→memory writethrough) shows up in
     // idle(), as do launch-lane CTAs and barrier hops between domains.
-    done = (!any_running || faulted) && SimPlatform::instance().idle();
+    done = (!any_running || faulted) && this->fabric_idle();
     perf_mem_latency_ += perf_mem_pending_reads_;
   } while (!done);
 
@@ -527,7 +548,16 @@ bool ProcessorImpl::launch_running() const {
 }
 
 bool ProcessorImpl::any_running() const {
-  return this->launch_running() || !SimPlatform::instance().idle();
+  return this->launch_running() || !this->fabric_idle();
+}
+
+bool ProcessorImpl::fabric_idle() const {
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  for (auto& partition : partitions_) {
+    if (partition->busy()) return false;
+  }
+#endif
+  return SimPlatform::instance().idle();
 }
 
 ProcessorImpl::PerfStats ProcessorImpl::perf_stats() const {

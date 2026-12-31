@@ -71,6 +71,8 @@ void LocalMemSwitch::on_tick() {
     // make_hart_id(cid, wid, tids[i]) at the dcache boundary.
     out_dc_req.op    = in_req.op;
     out_dc_req.flags = in_req.flags;
+    // The flag stands for the request's local lanes only.
+    out_dc_req.flags.lacc = 0;
     out_dc_req.tids  = in_req.tids;
 
     LsuReq out_lmem_req(in_req.mask.size());
@@ -92,6 +94,7 @@ void LocalMemSwitch::on_tick() {
     out_remote_req.wid    = in_req.wid;
     out_remote_req.op     = in_req.op;
     out_remote_req.flags  = in_req.flags;
+    out_remote_req.flags.lacc = 0;
     out_remote_req.tids   = in_req.tids;
     out_remote_req.cta_id = in_req.cta_id;
 

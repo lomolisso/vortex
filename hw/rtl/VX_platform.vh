@@ -55,6 +55,14 @@
 `define ASSERT(cond, msg) \
     assert(cond) else $error msg
 
+// A line per instance of a level of the GPU's tree, printed at the start where
+// HIER_TABLE is set; the C++ model prints the same lines (hier_table.h).
+`ifdef HIER_TABLE
+`define HIER_ROW(args) initial $display args;
+`else
+`define HIER_ROW(args)
+`endif
+
 `define RUNTIME_ASSERT(cond, msg) \
     always @(posedge clk) begin   \
         if (!reset) begin         \
@@ -180,6 +188,7 @@
 `define ERROR(msg)                  //
 `define ASSERT(cond, msg)           //
 `define RUNTIME_ASSERT(cond, msg)
+`define HIER_ROW(args)
 
 `define DEBUG_BLOCK(x)
 `define TRACE(level, args) \

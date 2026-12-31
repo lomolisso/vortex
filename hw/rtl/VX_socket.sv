@@ -74,6 +74,10 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     `SCOPE_IO_SWITCH (`VX_CFG_SOCKET_SIZE);
 `endif
 
+    // A socket is the H100's TPC; its index counts over the CPCs first.
+    `HIER_ROW (("HIER VX_socket %0d in VX_cpc %0d: %0d VX_core",
+        SOCKET_ID, SOCKET_ID / NUM_SOCKETS * CPCS_PER_GPC + SOCKET_ID % CPCS_PER_GPC, `VX_CFG_SOCKET_SIZE))
+
     VX_kmu_bus_if per_core_kmu_bus_if[`VX_CFG_SOCKET_SIZE]();
 
     VX_kmu_bus_arb #(

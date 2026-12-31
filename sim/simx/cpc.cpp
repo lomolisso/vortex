@@ -14,6 +14,11 @@
 #include "cpc.h"
 #include "cluster.h"
 #include "constants.h"
+#include "hier_table.h"
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+#include "noc_lanes.h"
+#include "noc_sm_port.h"
+#endif
 
 using namespace vortex;
 
@@ -22,6 +27,8 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
   , cpc_id_(cpc_id)
   , sockets_(NUM_SOCKETS / VX_CFG_CPCS_PER_GPC)
 {
+  HIER_ROW("HIER VX_cpc %d in VX_cluster %d: %d VX_socket\n",
+           cluster->id() * VX_CFG_CPCS_PER_GPC + cpc_id, cluster->id(), uint32_t(sockets_.size()));
   char sname[100];
   for (uint32_t t = 0; t < sockets_.size(); ++t) {
     uint32_t i = t * VX_CFG_CPCS_PER_GPC + cpc_id;
@@ -29,4 +36,47 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
     snprintf(sname, 100, "%s-socket%d", cluster->name().c_str(), i);
     sockets_.at(t) = Socket::Create(sname, socket_id, cluster);
   }
+
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  static_assert(VX_CFG_L1_MEM_PORTS == VX_CFG_SOCKET_SIZE, "an SM has one port on its CPC's switches");
+  const auto req = noc_net(true), rsp = noc_net(false);
+  const std::string prefix = cluster->name() + "-cpc" + std::to_string(cpc_id);
+  const uint32_t sms = sockets_.size() * VX_CFG_SOCKET_SIZE;
+  std::vector<LinkTx<NocReqPkt>::Ptr> tx;
+  for (uint32_t i = 0; i < sms; ++i) {
+    const uint32_t t = i / VX_CFG_SOCKET_SIZE, p = i % VX_CFG_SOCKET_SIZE;
+    const uint32_t in_gpc = (t * VX_CFG_CPCS_PER_GPC + cpc_id) * VX_CFG_SOCKET_SIZE + p;
+    NocPort port{cluster->id() * NUM_SOCKETS * VX_CFG_SOCKET_SIZE + in_gpc, 1};
+    ports_.push_back(std::make_shared<NocSmPort>(cluster->name() + "-noc" + std::to_string(in_gpc), port));
+    sockets_.at(t)->mem_req_out.at(p).bind(&ports_.back()->req_in());
+    tx.push_back(LinkTx<NocReqPkt>::Create((prefix + "-req-tx" + std::to_string(i)).c_str(), req.link(0)));
+    ports_.back()->req_out().bind(&tx.back()->In.at(0));
+  }
+  auto dst_req = [](const NocReqPkt& p) { return noc_dst(p); };
+  auto dst_rsp = [](const NocRspPkt& p) { return noc_dst(p); };
+  requests_ = NocSwitch<NocReqPkt>::Create((prefix + "-req-switch").c_str(), req, 0, dst_req);
+  replies_  = NocSwitch<NocRspPkt>::Create((prefix + "-rsp-switch").c_str(), rsp, 1, dst_rsp);
+  for (uint32_t i = 0; i < sms; ++i) {
+    noc_join_source(*tx.at(i), *requests_, i);
+    auto rx = LinkRx<NocRspPkt>::Create((prefix + "-rsp-rx" + std::to_string(i)).c_str(), rsp.link(2));
+    noc_join_dest(*replies_, i, *rx);
+    ports_.at(i)->create_reply(rsp.link(2).credits[0]);
+    rx->Out.at(0).bind(&ports_.at(i)->rsp_in());
+    ports_.at(i)->rsp_out().bind(&sockets_.at(i / VX_CFG_SOCKET_SIZE)->mem_rsp_in.at(i % VX_CFG_SOCKET_SIZE));
+  }
+#endif
 }
+
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+bool Cpc::fences_open() const {
+  for (auto& port : ports_) {
+    if (port->busy())
+      return true;
+  }
+  return false;
+}
+
+bool Cpc::switches_busy() const {
+  return !requests_->idle() || !replies_->idle();
+}
+#endif

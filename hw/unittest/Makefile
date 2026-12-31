@@ -11,7 +11,7 @@ H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(
 # The shared L2's slice, and slices of several partitions with the links between
 # them: their benches build the machine shape of the H100 path.
 L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link)
-NOC_UNITS := noc_link noc_packet noc_adapter
+NOC_UNITS := noc_link noc_packet noc_adapter noc_switch noc_xbar noc_xbar_chk noc_fence noc_mem_bus
 
 all:
 	$(MAKE) -C ram
@@ -1058,7 +1058,7 @@ endif
 # shortest and the longest memories, memories that rest a cycle after an access
 # (which take 8 lanes for the full rate), and every queue at its smallest.
 # $(1)=machine shape $(2)=settings of the slice $(3)=arguments of the bench
-L2_SHAPE = -DVX_CFG_NUM_PARTITIONS=$(1) -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_MPS_PER_PARTITION=2
+L2_SHAPE = -DVX_CFG_NUM_PARTITIONS=$(1) -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_MPS_PER_L2_BLOCK=2
 define l2_slice_case
 	$(MAKE) -C l2_slice clean
 	$(MAKE) -C l2_slice run SHAPE="$(1)" CONFIGS="$(patsubst %,-DVX_CFG_L2_SLICE_%,$(2))" OPTS="percent=20 window=5000 $(3)"
@@ -1106,9 +1106,14 @@ endif
 
 # The network's link (VX_link): random stalls at 0, 1, 3 and 7 stages, 1:1, 2:1
 # and 4:1, link clocks of 1/4 to 2 per core cycle and short credits, cycle for
-# cycle against link_ref.h; then the SimX link against the same model.
+# cycle against link_ref.h, with the receiver's output from a mux and from a
+# register; then the SimX link against the same model.
 run-noc-link:
+	$(MAKE) -C noc_link clean
 	$(MAKE) -C noc_link run
+	$(MAKE) -C noc_link clean
+	$(MAKE) -C noc_link run CONFIGS="-DLINK_OUT_REG=1"
+	$(MAKE) -C noc_link clean
 	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_link run
 
 # The packet format and the four policy modules against packet_ref.h, on the
@@ -1121,10 +1126,10 @@ define noc_packet_case
 endef
 run-noc-packet:
 	$(call noc_packet_case,)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_PARTITION=4)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_PARTITION=4)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_PARTITION=2)
-	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_PARTITION=4 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=1 -DVX_CFG_MPS_PER_L2_BLOCK=4)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_MPS_PER_L2_BLOCK=4)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=2)
+	$(call noc_packet_case,$(NOC_SHAPE) -DVX_CFG_NUM_PARTITIONS=4 -DVX_CFG_MPS_PER_L2_BLOCK=4 -DVX_CFG_DRAM_MODEL_HBM2 -DVX_CFG_DRAM_CHANNELS=64)
 	$(MAKE) -C noc_packet clean
 
 # The two adapters back to back (VX_noc_mem_path) between today's memory buses:
@@ -1138,6 +1143,78 @@ run-noc-adapter:
 	$(MAKE) -C noc_adapter run
 	$(call noc_adapter_simx,)
 	$(call noc_adapter_simx,-DVX_CFG_NOC_LINK_SER=2 -DVX_CFG_NOC_LINK_STAGES=3)
+
+# A partition's switches (VX_cpc_noc, VX_mp_noc) with the lanes between them, and their
+# SimX twin, both cycle for cycle against xbar_ref.h: rates and random stalls at 16
+# and 64 SMs; then the stalls, a lone packet and the rates under other wires, with
+# macros in the first row, the whole payload width and one MP of four slices.
+XBAR_64 := -DXB_GPCS=4 -DXB_CPCS=16 -DXB_MPS=8 -DXB_LANES=1
+define noc_xbar_case
+	$(MAKE) -C noc_xbar clean
+	$(MAKE) -C noc_xbar run CONFIGS="$(1)" OPTS="$(2)"
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_xbar clean
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/noc_xbar run CONFIGS="$(1)" OPTS="$(2)"
+endef
+# The same RTL as a black box, without the golden: a scoreboard, credits, waiting
+# bounds and rates of its own, resets and stopped slices in mid traffic.
+define noc_xbar_chk_case
+	$(MAKE) -C noc_xbar_chk clean
+	$(MAKE) -C noc_xbar_chk run $(1)
+endef
+run-noc-xbar:
+	$(call noc_xbar_case,,)
+	$(call noc_xbar_case,$(XBAR_64),)
+	$(call noc_xbar_case,-DXB_STAGES_1=0,--only=stalls+lone)
+	$(call noc_xbar_case,-DXB_STAGES_0=1 -DXB_STAGES_1=1 -DXB_STAGES_2=1,)
+	$(call noc_xbar_case,-DXB_STAGES_1=7 -DXB_MP_DEPTH=128 -DXB_EGR_DEPTH=32,)
+	$(call noc_xbar_case,-DXB_CLK_DIV=2 -DXB_ENDS_TOO=0,--only=stalls+lone+random+hot)
+	$(call noc_xbar_case,-DXB_SER=4 -DXB_CLK_MUL=2 -DXB_STAGES_1=2,--only=stalls+lone+random+hot)
+	$(call noc_xbar_case,-DXB_CPC_SRAM=1,)
+	$(call noc_xbar_case,-DXB_REQ_W=389 -DXB_RSP_W=1130 -DXB_DST_HIGH=1,--only=stalls)
+	$(call noc_xbar_case,-DXB_CPCS=1 -DXB_MPS=1 -DXB_MP_SLICES=4,)
+	$(call noc_xbar_case,-DXB_SLICE_QUEUES=0,)
+	$(call noc_xbar_case,$(XBAR_64) -DXB_SLICE_QUEUES=0,--only=lone)
+	$(MAKE) -C noc_xbar clean
+	$(call noc_xbar_chk_case,)
+	$(call noc_xbar_chk_case,ST=0)
+	$(call noc_xbar_chk_case,SQ=0)
+	$(call noc_xbar_chk_case,CPCS=2 TPCS=4 LANES=1 OPTS="--only=stress+lone+rounds+periodic")
+	$(call noc_xbar_chk_case,GPCS=4 MPS=8 LANES=1 OPTS="--only=stress+reset+table+apart+lone+rounds+share --trials=20")
+	$(MAKE) -C noc_xbar_chk clean
+
+# One switch alone, with sizes the crossbars do not use: buffers behind it that are
+# shorter than a packet, as between SMs, or of one flit; macros; two blocks.
+define noc_switch_case
+	$(MAKE) -C noc_switch clean
+	$(MAKE) -C noc_switch run CONFIGS="$(1)"
+endef
+run-noc-switch:
+	$(call noc_switch_case,)
+	$(call noc_switch_case,-DSW_BLOCKS=2 -DSW_CREDITS=8)
+	$(call noc_switch_case,-DSW_INPUTS=16 -DSW_OUTPUTS=8 -DSW_DEPTH=64 -DSW_SRAM=1 -DSW_CREDITS=8)
+	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=8 -DSW_CREDITS=1)
+	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=16 -DSW_MAX_LEN=1 -DSW_CREDITS=16)
+	$(MAKE) -C noc_switch clean
+
+# The fences of one SM over several slices, every cycle against fence_ref.h: 4
+# slices, one, and 16 in two partitions.
+run-noc-fence:
+	$(MAKE) -C noc_fence clean
+	$(MAKE) -C noc_fence run
+	$(MAKE) -C noc_fence clean
+	$(MAKE) -C noc_fence run CONFIGS="-DVX_CFG_L2_ENABLE"
+	$(MAKE) -C noc_fence clean
+	$(MAKE) -C noc_fence run CONFIGS="-DVX_CFG_L2_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_FENCES=2"
+	$(MAKE) -C noc_fence clean
+
+run-noc-mem-bus:
+	$(MAKE) -C noc_mem_bus clean
+	$(MAKE) -C noc_mem_bus run
+	$(MAKE) -C noc_mem_bus clean
+	$(MAKE) -C noc_mem_bus run MEM_BYTES=32
+	$(MAKE) -C noc_mem_bus clean
+	$(MAKE) -C noc_mem_bus run MEM_BYTES=128
+	$(MAKE) -C noc_mem_bus clean
 
 # The front end's PEs. Each bench's
 # CSV must equal its twin's row for row (the twins check themselves against the goldens):

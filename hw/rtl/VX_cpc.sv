@@ -13,9 +13,10 @@
 
 `include "VX_define.vh"
 
-// One CPC row of a GPC: its TPCs (VX_socket), wired through without a
-// register, so the level adds no cycle. TPC slot t of CPC c is the GPC's
-// socket t * CPCS_PER_GPC + c, the order the global SM index counts in.
+// One CPC row of a GPC: its TPCs (VX_socket) and, with the crossbars, the switches
+// between its SMs and the lanes of the memory partitions; everything else is wired
+// through without a register. TPC slot t of CPC c is the GPC's socket
+// t * CPCS_PER_GPC + c, the order the global SM index counts in.
 module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     parameter CLUSTER_ID = 0,
     parameter CPC_ID     = 0,
@@ -32,7 +33,16 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     VX_dcr_bus_if.slave         dcr_bus_if [TPCS_PER_CPC],
 
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    // To and from the memory partitions, in the order of VX_noc_lane_pkg.
+    output VX_noc_lane_pkg::req_lane_t [VX_noc_lane_pkg::CPC_LANES-1:0] lane_req,
+    input  wire [VX_noc_lane_pkg::CPC_LANES-1:0][VX_noc_lane_pkg::REQ_CREDITW-1:0] lane_req_credit,
+    input  VX_noc_lane_pkg::rsp_lane_t [VX_noc_lane_pkg::CPC_LANES-1:0] lane_rsp,
+    output wire [VX_noc_lane_pkg::CPC_LANES-1:0] lane_rsp_credit,
+    output wire                 noc_busy,       // a packet of an SM is on its way
+`else
     VX_mem_bus_if.master        mem_bus_if [TPCS_PER_CPC * L1_MEM_PORTS],
+`endif
 
 `ifdef VX_CFG_VM_ENABLE
     VX_tlb_bus_if.master        cluster_tlb_bus_if [TPCS_PER_CPC],
@@ -58,9 +68,89 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
+    `HIER_ROW (("HIER VX_cpc %0d in VX_cluster %0d: %0d VX_socket",
+        CLUSTER_ID * CPCS_PER_GPC + CPC_ID, CLUSTER_ID, TPCS_PER_CPC))
+
 `ifdef SCOPE
     localparam scope_socket = 0;
     `SCOPE_IO_SWITCH (TPCS_PER_CPC);
+`endif
+
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    localparam NUM_SMS = TPCS_PER_CPC * SMS_PER_TPC;
+
+    `STATIC_ASSERT(L1_MEM_PORTS == SMS_PER_TPC, ("an SM has one port on its CPC's switches"))
+
+    wire [NUM_SMS-1:0] sm_req_valid, sm_req_head, sm_req_tail, sm_req_ready;
+    VX_noc_pkg::noc_req_flit_t [NUM_SMS-1:0] sm_req_flit;
+    wire [NUM_SMS-1:0] sm_rsp_valid, sm_rsp_ready;
+    VX_noc_pkg::noc_rsp_flit_t [NUM_SMS-1:0] sm_rsp_flit;
+    wire [NUM_SMS-1:0] fence_busy;
+    wire               switch_busy;
+    assign noc_busy = (| fence_busy) || switch_busy;
+
+    wire [VX_noc_lane_pkg::CPC_LANES-1:0] lane_req_valid, lane_req_head, lane_req_tail;
+    wire [VX_noc_lane_pkg::CPC_LANES-1:0][VX_noc_lane_pkg::REQ_BEATW-1:0] lane_req_data;
+    wire [VX_noc_lane_pkg::CPC_LANES-1:0] lane_rsp_valid, lane_rsp_head, lane_rsp_tail;
+    wire [VX_noc_lane_pkg::CPC_LANES-1:0][VX_noc_lane_pkg::RSP_BEATW-1:0] lane_rsp_data;
+    for (genvar l = 0; l < VX_noc_lane_pkg::CPC_LANES; ++l) begin : g_lanes
+        assign lane_req[l] = {lane_req_valid[l], lane_req_head[l], lane_req_tail[l], lane_req_data[l]};
+        assign {lane_rsp_valid[l], lane_rsp_head[l], lane_rsp_tail[l], lane_rsp_data[l]} = lane_rsp[l];
+    end
+
+    VX_cpc_noc #(
+        .INSTANCE_ID  (`SFORMATF(("%s-cpc%0d", INSTANCE_ID, CPC_ID))),
+        .REQ_DATAW    (VX_noc_lane_pkg::REQ_DATAW),
+        .REQ_DST_LSB  (VX_noc_lane_pkg::REQ_DST_LSB),
+        .REQ_MAX_LEN  (VX_noc_pkg::NOC_REQ_MAX_LEN),
+        .RSP_DATAW    (VX_noc_lane_pkg::RSP_DATAW),
+        .RSP_DST_LSB  (VX_noc_lane_pkg::RSP_DST_LSB),
+        .RSP_MAX_LEN  (VX_noc_lane_pkg::RSP_MAX_LEN),
+        .NUM_CPCS     (VX_noc_lane_pkg::NUM_CPCS),
+        .CPCS_PER_GPC (CPCS_PER_GPC),
+        .TPCS_PER_CPC (TPCS_PER_CPC),
+        .SMS_PER_TPC  (SMS_PER_TPC),
+        .NUM_MPS      (VX_noc_lane_pkg::NUM_MPS),
+        .MP_SLICES    (SLICES_PER_MP),
+        .LANES        (VX_noc_lane_pkg::LANES),
+        .CPC_DEPTH    (`VX_CFG_NOC_CPC_QUEUE),
+        .CPC_SRAM     (`VX_CFG_NOC_CPC_QUEUE_SRAM),
+        .MP_DEPTH     (`VX_CFG_NOC_MP_QUEUE),
+        .SLICE_QUEUES (`VX_CFG_NOC_SLICE_QUEUES),
+        .EGR_DEPTH    (`VX_CFG_NOC_EGRESS_QUEUE),
+        .EGR_BLOCKS   (`VX_CFG_NOC_EGRESS_BLOCKS),
+        .STAGES_END   (`VX_CFG_NOC_STAGES_SM),
+        .STAGES_LANE  (`VX_CFG_NOC_STAGES_LANE),
+        .SER          (`VX_CFG_NOC_LINK_SER),
+        .CLK_DIV      (`VX_CFG_NOC_LINK_CLK_DIV),
+        .CLK_MUL      (`VX_CFG_NOC_LINK_CLK_MUL)
+    ) switches (
+        .clk             (clk),
+        .reset           (reset),
+        .sm_req_valid    (sm_req_valid),
+        .sm_req_head     (sm_req_head),
+        .sm_req_tail     (sm_req_tail),
+        .sm_req_data     (sm_req_flit),
+        .sm_req_ready    (sm_req_ready),
+        .sm_rsp_valid    (sm_rsp_valid),
+        `UNUSED_PIN      (sm_rsp_head),
+        `UNUSED_PIN      (sm_rsp_tail),
+        .sm_rsp_data     (sm_rsp_flit),
+        .sm_rsp_ready    (sm_rsp_ready),
+        .lane_req_valid  (lane_req_valid),
+        .lane_req_head   (lane_req_head),
+        .lane_req_tail   (lane_req_tail),
+        .lane_req_data   (lane_req_data),
+        .lane_req_credit (lane_req_credit),
+        .lane_rsp_valid  (lane_rsp_valid),
+        .lane_rsp_head   (lane_rsp_head),
+        .lane_rsp_tail   (lane_rsp_tail),
+        .lane_rsp_data   (lane_rsp_data),
+        .lane_rsp_credit (lane_rsp_credit),
+        `UNUSED_PIN      (req_beat),
+        `UNUSED_PIN      (rsp_beat),
+        .busy            (switch_busy)
+    );
 `endif
 
     for (genvar t = 0; t < TPCS_PER_CPC; ++t) begin : g_sockets
@@ -75,7 +165,60 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         ) socket_mem_bus_if[L1_MEM_PORTS]();
 
         for (genvar m = 0; m < L1_MEM_PORTS; ++m) begin : g_mem
+        `ifdef VX_CFG_NOC_XBAR_ENABLE
+            localparam I = t * SMS_PER_TPC + m;
+            localparam SM_IN_GPC = SOCKET_IN_GPC * SMS_PER_TPC + m;
+            wire req_valid, req_head, req_tail, req_ready;
+            VX_noc_pkg::noc_req_flit_t req_flit;
+            wire rsp_valid, rsp_ready;
+            VX_noc_pkg::noc_rsp_flit_t rsp_flit;
+
+            VX_mem_to_link #(
+                .INSTANCE_ID (`SFORMATF(("%s-noc%0d", INSTANCE_ID, SM_IN_GPC))),
+                .DATA_SIZE   (`VX_CFG_L1_LINE_SIZE),
+                .TAG_WIDTH   (SOCKET_MEM_ARB_TAG_WIDTH),
+                .CORE_BASE   (CLUSTER_ID * SMS_PER_GPC + SM_IN_GPC)
+            ) port (
+                .clk         (clk),
+                .reset       (reset),
+                .bus_if      (socket_mem_bus_if[m]),
+                .req_valid   (req_valid),
+                .req_head    (req_head),
+                .req_tail    (req_tail),
+                .req_flit    (req_flit),
+                .req_ready   (req_ready),
+                `UNUSED_PIN  (req_fence),
+                .rsp_valid   (rsp_valid),
+                .rsp_flit    (rsp_flit),
+                .rsp_ready   (rsp_ready)
+            );
+
+            VX_noc_fence_join #(
+                .INSTANCE_ID (`SFORMATF(("%s-fence%0d", INSTANCE_ID, SM_IN_GPC)))
+            ) fence_join (
+                .clk           (clk),
+                .reset         (reset),
+                .in_valid      (req_valid),
+                .in_head       (req_head),
+                .in_tail       (req_tail),
+                .in_flit       (req_flit),
+                .in_ready      (req_ready),
+                .in_rsp_valid  (rsp_valid),
+                .in_rsp_flit   (rsp_flit),
+                .in_rsp_ready  (rsp_ready),
+                .out_valid     (sm_req_valid[I]),
+                .out_head      (sm_req_head[I]),
+                .out_tail      (sm_req_tail[I]),
+                .out_flit      (sm_req_flit[I]),
+                .out_ready     (sm_req_ready[I]),
+                .out_rsp_valid (sm_rsp_valid[I]),
+                .out_rsp_flit  (sm_rsp_flit[I]),
+                .out_rsp_ready (sm_rsp_ready[I]),
+                .busy          (fence_busy[I])
+            );
+        `else
             `ASSIGN_VX_MEM_BUS_IF (mem_bus_if[t * L1_MEM_PORTS + m], socket_mem_bus_if[m]);
+        `endif
         end
 
         VX_kmu_bus_if socket_kmu_bus_if[1]();

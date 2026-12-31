@@ -83,10 +83,12 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
   `endif
 
     // RVA atomicity is device-wide: every hart's AMOs and reservations must meet in one LLC instance.
+`ifndef VX_CFG_NOC_XBAR_ENABLE    // whose slices hold each line in one place
     `STATIC_ASSERT((`VX_CFG_L3_ENABLED != 0)
                 || ((`VX_CFG_NUM_CLUSTERS * ((`VX_CFG_L2_ENABLED != 0) ? 1
                        : (NUM_SOCKETS * `VX_CFG_NUM_DCACHES * `VX_CFG_DCACHE_ENABLED))) == 1),
         ("the A extension needs one shared last-level cache: enable L2 (one cluster) or L3 (several clusters)"));
+`endif
 `endif
 
 `ifndef SYNTHESIS
@@ -417,12 +419,45 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         .bus_out_if (per_cluster_dcr_bus_if)
     );
 
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    // A slice's request to system memory or I/O is its request to memory: a
+    // packet's header and a sector with its byte enables.
+    localparam HUB_REQ_DATAW = $bits(VX_noc_pkg::noc_req_hdr_t) + VX_noc_pkg::NOC_SECTOR_BITS + VX_noc_pkg::NOC_SECTOR_SIZE;
+    localparam HUB_RSP_DATAW = $bits(VX_noc_pkg::noc_rsp_hdr_t) + VX_noc_pkg::NOC_SECTOR_BITS;
+
+    wire [`VX_CFG_NUM_SLICES-1:0] hub_req_valid, hub_req_head, hub_req_tail, hub_req_ready;
+    wire [`VX_CFG_NUM_SLICES-1:0][HUB_REQ_DATAW-1:0] hub_req_data;
+    wire [`VX_CFG_NUM_SLICES-1:0] hub_rsp_valid, hub_rsp_ready;
+    wire [`VX_CFG_NUM_SLICES-1:0][HUB_RSP_DATAW-1:0] hub_rsp_data;
+
+    VX_hub #(
+        .NUM_LANES (`VX_CFG_NUM_SLICES),
+        .REQ_DATAW (HUB_REQ_DATAW),
+        .RSP_DATAW (HUB_RSP_DATAW)
+    ) hub (
+        .clk       (clk),
+        .reset     (reset),
+        .req_valid (hub_req_valid),
+        .req_head  (hub_req_head),
+        .req_tail  (hub_req_tail),
+        .req_data  (hub_req_data),
+        .req_ready (hub_req_ready),
+        .rsp_valid (hub_rsp_valid),
+        .rsp_data  (hub_rsp_data),
+        .rsp_ready (hub_rsp_ready)
+    );
+`endif
+
     // Partitions of GPCs; GPC g of partition p is cluster p * GPCS_PER_PARTITION + g.
     for (genvar p = 0; p < NUM_PARTITIONS; ++p) begin : g_partitions
 
         localparam G0 = p * GPCS_PER_PARTITION;
 
         VX_partition #(
+        `ifdef VX_CFG_NOC_XBAR_ENABLE
+            .HUB_REQ_DATAW (HUB_REQ_DATAW),
+            .HUB_RSP_DATAW (HUB_RSP_DATAW),
+        `endif
             .PARTITION_ID (p)
         ) partition (
             `SCOPE_IO_BIND (scope_partition + p)
@@ -436,7 +471,19 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
 
             .dcr_bus_if         (per_cluster_dcr_bus_if[G0 +: GPCS_PER_PARTITION]),
 
+        `ifdef VX_CFG_NOC_XBAR_ENABLE
+            .mem_bus_if         (per_cluster_mem_bus_if[p * (L3_NUM_REQS / NUM_PARTITIONS) +: L3_NUM_REQS / NUM_PARTITIONS]),
+            .hub_req_valid      (hub_req_valid[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_req_head       (hub_req_head[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_req_tail       (hub_req_tail[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_req_data       (hub_req_data[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_req_ready      (hub_req_ready[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_rsp_valid      (hub_rsp_valid[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_rsp_data       (hub_rsp_data[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_rsp_ready      (hub_rsp_ready[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+        `else
             .mem_bus_if         (per_cluster_mem_bus_if[G0 * L2_MEM_PORTS +: GPCS_PER_PARTITION * L2_MEM_PORTS]),
+        `endif
 
             .kmu_bus_if         (per_cluster_kmu_bus_if[G0 +: GPCS_PER_PARTITION]),
 

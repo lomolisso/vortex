@@ -42,6 +42,7 @@ namespace vortex {
 class ProcessorImpl;
 
 class Socket;
+class Cpc;
 
 class Cluster : public SimObject<Cluster> {
 public:
@@ -71,8 +72,10 @@ public:
 #endif
   };
 
+#ifndef VX_CFG_NOC_XBAR_ENABLE
   std::vector<SimChannel<MemReq>> mem_req_out;
   std::vector<SimChannel<MemRsp>> mem_rsp_in;
+#endif
 
   // Global-barrier event links: every core's arrive end fans into
   // gbar_arrive_in; resume links fan back out, one per cluster core.
@@ -148,8 +151,12 @@ public:
   void rtcache_flush_begin();
   bool rtcache_flush_done() const;
 #endif
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  const std::shared_ptr<Cpc>& cpc(uint32_t c) const;
+#else
   void l2_flush_begin();
   bool l2_flush_done() const;
+#endif
 
 #ifdef VX_CFG_EXT_RASTER_ENABLE
   // Cluster-shared raster engine (armed by the KMU's delegated draw launch;

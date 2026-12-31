@@ -156,6 +156,16 @@ package VX_gpu_pkg;
     localparam SMS_PER_TPC        = `VX_CFG_SOCKET_SIZE;
     localparam SMS_PER_GPC        = NUM_SOCKETS * SMS_PER_TPC;
 
+    // Memory levels: partition > L2 block > MP > LTC > slice.
+    localparam L2_BLOCKS_PER_PARTITION = `VX_CFG_L2_BLOCKS_PER_PARTITION;
+    localparam MPS_PER_L2_BLOCK   = `VX_CFG_MPS_PER_L2_BLOCK;
+    localparam LTCS_PER_MP        = `VX_CFG_LTCS_PER_MP;
+    localparam SLICES_PER_LTC     = `VX_CFG_SLICES_PER_LTC;
+    localparam MPS_PER_PARTITION  = L2_BLOCKS_PER_PARTITION * MPS_PER_L2_BLOCK;
+    localparam SLICES_PER_MP      = LTCS_PER_MP * SLICES_PER_LTC;
+    localparam SLICES_PER_L2_BLOCK = MPS_PER_L2_BLOCK * SLICES_PER_MP;
+    localparam SLICES_PER_PARTITION = MPS_PER_PARTITION * SLICES_PER_MP;
+
     // Global SM index: sm = gpc * SMS_PER_GPC + (tpc_slot * CPCS_PER_GPC + cpc) * SMS_PER_TPC + parity,
     // gpc = partition * GPCS_PER_PARTITION + gpc_in_partition (sw/common/vx_hier.h).
     function automatic integer sm_gpc_global(input integer sm);
@@ -2279,7 +2289,12 @@ package VX_gpu_pkg;
     localparam L2_PTW_REQS          = PTW_ON_L2;
     localparam L2_PTW_IDX           = L2_SOCKET_REQS + L2_GFX_REQS;
 
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    // Per slice, as the banks and memory ports are: the crossbar has one lane to each.
+    localparam L2_NUM_REQS          = 1;
+`else
     localparam L2_NUM_REQS          = L2_SOCKET_REQS + L2_GFX_REQS + L2_PTW_REQS;
+`endif
     localparam L2_NUM_BANKS         = `VX_CFG_L2_NUM_BANKS;
     localparam L2_MEM_PORTS         = `VX_CFG_L2_MEM_PORTS;
 
@@ -2331,8 +2346,12 @@ package VX_gpu_pkg;
     // client on the last requestor slot, unless a single cluster's L2 is
     // the LLC (PTW_ON_L2) and carries them instead.
     localparam L3_PTW_IDX           = `VX_CFG_NUM_CLUSTERS * L2_MEM_PORTS;
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    localparam L3_NUM_REQS          = `VX_CFG_NUM_SLICES * L2_MEM_PORTS;
+`else
     localparam L3_NUM_REQS	        = `VX_CFG_NUM_CLUSTERS * L2_MEM_PORTS
                                     + ((`VX_CFG_VM_ENABLED != 0) && (PTW_ON_L2 == 0) ? 1 : 0);
+`endif
     localparam L3_NUM_BANKS         = `VX_CFG_L3_NUM_BANKS;
     localparam L3_MEM_PORTS         = `VX_CFG_L3_MEM_PORTS;
 

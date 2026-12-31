@@ -1,0 +1,151 @@
+// Copyright © 2019-2023
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+#include "noc_link.h"
+#include "xbar_ref.h"
+
+namespace vortex {
+
+// One switch of the way between SMs and L2 slices (VX_noc_switch with its input
+// stores): the receiving end of every link before it and the sending end of every
+// link behind it. Its decisions are those of xbar_ref.
+template <typename Pkt>
+class NocSwitch : public SimObject<NocSwitch<Pkt>> {
+public:
+  using Ptr   = std::shared_ptr<NocSwitch<Pkt>>;
+  using Data  = LinkFlit<Pkt>;
+  using DstOf = std::function<uint32_t(const Pkt&)>;
+
+  std::vector<SimChannel<LinkWire<Pkt>>> WireIn;
+  std::vector<SimChannel<uint32_t>>      CreditOut;    // bit 0: a credit; above it the output whose flit left
+  std::vector<SimChannel<LinkWire<Pkt>>> WireOut;
+  std::vector<SimChannel<uint32_t>>      CreditIn;
+
+  // Row `row` of `cfg`: 0 in front of the lanes between the rows, 1 behind them.
+  NocSwitch(const SimContext& ctx, const char* name, const xbar_ref::NetCfg& cfg, uint32_t row, const DstOf& dst_of)
+    : SimObject<NocSwitch<Pkt>>(ctx, name)
+    , WireIn(cfg.unit(row).inputs, SimChannel<LinkWire<Pkt>>(this, cfg.link(row).credits[0]))
+    , CreditOut(cfg.unit(row).inputs, SimChannel<uint32_t>(this))
+    , WireOut(cfg.unit(row).outputs, SimChannel<LinkWire<Pkt>>(this))
+    , CreditIn(cfg.unit(row).outputs, SimChannel<uint32_t>(this, cfg.link(row + 1).stages + 2))
+    , unit_(xbar_ref::make_unit<Data>(cfg, row))
+    , credit_cycles_(cfg.link(row).clk_div + cfg.link(row).wire_cycles())
+    , flit_cycles_(cfg.link(row + 1).flit_cycles() + cfg.link(row + 1).wire_cycles())
+    , dst_of_(dst_of)
+    , in_flits_(WireIn.size())
+    , out_flits_(WireOut.size()) {
+    // Every way out of here carries at least one cycle and a credit.
+    for (auto& c : CreditOut) c.mark_boundary();
+    for (auto& w : WireOut) w.mark_boundary();
+    for (uint32_t o = 0; o < CreditIn.size(); ++o) {
+      CreditIn.at(o).tx_callback([this, o](const uint32_t& wires, uint64_t) { unit_->credit(o, wires >> 1); });
+    }
+  }
+
+  // Flits since reset: arrived at an input, sent by an output.
+  uint64_t in_flits(uint32_t lane) const { return in_flits_.at(lane); }
+  uint64_t out_flits(uint32_t lane) const { return out_flits_.at(lane); }
+
+  // What is inside is in no channel, so the platform cannot see it.
+  bool idle() const { return unit_->idle(); }
+
+protected:
+  void on_reset() {
+    unit_->reset();
+    in_flits_.assign(in_flits_.size(), 0);
+    out_flits_.assign(out_flits_.size(), 0);
+  }
+
+  void on_tick() {
+    for (auto& c : CreditIn) {
+      while (!c.empty()) c.pop();
+    }
+    for (uint32_t i = 0; i < WireIn.size(); ++i) {
+      auto& in = WireIn.at(i);
+      while (!in.empty()) {
+        auto& f = in.peek().flit;
+        unit_->push(i, {f, dst_of_(*f.pkt), f.head(), f.tail()});
+        in.pop();
+        ++in_flits_[i];
+      }
+    }
+    sent_.clear();
+    unit_->tick(SimPlatform::instance().cycles(), sent_);
+    for (auto& f : sent_.flits) {
+      WireOut.at(f.output).send(LinkWire<Pkt>{f.flit.data, 0}, f.late + flit_cycles_);
+      ++out_flits_[f.output];
+    }
+    for (auto& c : sent_.credits) {
+      CreditOut.at(c.input).send(1 | c.output << 1, credit_cycles_);
+    }
+    if (unit_->settled() && this->quiet()) {
+      this->tick_sleep();
+    }
+  }
+
+private:
+  bool quiet() const {
+    for (auto& w : WireIn) {
+      if (w.size() != 0)
+        return false;
+    }
+    for (auto& c : CreditIn) {
+      if (c.size() != 0)
+        return false;
+    }
+    return true;
+  }
+
+  std::unique_ptr<xbar_ref::UnitRef<Data>> unit_;
+  uint32_t credit_cycles_;
+  uint32_t flit_cycles_;
+  DstOf dst_of_;
+  xbar_ref::Sent<Data> sent_;
+  std::vector<uint64_t> in_flits_, out_flits_;
+
+  friend class SimObject<NocSwitch<Pkt>>;
+};
+
+// The lanes between a first and a second row of switches, both ways.
+template <typename Pkt>
+void noc_join(const xbar_ref::NetCfg& cfg, const std::vector<typename NocSwitch<Pkt>::Ptr>& first,
+              const std::vector<typename NocSwitch<Pkt>::Ptr>& second) {
+  const uint32_t outs = cfg.unit(0).outputs;
+  for (uint32_t w = 0; w < cfg.links(1); ++w) {
+    auto& a = *first.at(w / outs);
+    auto far = cfg.far_end(w);
+    auto& b = *second.at(far.first);
+    a.WireOut.at(w % outs).bind(&b.WireIn.at(far.second));
+    b.CreditOut.at(far.second).bind(&a.CreditIn.at(w % outs));
+  }
+}
+
+template <typename Pkt>
+void noc_join_source(LinkTx<Pkt>& tx, NocSwitch<Pkt>& sw, uint32_t input) {
+  tx.WireOut.bind(&sw.WireIn.at(input));
+  sw.CreditOut.at(input).bind(&tx.CreditIn);
+}
+
+template <typename Pkt>
+void noc_join_dest(NocSwitch<Pkt>& sw, uint32_t output, LinkRx<Pkt>& rx) {
+  sw.WireOut.at(output).bind(&rx.WireIn);
+  rx.CreditOut.bind(&sw.CreditIn.at(output));
+}
+
+} // namespace vortex

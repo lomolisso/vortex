@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <memory>
 #include <vector>
 #include "types.h"
 #include "socket.h"
@@ -20,10 +21,17 @@
 namespace vortex {
 
 class Cluster;
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+struct NocReqPkt;
+struct NocRspPkt;
+class NocSmPort;
+template <typename Pkt> class NocSwitch;
+#endif
 
 // One CPC row of a GPC: it creates and holds its TPCs (Socket), in TPC-slot
-// order; TPC slot t is the GPC's socket t * CPCS_PER_GPC + cpc. A container
-// only: no state, no tick, no cycle.
+// order; TPC slot t is the GPC's socket t * CPCS_PER_GPC + cpc. With the crossbars
+// also the switches between its SMs and the lanes of the memory partitions
+// (hw/rtl/VX_cpc.sv). It has no state, tick or cycle of its own.
 class Cpc : public SimObject<Cpc> {
 public:
   Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* cluster);
@@ -34,9 +42,25 @@ public:
 
   uint32_t num_sockets() const { return uint32_t(sockets_.size()); }
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  const std::shared_ptr<NocSwitch<NocReqPkt>>& requests() const { return requests_; }
+  const std::shared_ptr<NocSwitch<NocRspPkt>>& replies() const { return replies_; }
+
+  // A fence of an SM waits for its slices.
+  bool fences_open() const;
+
+  // Flits inside a switch are in no channel.
+  bool switches_busy() const;
+#endif
+
 private:
   uint32_t cpc_id_;
   std::vector<Socket::Ptr> sockets_;
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  std::vector<std::shared_ptr<NocSmPort>> ports_;   // by TPC slot, then place in the TPC
+  std::shared_ptr<NocSwitch<NocReqPkt>>   requests_;
+  std::shared_ptr<NocSwitch<NocRspPkt>>   replies_;
+#endif
 
   friend class SimObject<Cpc>;
 };

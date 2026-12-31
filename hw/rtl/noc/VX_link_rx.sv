@@ -24,6 +24,7 @@ module VX_link_rx #(
     parameter CLK_MUL = 1,
     parameter [CLASSES-1:0][15:0] CREDITS = {CLASSES{16'd2}},
     parameter LUTRAM  = 1,
+    parameter OUT_REG = 0,              // 1: out_* come from registers, in the same cycle
 
     parameter CLASS_WIDTH = 2,
     parameter BEATW   = `CDIV(DATAW, SER) * CLK_MUL,
@@ -95,9 +96,10 @@ module VX_link_rx #(
         wire empty, full;
 
         VX_fifo_queue #(
-            .DATAW  (DATAW + 2),
-            .DEPTH  (DEPTH),
-            .LUTRAM (LUTRAM)
+            .DATAW   (DATAW + 2),
+            .DEPTH   (DEPTH),
+            .OUT_REG (OUT_REG),
+            .LUTRAM  (LUTRAM)
         ) buffer (
             .clk      (clk),
             .reset    (reset),

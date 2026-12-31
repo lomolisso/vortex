@@ -18,6 +18,7 @@
 #include "constants.h"
 #include "cluster.h"
 #include "partition.h"
+#include "hub.h"
 #include "kmu.h"
 #include "cta_admit.h"
 
@@ -69,6 +70,13 @@ public:
 
   bool any_running() const;
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  // The L2 that cluster (GPC) i shares with the rest of its partition.
+  Cache::PerfStats l2_perf_stats(uint32_t i) const {
+    return partitions_.at(i * VX_CFG_NUM_PARTITIONS / VX_CFG_NUM_CLUSTERS)->l2_perf_stats();
+  }
+#endif
+
   // A launch's work, without what the fabric still carries.
   bool launch_running() const;
 
@@ -85,6 +93,9 @@ private:
   // the frame kick is forwarded to every cluster's raster engine instead.
   void forward_delegated_launch();
 
+  // No packet is under way anywhere.
+  bool fabric_idle() const;
+
   // True once the device walker has latched a page fault.
   bool mmu_fault_pending() const;
 
@@ -97,6 +108,9 @@ private:
   Kmu::Ptr    kmu_;
   AdmitUnit::Ptr admit_;
   std::vector<Partition::Ptr> partitions_;
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  Hub::Ptr hub_;
+#endif
   std::vector<Cluster::Ptr> clusters_;
   mutable uint32_t last_running_ = 0;
   Memory::Ptr memsim_;

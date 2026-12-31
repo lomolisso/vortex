@@ -8,14 +8,21 @@
 #define FENCE_MODE_CLUSTER 2
 #define FENCE_MODE_ORDER   3
 
-// Order mode: a message is ORDER_LINES scattered stores to lines 128 bytes
+// Order mode: a message is order_lines() scattered stores to lines 128 bytes
 // apart, the upper 64-byte half of each. No line is used twice.
 // Two lanes store bytes 9 apart, which one request carries with a byte mask;
 // every byte between the stores must keep ORDER_FILL.
 #define ORDER_FILL    0xA5
 #define ORDER_LINES   16
 #define ORDER_STRIDE  128
-#define ORDER_BYTES   (ORDER_LINES * ORDER_STRIDE)
+#define ORDER_SPREAD_LINES 64
+
+// With -s the messages are spread so that all their lines have the last of the
+// cache's slices as their home, and the flags have others. The cores that pass
+// no message keep that slice busy with ORDER_FLOOD_LINES lines of their own, and
+// a message has ORDER_SPREAD_LINES stores, so that they are still on their way
+// when a fence that asks another slice has come back and the reader has the flag.
+#define ORDER_FLOOD_LINES 4096
 
 // Per-thread record of the order mode.
 #define ORDER_REC_DONE     0  // 1 writer, 2 reader
@@ -23,12 +30,21 @@
 #define ORDER_REC_TIMEOUT  2  // reader: messages whose flag never came
 #define ORDER_REC_WORDS    4
 
-static inline uint32_t order_offset(uint32_t round, uint32_t line, uint32_t lane) {
-  return round * ORDER_BYTES + line * ORDER_STRIDE + 64 + (lane * 9) % 64;
+static inline uint32_t order_lines(uint32_t slices) {
+  return (slices > 1) ? ORDER_SPREAD_LINES : ORDER_LINES;
+}
+
+// Line n homed in the last of the slices, for lines of 64 or 128 bytes.
+static inline uint32_t order_line(uint32_t n, uint32_t slices) {
+  return ((n + 1) * slices - 1) * ORDER_STRIDE + 64;
+}
+
+static inline uint32_t order_offset(uint32_t round, uint32_t line, uint32_t lane, uint32_t slices) {
+  return order_line(round * order_lines(slices) + line, slices) + (lane * 9) % 64;
 }
 
 static inline uint8_t order_value(uint32_t round, uint32_t line, uint32_t lane) {
-  return (uint8_t)(1 + (round * 7 + line * 3 + lane) % 128);  // never ORDER_FILL
+  return (uint8_t)(1 + (round * 7 + lane) % 64 + line);  // never ORDER_FILL
 }
 
 // One 256-byte line per block, wider than any cache line.
@@ -105,6 +121,8 @@ typedef struct {
   uint64_t dst_addr;
   uint64_t ctrl_addr;
   uint64_t rec_addr;
+  uint64_t flood_addr;    // order mode: lines of the cores that pass no message
+  uint32_t order_slices;  // order mode: slices the messages' lines are apart
 } kernel_arg_t;
 
 #endif

@@ -35,7 +35,8 @@ module VX_link #(
     parameter STAGES  = 0,
     parameter [CLASSES-1:0][15:0] CREDITS = {CLASSES{16'd2}},
     parameter [CLASSES-1:0][15:0] MAX_LEN = {CLASSES{16'd1}},
-    parameter LUTRAM  = 1
+    parameter LUTRAM  = 1,
+    parameter OUT_REG = 0               // see VX_link_rx
 ) (
     input  wire                          clk,
     input  wire                          reset,
@@ -133,7 +134,8 @@ module VX_link #(
         .CLK_DIV     (CLK_DIV),
         .CLK_MUL     (CLK_MUL),
         .CREDITS     (CREDITS),
-        .LUTRAM      (LUTRAM)
+        .LUTRAM      (LUTRAM),
+        .OUT_REG     (OUT_REG)
     ) rx (
         .clk         (clk),
         .reset       (reset),

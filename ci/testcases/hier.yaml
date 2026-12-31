@@ -382,3 +382,73 @@ tests:
     configs+: "-DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_GPCS_PER_PARTITION=4 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_WARPS=64 -DVX_CFG_NUM_THREADS=32"
     shape: {l2cache: true, l3cache: true}
     args: "-m 3"
+
+  # Four SMs that reach four L2 slices over a partition's crossbars. The fences
+  # of the same shape are in fence.yaml.
+  - id: xbar-4sm-amo
+    app: amo
+    drivers: [simx, rtlsim]
+    configs+: &xbar4 "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
+    shape: {l2cache: true}
+    args: "-n1"
+    touches: &xbar4_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
+              hw/rtl/VX_l2_block.sv, hw/rtl/VX_mp.sv, hw/rtl/VX_ltc.sv, hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
+              sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sim/simx/mem,
+              sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
+              sim/simx/hub.cpp, sim/simx/processor.cpp, tests/regression/amo]
+  - id: xbar-4sm-mstress
+    app: mstress
+    drivers: [simx, rtlsim]
+    configs+: *xbar4
+    shape: {l2cache: true}
+    touches: *xbar4_touches
+  # A queue per lane in place of one per slice at the CPC, and no share rule.
+  - id: xbar-4sm-mstress-laneq
+    app: mstress
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NOC_SLICE_QUEUES=0"
+    shape: {l2cache: true}
+    touches: *xbar4_touches
+  - id: xbar-4sm-sgemm
+    app: sgemm
+    drivers: [simx, rtlsim]
+    configs+: *xbar4
+    shape: {l2cache: true}
+    args: "-n32"
+    touches: *xbar4_touches
+  # Mixed traffic of a program that knows every byte it must find: own words, bytes
+  # and atomics, shared counters, a word another SM writes, messages behind a fence.
+  - id: xbar-4sm-mix
+    app: mem_mix
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
+    shape: {l2cache: true}
+    args: "-n8"
+    touches: *xbar4_touches
+  # Every level of the GPU is a module in the RTL and an object in SimX: both
+  # print a line per instance (HIER_TABLE) with its index, its parent and its
+  # children, and the two tables must be the same.
+  - id: instance-table
+    via: script
+    driver: rtlsim
+    tier: nightly
+    configs+: "-DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_L2_BLOCKS_PER_PARTITION=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_NOC_XBAR_ENABLE -DHIER_TABLE"
+    env: {ROWS: "35"}
+    touches: [hw/rtl/VX_platform.vh, hw/rtl/core/VX_core.sv, sim/simx/hier_table.h, sim/simx/core.cpp,
+              hw/rtl/VX_partition.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_cpc.sv, hw/rtl/VX_socket.sv,
+              hw/rtl/VX_l2_block.sv, hw/rtl/VX_mp.sv, hw/rtl/VX_ltc.sv, hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
+              sim/simx/partition.cpp, sim/simx/cluster.cpp, sim/simx/cpc.cpp, sim/simx/socket.cpp,
+              sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp, sim/simx/hub.cpp]
+    run: |
+      set -u
+      tmp=$(mktemp -d); fail=0
+      for drv in simx rtlsim; do
+        ./ci/blackbox.sh --driver=$drv --app=vecadd --l2cache > "$tmp/$drv.log" 2>&1 \
+          || { echo "FAIL: vecadd on $drv"; tail -n 20 "$tmp/$drv.log"; fail=1; }
+        grep '^HIER ' "$tmp/$drv.log" | sort > "$tmp/$drv.txt"
+      done
+      cat "$tmp/simx.txt"
+      [ "$(wc -l < "$tmp/simx.txt")" -eq "$ROWS" ] || { echo "FAIL: not $ROWS instances"; fail=1; }
+      diff "$tmp/simx.txt" "$tmp/rtlsim.txt" || { echo "FAIL: the tables differ"; fail=1; }
+      rm -rf "$tmp"
+      exit $fail

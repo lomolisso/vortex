@@ -530,6 +530,29 @@ tests:
     run: "make -C hw/unittest run-noc-adapter"
     touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, hw/unittest/noc_adapter,
               hw/unittest/Makefile, VX_config.toml, sim/simx/mem/noc_adapter.h, sim/simx/mem/noc_link.h, tests/unittest/noc_adapter]
+  - id: hw-noc-xbar
+    via: script
+    run: "make -C hw/unittest run-noc-xbar"
+    touches: [hw/rtl/noc, hw/rtl/libs, sw/common/link_ref.h, sw/common/xbar_ref.h, hw/unittest/noc_xbar, hw/unittest/noc_xbar_chk,
+              hw/unittest/Makefile, sim/simx/mem/noc_link.h, sim/simx/mem/noc_xbar.h, tests/unittest/noc_xbar]
+  # One crossbar switch alone, with far buffers shorter than a packet, against xbar_ref.h.
+  - id: hw-noc-switch
+    via: script
+    run: "make -C hw/unittest run-noc-switch"
+    touches: [hw/rtl/noc, hw/rtl/libs, sw/common/link_ref.h, sw/common/xbar_ref.h, hw/unittest/noc_switch,
+              hw/unittest/Makefile]
+  # One fence of an SM over every L2 slice it wrote, against fence_ref.h.
+  - id: hw-noc-fence
+    via: script
+    run: "make -C hw/unittest run-noc-fence"
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/packet_ref.h, sw/common/fence_ref.h,
+              hw/unittest/noc_fence, hw/unittest/Makefile, VX_config.toml]
+  # An L2 slice's memory packets on a memory bus of 64, 32 and 128 bytes.
+  - id: hw-noc-mem-bus
+    via: script
+    run: "make -C hw/unittest run-noc-mem-bus"
+    touches: [hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, hw/rtl/mem/VX_mem_bus_if.sv,
+              hw/unittest/noc_mem_bus, hw/unittest/Makefile, VX_config.toml]
   # The front end's PEs (benches and twins): the uniform
   # datapath (UR file, scoreboard UR mask, operand substitution, uniform PE) and the warp-op
   # unit, each bench's CSV equal to its SimX twin's, the twins equal to their goldens.

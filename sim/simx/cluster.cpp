@@ -19,6 +19,7 @@
 #include "constants.h"
 #include "types.h"
 #include "debug.h"
+#include "hier_table.h"
 #ifdef VX_CFG_EXT_OM_ENABLE
 #include "om_core.h"
 #include "om_unit.h"
@@ -35,6 +36,10 @@
 #include "dlmem/dlmem_xbar.h"
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
 #include "noc_adapter.h"
+#endif
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+#include "partition.h"
+#include "processor_impl.h"
 #endif
 
 using namespace vortex;
@@ -149,6 +154,7 @@ public:
       }
     }
 
+#ifndef VX_CFG_NOC_XBAR_ENABLE   // the L2 is the partition's, behind the CPCs' switches
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
     // Each SM reaches the L2 as packets over credited links, through its own port.
     std::vector<std::shared_ptr<NocMemPath>> noc_paths;
@@ -250,6 +256,7 @@ public:
       }
     }
 #endif // cluster-resident gfx caches
+#endif // !VX_CFG_NOC_XBAR_ENABLE
 
 #ifdef VX_CFG_VM_ENABLE
     // Shared cluster L2 TLB. Every core's two L1 TLBs are clients; its
@@ -439,6 +446,12 @@ public:
     if (cta_gang_->busy() || (launch_ && launch_->busy())) {
       return true;
     }
+  #ifdef VX_CFG_NOC_XBAR_ENABLE
+    for (auto& cpc : cpcs_) {
+      if (cpc->fences_open())
+        return true;
+    }
+  #endif
   #ifdef VX_CFG_EXT_OM_ENABLE
     // vx_om4 retires at export, so the ROP holds the launch until it drains,
     // as the RTL's graphics busy does.
@@ -527,7 +540,11 @@ public:
 
   Cluster::PerfStats perf_stats() const {
     Cluster::PerfStats perf_stats;
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+    perf_stats.l2cache = simobject_->processor()->l2_perf_stats(simobject_->id());
+#else
     perf_stats.l2cache = l2cache_->perf_stats();
+#endif
 #ifdef VX_CFG_EXT_RASTER_ENABLE
     perf_stats.raster = raster_core_->perf_stats();
     perf_stats.rcache = rcache_->perf_stats();
@@ -709,6 +726,9 @@ public:
   }
 #endif
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  const Cpc::Ptr& cpc(uint32_t c) const { return cpcs_.at(c); }
+#else
   void l2_flush_begin() {
     l2cache_->flush_begin();
   }
@@ -716,6 +736,7 @@ public:
   bool l2_flush_done() const {
     return l2cache_->flush_done();
   }
+#endif
 
   Core* get_core(uint32_t idx) const {
     uint32_t sockets_per_cluster = sockets_.size();
@@ -735,9 +756,11 @@ private:
   std::vector<Socket::Ptr>    sockets_;
   mutable uint32_t            last_running_ = 0;
   std::vector<core_barrier_t> gbarriers_;
+#ifndef VX_CFG_NOC_XBAR_ENABLE
   Cache::Ptr                  l2cache_;
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
   std::vector<std::shared_ptr<NocMemPath>> noc_paths_;
+#endif
 #endif
   uint32_t                    cores_per_socket_;
 #ifdef VX_CFG_EXT_DXA_ENABLE
@@ -773,8 +796,10 @@ Cluster::Cluster(const SimContext& ctx,
                  uint32_t cluster_id,
                  ProcessorImpl* processor)
   : SimObject(ctx, name)
+#ifndef VX_CFG_NOC_XBAR_ENABLE
   , mem_req_out(VX_CFG_L2_MEM_PORTS, this)
   , mem_rsp_in(VX_CFG_L2_MEM_PORTS, this)
+#endif
   , gbar_arrive_in(this)
   , gbar_resume_out(NUM_SOCKETS * VX_CFG_SOCKET_SIZE, this)
   , gang_evt_out(this, 64)
@@ -782,6 +807,14 @@ Cluster::Cluster(const SimContext& ctx,
   , processor_(processor)
   , impl_(new Impl(this))
 {
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  const uint32_t l2s = 0;
+#else
+  const uint32_t l2s = 1;
+#endif
+  HIER_ROW("HIER VX_cluster %d in VX_partition %d: %d VX_cpc, %d L2\n", cluster_id,
+           cluster_id / (VX_CFG_NUM_CLUSTERS / VX_CFG_NUM_PARTITIONS), VX_CFG_CPCS_PER_GPC, l2s);
+  __unused(l2s);
   gbar_arrive_in.bind(this, &Cluster::on_gbar_arrive);
 }
 
@@ -899,6 +932,11 @@ void Cluster::rtcache_flush_begin() { impl_->rtcache_flush_begin(); }
 bool Cluster::rtcache_flush_done() const { return impl_->rtcache_flush_done(); }
 #endif
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+const Cpc::Ptr& Cluster::cpc(uint32_t c) const {
+  return impl_->cpc(c);
+}
+#else
 void Cluster::l2_flush_begin() {
   impl_->l2_flush_begin();
 }
@@ -906,6 +944,7 @@ void Cluster::l2_flush_begin() {
 bool Cluster::l2_flush_done() const {
   return impl_->l2_flush_done();
 }
+#endif
 
 #ifdef VX_CFG_EXT_RASTER_ENABLE
 RasterCore::Ptr& Cluster::raster_core() {

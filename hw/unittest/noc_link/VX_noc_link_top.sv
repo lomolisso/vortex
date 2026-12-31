@@ -16,6 +16,9 @@
 // One VX_link per configuration of link_cases.h, all driven at once. A flit's
 // payload is a pattern of a 32-bit seed over its whole width; out_ok says that
 // all of it arrived. REFUSE builds one link that must not elaborate.
+`ifndef LINK_OUT_REG
+`define LINK_OUT_REG 0
+`endif
 module VX_noc_link_top #(
     parameter REFUSE = 0,
 
@@ -135,7 +138,8 @@ module VX_noc_link_top #(
             .CLK_MUL (32'(CASES[NUM_CASES-1-i][3])),
             .STAGES  (32'(CASES[NUM_CASES-1-i][4])),
             .CREDITS ((CLASSES * 16)'(per_class(i, 6))),
-            .MAX_LEN ((CLASSES * 16)'(per_class(i, 10)))
+            .MAX_LEN ((CLASSES * 16)'(per_class(i, 10))),
+            .OUT_REG (`LINK_OUT_REG)
         ) link (
             .clk       (clk),
             .reset     (reset),

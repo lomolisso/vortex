@@ -81,6 +81,72 @@ tests:
     shape: {cores: 2, l2cache: true}
     args: "-tstorm"
     touches: *fence_noc_touches
+  # Four SMs over a partition's crossbars to four L2 slices. The second one homes
+  # every message in one slice, which the SMs that pass none keep busy, and the
+  # flags in others: a fence that does not wait for each slice written fails.
+  - id: order-4sm-xbar
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: &fence_xbar "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
+    shape: {l2cache: true}
+    args: "-torder"
+    touches: &fence_xbar_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
+              hw/rtl/VX_l2_block.sv, hw/rtl/VX_mp.sv, hw/rtl/VX_ltc.sv, hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
+              sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sim/simx/mem,
+              sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
+              sim/simx/hub.cpp, sim/simx/processor.cpp, tests/regression/fence]
+  - id: slices-4sm-xbar
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: *fence_xbar
+    shape: {l2cache: true}
+    args: "-torder -s4"
+    touches: *fence_xbar_touches
+  - id: storm-4sm-xbar
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: *fence_xbar
+    shape: {l2cache: true}
+    args: "-tstorm"
+    touches: *fence_xbar_touches
+  # The same messages with their slice slowed to one request in 256 cycles, so
+  # that data still waits there when the flag is up in another slice. It passes
+  # only if the fence waited for the data's slice; the second case builds a join
+  # that asks the first slice alone and requires the test to find stale bytes.
+  - id: slices-4sm-slow
+    app: fence
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DNOC_TEST_SLOW_SLICE=256"
+    shape: {l2cache: true}
+    args: "-torder -s4 -n3"
+    touches: *fence_xbar_touches
+  - id: slices-4sm-slow-broken
+    via: script
+    driver: simx
+    configs+: &fence_broken "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DNOC_TEST_SLOW_SLICE=256 -DNOC_TEST_FENCE_ONE_HOME"
+    env: {DRIVER: simx}
+    run: &fence_broken_run |
+      set -u
+      tmp=$(mktemp -d)
+      ./ci/blackbox.sh --driver="$DRIVER" --app=fence --l2cache --args="-torder -s4 -n3" > "$tmp/run.log" 2>&1; rc=$?
+      result=$(grep -E "^order: [0-9]+ messages" "$tmp/run.log")
+      if [ $rc -ne 0 ] && echo "$result" | grep -qE " [1-9][0-9]* stale, 0 lost, 0 clobbered, 0 flags"; then
+        echo "OK: the broken join is noticed: $result"
+        rc=0
+      else
+        echo "FAIL: exit code $rc, expected stale bytes and nothing else:"; tail -n 30 "$tmp/run.log"
+        rc=1
+      fi
+      rm -rf "$tmp"
+      exit $rc
+    touches: *fence_xbar_touches
+  - id: slices-4sm-slow-broken
+    via: script
+    driver: rtlsim
+    configs+: *fence_broken
+    env: {DRIVER: rtlsim}
+    run: *fence_broken_run
+    touches: *fence_xbar_touches
   # Cluster-scope fence (DLMEM, XLEN 64): pairs of blocks of one cluster, on
   # different cores, pass messages through global memory with
   # vx_fence_cluster(); the reader's L1 holds the previous message, so a fence

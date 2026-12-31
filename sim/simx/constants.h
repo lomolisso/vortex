@@ -87,6 +87,10 @@ inline constexpr uint32_t VX_CFG_L2_PTW_IDX      = VX_CFG_L2_DEMAND_REQS;
 inline constexpr uint32_t VX_CFG_L3_NUM_REQS     = VX_CFG_NUM_CLUSTERS * VX_CFG_L2_MEM_PORTS
                                                  + ((PTW_ON_L2 == 0) ? 1u : 0u);
 inline constexpr uint32_t VX_CFG_L3_PTW_IDX      = VX_CFG_NUM_CLUSTERS * VX_CFG_L2_MEM_PORTS;
+#elif defined(VX_CFG_NOC_XBAR_ENABLE)
+// An L2 slice has one input, from its crossbar lane.
+inline constexpr uint32_t VX_CFG_L2_NUM_REQS     = 1;
+inline constexpr uint32_t VX_CFG_L3_NUM_REQS     = VX_CFG_NUM_SLICES * VX_CFG_L2_MEM_PORTS;
 #else
 inline constexpr uint32_t VX_CFG_L2_NUM_REQS     = VX_CFG_L2_DEMAND_REQS;
 inline constexpr uint32_t VX_CFG_L3_NUM_REQS     = VX_CFG_NUM_CLUSTERS * VX_CFG_L2_MEM_PORTS;

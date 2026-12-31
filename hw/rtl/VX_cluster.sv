@@ -32,7 +32,15 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     VX_dcr_bus_if.slave         dcr_bus_if,
 
     // Memory
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    // The lanes of each CPC to and from the memory partitions.
+    output VX_noc_lane_pkg::req_lane_t [CPCS_PER_GPC-1:0][VX_noc_lane_pkg::CPC_LANES-1:0] lane_req,
+    input  wire [CPCS_PER_GPC-1:0][VX_noc_lane_pkg::CPC_LANES-1:0][VX_noc_lane_pkg::REQ_CREDITW-1:0] lane_req_credit,
+    input  VX_noc_lane_pkg::rsp_lane_t [CPCS_PER_GPC-1:0][VX_noc_lane_pkg::CPC_LANES-1:0] lane_rsp,
+    output wire [CPCS_PER_GPC-1:0][VX_noc_lane_pkg::CPC_LANES-1:0] lane_rsp_credit,
+`else
     VX_mem_bus_if.master        mem_bus_if [L2_MEM_PORTS],
+`endif
 
     // KMU bus
     VX_kmu_bus_if.slave         kmu_bus_if[1],
@@ -74,7 +82,9 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `endif
 
 `ifdef PERF_ENABLE
+`ifndef VX_CFG_NOC_XBAR_ENABLE
     cache_perf_t l2_perf;
+`endif
     sysmem_perf_t sysmem_perf_tmp;
 `ifdef VX_CFG_EXT_RASTER_ENABLE
     raster_perf_t gfx_raster_perf;
@@ -86,7 +96,9 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 `endif
     always @(*) begin
         sysmem_perf_tmp = sysmem_perf;
+    `ifndef VX_CFG_NOC_XBAR_ENABLE
         sysmem_perf_tmp.l2cache = l2_perf;
+    `endif
     `ifdef VX_CFG_EXT_RASTER_ENABLE
         sysmem_perf_tmp.raster = gfx_raster_perf;
         sysmem_perf_tmp.rcache = gfx_rcache_perf;
@@ -97,6 +109,9 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     `endif
     end
 `endif
+
+    `HIER_ROW (("HIER VX_cluster %0d in VX_partition %0d: %0d VX_cpc, %0d L2",
+        CLUSTER_ID, CLUSTER_ID / GPCS_PER_PARTITION, CPCS_PER_GPC, (`VX_CFG_NOC_XBAR_ENABLED != 0) ? 0 : 1))
 
     VX_kmu_bus_if per_socket_kmu_bus_if[NUM_SOCKETS]();
 
@@ -236,6 +251,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         , .rel_ready   (gang_rel_ready)
     );
 
+`ifndef VX_CFG_NOC_XBAR_ENABLE
     // L2 input buses (socket ports + cluster-resident gfx cache ports)
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
@@ -247,6 +263,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
         .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
     ) socket_mem_bus_if[L2_SOCKET_REQS]();
+`endif
 
 `ifdef VX_CFG_EXT_RASTER_ENABLE
     VX_mem_bus_if #(
@@ -262,6 +279,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     ) ocache_l2_bus_if();
 `endif
 
+`ifndef VX_CFG_NOC_XBAR_ENABLE
     VX_mem_bus_if #(
         .DATA_SIZE (L2_SECTOR_SIZE),
         .TAG_WIDTH (L2_MEM_TAG_WIDTH)
@@ -305,6 +323,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .core_bus_if    (per_socket_mem_bus_if),
         .mem_bus_if     (l2_mem_bus_if)
     );
+`endif
 
     // Cluster DCR distribution — declared before its consumers (sockets/gfx).
 `ifdef EXT_GFX_CLUSTER_ENABLE
@@ -335,7 +354,10 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     ) gfx_l2_out_bus_if [L2_SOCKET_REQS]();
 `endif
 
-`ifdef VX_CFG_NOC_ADAPTER_ENABLE
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    // The L2 is the partition's: the SMs' ports end in their CPCs.
+    wire [CPCS_PER_GPC-1:0] noc_busy;
+`elsif VX_CFG_NOC_ADAPTER_ENABLE
     // SMs reach the L2 as packets over credited links, each through its own port.
     wire [L2_SOCKET_REQS-1:0] noc_busy;
 
@@ -383,9 +405,11 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     end
 `endif
 
+`ifndef VX_CFG_NOC_XBAR_ENABLE
     for (genvar i = 0; i < L2_MEM_PORTS; ++i) begin : g_l2_mem_out
         `ASSIGN_VX_MEM_BUS_IF (mem_bus_if[i], l2_mem_bus_if[i]);
     end
+`endif
 
     ///////////////////////////////////////////////////////////////////////////
 
@@ -537,10 +561,12 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
         VX_dcr_bus_if cpc_dcr_bus_if[TPCS_PER_CPC]();
 
+    `ifndef VX_CFG_NOC_XBAR_ENABLE
         VX_mem_bus_if #(
             .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
             .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
         ) cpc_mem_bus_if[TPCS_PER_CPC * L1_MEM_PORTS]();
+    `endif
 
     `ifdef VX_CFG_VM_ENABLE
         VX_tlb_bus_if #(.ID_WIDTH (TLB_SOCKET_ID_WIDTH)) cpc_tlb_bus_if[TPCS_PER_CPC]();
@@ -575,9 +601,11 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
             assign per_socket_dcr_bus_if[j].rsp_valid = cpc_dcr_bus_if[t].rsp_valid;
             assign per_socket_dcr_bus_if[j].rsp_data  = cpc_dcr_bus_if[t].rsp_data;
 
+        `ifndef VX_CFG_NOC_XBAR_ENABLE
             for (genvar m = 0; m < L1_MEM_PORTS; ++m) begin : g_mem
                 `ASSIGN_VX_MEM_BUS_IF (socket_mem_bus_if[j * L1_MEM_PORTS + m], cpc_mem_bus_if[t * L1_MEM_PORTS + m]);
             end
+        `endif
 
         `ifdef VX_CFG_VM_ENABLE
             `ASSIGN_VX_MEM_BUS_IF (per_socket_tlb_bus_if[j], cpc_tlb_bus_if[t]);
@@ -648,7 +676,15 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             .dcr_bus_if     (cpc_dcr_bus_if),
 
+        `ifdef VX_CFG_NOC_XBAR_ENABLE
+            .lane_req        (lane_req[c]),
+            .lane_req_credit (lane_req_credit[c]),
+            .lane_rsp        (lane_rsp[c]),
+            .lane_rsp_credit (lane_rsp_credit[c]),
+            .noc_busy        (noc_busy[c]),
+        `else
             .mem_bus_if     (cpc_mem_bus_if),
+        `endif
 
         `ifdef VX_CFG_VM_ENABLE
             .cluster_tlb_bus_if (cpc_tlb_bus_if),

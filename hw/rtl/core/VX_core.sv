@@ -90,6 +90,9 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     // Status
     output wire             busy
 );
+    `HIER_ROW (("HIER VX_core %0d in VX_socket %0d: %0d warps, %0d threads",
+        CORE_ID, CORE_ID / `VX_CFG_SOCKET_SIZE, `VX_CFG_NUM_WARPS, `VX_CFG_NUM_THREADS))
+
     VX_schedule_if      schedule_if();
     VX_fetch_if         fetch_if();
     VX_decode_if        decode_if();

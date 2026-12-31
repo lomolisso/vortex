@@ -136,6 +136,25 @@ static void storm(kernel_arg_t* arg) {
 	}
 }
 
+// Stores to lines homed in the messages' slice until the last message is read,
+// from the cores that send and read none.
+static void order_flood(kernel_arg_t* arg, uint32_t lane) {
+	auto lines = (volatile uint8_t*)arg->flood_addr;
+	auto ack   = (volatile uint32_t*)arg->ctrl_addr + STORM_LINE_WORDS;
+	auto cores = ack + STORM_LINE_WORDS;
+	for (uint32_t b = 0; b < 2; ++b) {
+		uint32_t core;
+		while ((core = amo_read(&cores[b])) == 0);
+		if (core == 1 + (uint32_t)vx_core_id())
+			return;
+	}
+	uint32_t n = blockIdx.x * 61;
+	for (uint32_t t = 0; t < arg->storm_budget && amo_read(ack) != arg->storm_iters; ++t) {
+		for (uint32_t i = 0; i < ORDER_LINES; ++i, ++n)
+			*(volatile uint32_t*)&lines[order_line(n % ORDER_FLOOD_LINES, arg->order_slices) + 4 * (lane % 16)] = n;
+	}
+}
+
 // The first warp of core 0 sends messages to the first warp of core 1: stores,
 // a fence, then the flag, written by a store or by an atomic in turns. The
 // reader polls with an atomic, and has never touched the lines it then loads:
@@ -143,17 +162,33 @@ static void storm(kernel_arg_t* arg) {
 // shared level reads as old.
 static void order(kernel_arg_t* arg) {
 	const uint32_t lane = threadIdx.x;
-	if (lane >= (uint32_t)vx_num_threads() || blockIdx.x > 1)
+	const uint32_t slices = arg->order_slices;
+	if (lane >= (uint32_t)vx_num_threads())
 		return;
+	if (blockIdx.x > 1) {
+		if (slices > 1)
+			order_flood(arg, lane);
+		return;
+	}
 	auto rec  = (volatile uint32_t*)arg->rec_addr + (blockIdx.x * blockDim.x + lane) * ORDER_REC_WORDS;
 	auto data = (volatile uint8_t*)arg->src0_addr;
 	auto flag = (volatile uint32_t*)arg->ctrl_addr;
 	const uint32_t rounds = arg->storm_iters;
+	const uint32_t lines = order_lines(slices);
+	// Few live values: a reload from the stack between the fence and the flag
+	// could wait behind the stores and hide that the fence did not.
+	const intptr_t step = order_line(1, slices) - order_line(0, slices);
 	uint32_t stale = 0, timeouts = 0;
+	if (lane == 0)
+		amo_add(&flag[2 * STORM_LINE_WORDS + blockIdx.x], 1 + vx_core_id());
 	for (uint32_t r = 0; r < rounds; ++r) {
 		if (blockIdx.x == 0) {
-			for (uint32_t i = 0; i < ORDER_LINES; ++i)
-				data[order_offset(r, i, lane)] = order_value(r, i, lane);
+			// Unrolled, so that the stores follow each other and queue up on their way.
+			volatile uint8_t* line = &data[order_offset(r, 0, lane, slices)];
+			uint32_t value = order_value(r, 0, lane);
+			#pragma GCC unroll 16
+			for (uint32_t i = 0; i < lines; ++i, line += step)
+				*line = (uint8_t)value++;
 			vx_fence();
 			if (r & 1)
 				amo_add(&flag[lane], 1);
@@ -166,8 +201,10 @@ static void order(kernel_arg_t* arg) {
 			while (amo_read(&flag[lane]) != r + 1 && polls < arg->storm_budget)
 				++polls;
 			timeouts += (polls == arg->storm_budget);
-			for (uint32_t i = ORDER_LINES; i-- != 0;)
-				stale += (data[order_offset(r, i, lane)] != order_value(r, i, lane));
+			volatile uint8_t* line = &data[order_offset(r, lines - 1, lane, slices)];
+			uint32_t value = order_value(r, lines - 1, lane);
+			for (uint32_t i = 0; i < lines; ++i, line -= step)
+				stale += (*line != (uint8_t)value--);
 			vx_fence();
 			amo_add(&flag[STORM_LINE_WORDS + lane], 1);
 		}

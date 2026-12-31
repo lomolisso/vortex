@@ -44,6 +44,7 @@
 #include "processor_impl.h"
 #include "kmu.h"
 #include "debug.h"
+#include "hier_table.h"
 #ifdef VX_CFG_EXT_TCU_ENABLE
 #include "tcu_unit.h"
 #endif
@@ -1319,6 +1320,8 @@ Core::Core(const SimContext& ctx,
   , socket_(socket)
   , impl_(new Impl(ctx, this))
 {
+  HIER_ROW("HIER VX_core %d in VX_socket %d: %d warps, %d threads\n", core_id, core_id / VX_CFG_SOCKET_SIZE,
+           VX_CFG_NUM_WARPS, VX_CFG_NUM_THREADS);
   gbar_resume_in.bind(this, &Core::on_gbar_resume);
 #ifdef VX_CFG_EXT_RASTER_ENABLE
   fwd_arm_in.bind(this, &Core::on_fwd_arm);

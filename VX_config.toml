@@ -25,13 +25,15 @@ VX_CFG_CPCS_PER_GPC = 1
 VX_CFG_TPCS_PER_CPC = 1
 VX_CFG_SMS_PER_TPC = 1
 
-# Memory tree: partition > MP > LTC > L2 slice (one DRAM channel per slice).
-VX_CFG_MPS_PER_PARTITION = 1
+# Memory tree: partition > L2 block > MP > LTC > L2 slice (one DRAM channel per slice).
+VX_CFG_L2_BLOCKS_PER_PARTITION = 1
+VX_CFG_MPS_PER_L2_BLOCK = 1
 VX_CFG_LTCS_PER_MP = 1
 VX_CFG_SLICES_PER_LTC = 1
 
 VX_CFG_NUM_GPCS = "expr: $VX_CFG_NUM_PARTITIONS * $VX_CFG_GPCS_PER_PARTITION"
 VX_CFG_SMS_PER_GPC = "expr: $VX_CFG_CPCS_PER_GPC * $VX_CFG_TPCS_PER_CPC * $VX_CFG_SMS_PER_TPC"
+VX_CFG_MPS_PER_PARTITION = "expr: $VX_CFG_L2_BLOCKS_PER_PARTITION * $VX_CFG_MPS_PER_L2_BLOCK"
 VX_CFG_NUM_SLICES = "expr: $VX_CFG_NUM_PARTITIONS * $VX_CFG_MPS_PER_PARTITION * $VX_CFG_LTCS_PER_MP * $VX_CFG_SLICES_PER_LTC"
 
 [[check]]
@@ -40,7 +42,9 @@ GPCS_PER_PARTITION_POW2 = ["expr: is_pow2($VX_CFG_GPCS_PER_PARTITION)", "VX_CFG_
 CPCS_PER_GPC_POW2 = ["expr: is_pow2($VX_CFG_CPCS_PER_GPC)", "VX_CFG_CPCS_PER_GPC must be a power of two >= 1"]
 TPCS_PER_CPC_POW2 = ["expr: is_pow2($VX_CFG_TPCS_PER_CPC)", "VX_CFG_TPCS_PER_CPC must be a power of two >= 1"]
 SMS_PER_TPC_POW2 = ["expr: is_pow2($VX_CFG_SMS_PER_TPC)", "VX_CFG_SMS_PER_TPC must be a power of two >= 1"]
-MPS_PER_PARTITION_POW2 = ["expr: is_pow2($VX_CFG_MPS_PER_PARTITION)", "VX_CFG_MPS_PER_PARTITION must be a power of two >= 1"]
+L2_BLOCKS_PER_PARTITION_POW2 = ["expr: is_pow2($VX_CFG_L2_BLOCKS_PER_PARTITION)", "VX_CFG_L2_BLOCKS_PER_PARTITION must be a power of two >= 1"]
+MPS_PER_L2_BLOCK_POW2 = ["expr: is_pow2($VX_CFG_MPS_PER_L2_BLOCK)", "VX_CFG_MPS_PER_L2_BLOCK must be a power of two >= 1"]
+MPS_PER_PARTITION_DERIVED = ["expr: $VX_CFG_MPS_PER_PARTITION == $VX_CFG_L2_BLOCKS_PER_PARTITION * $VX_CFG_MPS_PER_L2_BLOCK", "VX_CFG_MPS_PER_PARTITION is derived: set VX_CFG_L2_BLOCKS_PER_PARTITION and VX_CFG_MPS_PER_L2_BLOCK"]
 LTCS_PER_MP_POW2 = ["expr: is_pow2($VX_CFG_LTCS_PER_MP)", "VX_CFG_LTCS_PER_MP must be a power of two >= 1"]
 SLICES_PER_LTC_POW2 = ["expr: is_pow2($VX_CFG_SLICES_PER_LTC)", "VX_CFG_SLICES_PER_LTC must be a power of two >= 1"]
 E12_SM_XLEN64 = ["expr: $VX_CFG_XLEN == 64", "the SM memory path requires XLEN 64"]
@@ -310,8 +314,9 @@ VX_CFG_DRAM_BGS = "expr: min($VX_CFG_DRAM_BGS_MAX, $VX_CFG_DRAM_BANKS / $VX_CFG_
 VX_CFG_DRAM_BANKS_PER_BG = "expr: $VX_CFG_DRAM_BANKS / ($VX_CFG_DRAM_PCS * $VX_CFG_DRAM_BGS)"
 VX_CFG_DRAM_ROWS_PER_BANK = "expr: $VX_CFG_GLOBAL_MEM_SIZE / ($VX_CFG_DRAM_CHANNELS * $VX_CFG_DRAM_BANKS * $VX_CFG_DRAM_ROW_BYTES)"
 VX_CFG_DRAM_DATA_RATE_MTS = "expr: 2 * $VX_CFG_DRAM_CLOCK_MHZ"
-# One memory controller per memory partition (07 §1).
-VX_CFG_DRAM_NUM_MCS = "expr: $VX_CFG_NUM_PARTITIONS * $VX_CFG_MPS_PER_PARTITION"
+# One memory controller per LTC. The specification (07 §1) counts one per memory partition,
+# an MP of two LTCs there; ours belongs to the LTC, whose slices it serves.
+VX_CFG_DRAM_NUM_MCS = "expr: $VX_CFG_NUM_PARTITIONS * $VX_CFG_MPS_PER_PARTITION * $VX_CFG_LTCS_PER_MP"
 
 # Controller policies: close the row unless a queued request hits it (07 §4, §8),
 # age-based read/write switch (18 §9.8, §9.11); scheduler not in the spec; HBM3
@@ -433,7 +438,7 @@ VX_CFG_FNCP_PE_RATIO = 1
 
 [amo]
 # LR/SC reservation stations per LLC bank; line-indexed in BRAM, eviction yields legal spurious SC failures
-VX_CFG_AMO_RS_SIZE = "expr: max($VX_CFG_NUM_WARPS, up($VX_CFG_NUM_CORES * $VX_CFG_NUM_WARPS / $VX_CFG_L2_NUM_BANKS))"
+VX_CFG_AMO_RS_SIZE = "expr: max($VX_CFG_NUM_WARPS, up($VX_CFG_NUM_SMS * $VX_CFG_NUM_WARPS / $VX_CFG_NUM_SLICES)) if $VX_CFG_NOC_XBAR_ENABLE else max($VX_CFG_NUM_WARPS, up($VX_CFG_NUM_CORES * $VX_CFG_NUM_WARPS / $VX_CFG_L2_NUM_BANKS))"
 
 [vpu]
 VX_CFG_NUM_VPU_LANES = "expr: $VX_CFG_SIMD_WIDTH"
@@ -519,16 +524,17 @@ VX_CFG_L1_MEM_PORTS = "expr: $VX_CFG_SOCKET_SIZE"
 [l2cache]
 VX_CFG_L2_SIZE = 1048576
 VX_CFG_L2_NUM_WAYS = 8
-VX_CFG_L2_WRITEBACK = "expr: int($l2_is_llc and $single_cluster)"
+VX_CFG_L2_WRITEBACK = "expr: int($l2_is_llc and ($single_cluster or $VX_CFG_NOC_XBAR_ENABLED))"
 VX_CFG_L2_DIRTYBYTES = 0
 VX_CFG_L2_REPL_POLICY = "expr: $__cache_repl_fifo"
 VX_CFG_L2_MSHR_SIZE = 16
-VX_CFG_L2_LATENCY = "expr: 4 + max(0, clog2($VX_CFG_L2_SIZE) - clog2(1048576))"
+VX_CFG_L2_LATENCY = "expr: 4 + max(0, clog2($VX_CFG_L2_SIZE // $part_slices) - clog2(1048576)) if $VX_CFG_NOC_XBAR_ENABLE else 4 + max(0, clog2($VX_CFG_L2_SIZE) - clog2(1048576))"
 VX_CFG_L2_MRSQ_SIZE = 4
 VX_CFG_L2_MREQ_SIZE = 0
 VX_CFG_L2_CRSQ_SIZE = 0
 
-VX_CFG_L2_NUM_BANKS = "expr: pow(2, clog2(min($VX_CFG_L2_NUM_REQS, 16)))"
+# Behind the crossbars these count per slice.
+VX_CFG_L2_NUM_BANKS = "expr: 1 if $VX_CFG_NOC_XBAR_ENABLE else pow(2, clog2(min($VX_CFG_L2_NUM_REQS, 16)))"
 VX_CFG_L2_MEM_PORTS = "expr: min($VX_CFG_L2_NUM_BANKS, $VX_CFG_DRAM_CHANNELS) if $VX_CFG_L2_ENABLE else min($VX_CFG_L2_NUM_REQS, $VX_CFG_DRAM_CHANNELS)"
 
 [l2slice]
@@ -683,12 +689,52 @@ VX_CFG_N5_LINE_BYTES = "expr: $VX_CFG_DCACHE_LINE_SIZE"      # 13/spec.md §9.2
 
 [noc]
 # The packets of hw/rtl/noc between the L1s' memory ports and the L2, through an adapter at each end of a credited link.
-VX_CFG_NOC_ADAPTER_ENABLE = false
+# The crossbars bring the adapters with them.
+VX_CFG_NOC_ADAPTER_ENABLE = "expr: $VX_CFG_NOC_XBAR_ENABLE"
 # The link: phits per flit, flops each way, and its clock as the core's divided by DIV or multiplied by MUL (VX_link).
 VX_CFG_NOC_LINK_SER     = 1
 VX_CFG_NOC_LINK_STAGES  = 0
 VX_CFG_NOC_LINK_CLK_DIV = 1
 VX_CFG_NOC_LINK_CLK_MUL = 1
+
+# The network of a partition: a request and a reply switch in every CPC (VX_cpc) and every memory partition (VX_mp), with
+# lanes between them; every SM reaches every L2 slice. The L2 is then the partition's, VX_CFG_L2_SIZE over its slices.
+VX_CFG_NOC_XBAR_ENABLE = false
+part_sms    = "expr: $VX_CFG_NUM_SMS // $VX_CFG_NUM_PARTITIONS"
+part_slices = "expr: $VX_CFG_NUM_SLICES // $VX_CFG_NUM_PARTITIONS"
+# Lanes between a CPC and a memory partition, each way: a CPC has two per SM over all memory partitions.
+VX_CFG_NOC_LANES = "expr: max(1, 2 * $VX_CFG_SMS_PER_CPC // $VX_CFG_MPS_PER_PARTITION)"
+# Flits per input of the four switches: requests at the CPC (per SM) and at the memory partition (per lane), replies at the
+# memory partition (per slice) and at the CPC (per lane). _SRAM: the store is made of macros, with a read of one cycle more.
+VX_CFG_NOC_CPC_QUEUE      = 64
+VX_CFG_NOC_CPC_QUEUE_SRAM = 0
+VX_CFG_NOC_MP_QUEUE       = 64
+VX_CFG_NOC_MP_QUEUE_SRAM  = 1
+VX_CFG_NOC_REPLY_QUEUE    = 16
+VX_CFG_NOC_EGRESS_QUEUE   = 16
+# 1: at the CPC an SM's requests wait in a queue per slice, and a slice may take a place of a lane at the memory partition
+# only while it holds fewer than are free, so a slice that stands still leaves the lanes to the others.
+# 0: a queue per lane, and the places go to whoever asks first.
+VX_CFG_NOC_SLICE_QUEUES   = 1
+# Parts of a CPC's reply switch that decide alone: part b serves every SM whose number in the CPC is b modulo their count.
+VX_CFG_NOC_EGRESS_BLOCKS  = "expr: min(2, $VX_CFG_SMS_PER_CPC)"
+# Flops each way: SM to CPC, on the lanes, memory partition to slice. The lanes alone take VX_CFG_NOC_LINK_SER and _CLK_*.
+VX_CFG_NOC_STAGES_SM    = 0
+VX_CFG_NOC_STAGES_LANE  = 3
+VX_CFG_NOC_STAGES_SLICE = 0
+# Fences and flushes of one SM that may wait for their slices at a time (VX_noc_fence_join).
+VX_CFG_NOC_FENCES = 4
+
+[[check]]
+NOC_XBAR_L2 = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or ($VX_CFG_L2_ENABLED == 1 and $VX_CFG_L3_ENABLED == 0)", "the crossbars lead to an L2 that is the last level (VX_CFG_L2_ENABLE, no VX_CFG_L3_ENABLE)"]
+NOC_XBAR_ONE_PARTITION = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or $VX_CFG_NUM_PARTITIONS == 1", "the crossbars need the link between partitions, which is not built: VX_CFG_NUM_PARTITIONS must be 1"]
+NOC_XBAR_CLIENTS = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or not ($VX_CFG_VM_ENABLE or $VX_CFG_EXT_RASTER_ENABLE or $VX_CFG_EXT_OM_ENABLE)", "the page walker and the graphics caches have no port on the crossbars"]
+NOC_XBAR_ADAPTER = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or $VX_CFG_NOC_ADAPTER_ENABLED == 1", "the crossbars need VX_CFG_NOC_ADAPTER_ENABLE"]
+NOC_XBAR_LANES = ["expr: is_pow2($VX_CFG_NOC_LANES)", "VX_CFG_NOC_LANES must be a power of two"]
+NOC_XBAR_QUEUES = ["expr: is_pow2($VX_CFG_NOC_CPC_QUEUE) and is_pow2($VX_CFG_NOC_MP_QUEUE) and is_pow2($VX_CFG_NOC_REPLY_QUEUE) and is_pow2($VX_CFG_NOC_EGRESS_QUEUE)", "the queues of the crossbars (VX_CFG_NOC_*_QUEUE) must be powers of two"]
+NOC_XBAR_EGRESS = ["expr: is_pow2($VX_CFG_NOC_EGRESS_BLOCKS) and $VX_CFG_NOC_EGRESS_BLOCKS <= $VX_CFG_SMS_PER_CPC", "VX_CFG_NOC_EGRESS_BLOCKS must be a power of two of at most the SMs of a CPC"]
+NOC_XBAR_STAGES = ["expr: $VX_CFG_NOC_STAGES_LANE % $VX_CFG_NOC_LINK_CLK_MUL == 0", "the flops of a lane (VX_CFG_NOC_STAGES_LANE) must take whole core cycles: a multiple of VX_CFG_NOC_LINK_CLK_MUL"]
+NOC_XBAR_FENCES = ["expr: $VX_CFG_NOC_FENCES >= 2 and is_pow2($VX_CFG_NOC_FENCES)", "VX_CFG_NOC_FENCES must be a power of two >= 2"]
 
 [partlink]
 # The links between GPU partitions, one per slice and pair of partitions: hw/rtl/noc/VX_part_port.sv, sim/simx/mem/part_link.h.

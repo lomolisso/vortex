@@ -18,6 +18,7 @@
 #include "constants.h"
 #include "exec_domains.h"
 #include "types.h"
+#include "hier_table.h"
 #ifdef VX_CFG_EXT_DXA_ENABLE
 #include "dxa_core.h"
 #include "dxa_compl.h"
@@ -566,7 +567,10 @@ Socket::Socket(const SimContext& ctx,
   , socket_id_(socket_id)
   , cluster_(cluster)
   , impl_(new Impl(this))
-{}
+{
+  HIER_ROW("HIER VX_socket %d in VX_cpc %d: %d VX_core\n", socket_id,
+           socket_id / NUM_SOCKETS * VX_CFG_CPCS_PER_GPC + socket_id % VX_CFG_CPCS_PER_GPC, VX_CFG_SOCKET_SIZE);
+}
 
 Socket::~Socket() {
   delete impl_;
