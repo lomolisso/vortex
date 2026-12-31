@@ -210,12 +210,12 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W (DLMEM_CORE_W)
-    ) row_out_if();
+    ) row_out_if[1]();
 
-    assign row_out_if.ready = row_out_ready;
-    assign row_out_valid    = row_out_if.valid;
-    assign row_out_data     = row_out_if.data;
-    assign row_out_dst      = row_out_if.dst;
+    assign row_out_if[0].ready = row_out_ready;
+    assign row_out_valid    = row_out_if[0].valid;
+    assign row_out_data     = row_out_if[0].data;
+    assign row_out_dst      = row_out_if[0].dst;
 
     dxa_bg_compl_t [`VX_CFG_SOCKET_SIZE-1:0] bg_compl_w;
     assign bg_compl = bg_compl_w;
@@ -236,8 +236,7 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     VX_dxa_core #(
         .INSTANCE_ID     (INSTANCE_ID),
-        .NUM_REQS        (1),
-        .GMEM_OUT_PORTS  (GMEM_OUT_PORTS)
+        .NUM_REQS        (1)
     ) dxa_core (
         .clk               (clk),
         .reset             (reset),

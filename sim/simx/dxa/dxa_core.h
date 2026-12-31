@@ -60,11 +60,9 @@ public:
   // each core's DxaUnit::req_out here.
   std::vector<SimChannel<DxaReq>>  dxa_req_in;
 
-  // GMEM ports to L2 (size = kDxaMemPorts). Internally fed by gmem_arb_
-  // from VX_CFG_NUM_DXA_CORES worker outputs.
+  // Per worker, its memory port (the TMA source of its SM's port).
   std::vector<SimChannel<MemReq>>  gmem_req_out;
   std::vector<SimChannel<MemRsp>>  gmem_rsp_in;
-  MemArbiter::Ptr                  gmem_arb_;
 
   // Per SM, the engine's requests its port's request FIFO took (SmPort::TmaAccOut).
   std::vector<SimChannel<MemReq>>  gmem_acc_in;
@@ -89,9 +87,10 @@ public:
   // DXA completion unit.
   std::vector<SimChannel<uint32_t>> compl_release_out;
 
-  // The row egress: the flits of copies into a block on another core of the
-  // cluster, posted into the socket's DLMEM request switch, one per cycle.
-  SimChannel<DlmemReqPkt> row_out;
+  // Per worker, its row egress: the flits of copies into a block on another
+  // core of the cluster, posted into the socket's DLMEM request switch, one per
+  // cycle.
+  std::vector<SimChannel<DlmemReqPkt>> row_out;
 
   // A bulk copy's row reads of its source, answered by the issuing core's
   // LocalMem on the DXA ports of lmem_req_out (same indexing).

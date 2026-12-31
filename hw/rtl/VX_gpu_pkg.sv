@@ -1867,7 +1867,6 @@ package VX_gpu_pkg;
 `endif
     localparam DXA_LMEM_ENGINE_TAG_W = UUID_WIDTH + 1;
     localparam DXA_LMEM_TAG_W = DXA_LMEM_ENGINE_TAG_W + NC_BITS;
-    localparam DXA_LMEM_OUT_TAG_W = DXA_LMEM_TAG_W + `ARB_SEL_BITS(`VX_CFG_NUM_DXA_CORES, 1);
 
     // LMEM DMA port parameters. (The raster FWD needs no LMEM DMA agent —
     // the raster stamp rides the launch itself.)

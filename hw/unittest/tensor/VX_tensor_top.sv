@@ -129,7 +129,7 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
 
     VX_mem_bus_if #(
         .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
+        .TAG_WIDTH   (DXA_LMEM_TAG_W),
         .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
         .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
     ) per_core_dxa_lmem_bus_if[NC]();
@@ -263,14 +263,7 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
         .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
-    ) dxa_gmem_bus_if[1]();
-
-    VX_mem_bus_if #(
-        .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
-        .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-        .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
-    ) dxa_lmem_bus_if[1]();
+    ) dxa_gmem_bus_if[NC]();
 
     VX_dcr_bus_if dxa_dcr_bus_if();
     assign dxa_dcr_bus_if.req_valid = dcr_req_valid;
@@ -285,44 +278,16 @@ module VX_tensor_top import VX_gpu_pkg::*, VX_tcu_pkg::*, VX_dxa_pkg::*; #(
     end
 
     VX_dxa_core #(
-        .INSTANCE_ID    (`SFORMATF(("%s-dxa", INSTANCE_ID))),
-        .NUM_REQS       (NC),
-        .GMEM_OUT_PORTS (1)
+        .INSTANCE_ID (`SFORMATF(("%s-dxa", INSTANCE_ID))),
+        .NUM_REQS    (NC)
     ) dxa_core (
         .clk         (clk),
         .reset       (reset),
         .dcr_bus_if  (dxa_dcr_bus_if),
         .req_bus_if  (per_core_dxa_req_bus_if),
-        .smem_bus_if (dxa_lmem_bus_if),
+        .smem_bus_if (per_core_dxa_lmem_bus_if),
         .gmem_bus_if (dxa_gmem_bus_if),
         .busy        (dxa_busy)
-    );
-
-    // Route DXA lmem requests to per-core buses using core_local_id from tag.
-    localparam DXA_LMEM_CORE_LOCAL_BITS = `CLOG2(NC);
-
-    wire [`UP(DXA_LMEM_CORE_LOCAL_BITS)-1:0] dxa_lmem_core_sel;
-    if (NC > 1) begin : g_dxa_lmem_sel
-        assign dxa_lmem_core_sel = dxa_lmem_bus_if[0].req_data.tag.value[1 +: DXA_LMEM_CORE_LOCAL_BITS];
-    end else begin : g_dxa_lmem_sel
-        assign dxa_lmem_core_sel = '0;
-    end
-
-    VX_mem_bus_switch #(
-        .NUM_INPUTS  (1),
-        .NUM_OUTPUTS (NC),
-        .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
-        .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-        .ADDR_WIDTH  (DXA_LMEM_ADDR_W),
-        .REQ_OUT_BUF ((NC > 1) ? 3 : 0),
-        .RSP_OUT_BUF ((NC > 1) ? 3 : 0)
-    ) dxa_lmem_core_switch (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_sel    (dxa_lmem_core_sel),
-        .bus_in_if  (dxa_lmem_bus_if),
-        .bus_out_if (per_core_dxa_lmem_bus_if)
     );
 
     // ========================================================================

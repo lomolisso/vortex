@@ -15,8 +15,7 @@
 
 module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
-    parameter NUM_REQS = 1,
-    parameter GMEM_OUT_PORTS = 1
+    parameter NUM_REQS = 1
 ) (
     input wire clk,
     input wire reset,
@@ -25,10 +24,12 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 `endif
     VX_dcr_bus_if.slave dcr_bus_if,
     VX_dxa_req_bus_if.slave req_bus_if[NUM_REQS],
-    VX_mem_bus_if.master gmem_bus_if[GMEM_OUT_PORTS],
-    VX_mem_bus_if.master smem_bus_if[1],
+    // Each SM's engine has its own way to its SM's port, its shared memory and
+    // the cluster's network; the engines share only the request lookup.
+    VX_mem_bus_if.master gmem_bus_if[`VX_CFG_SOCKET_SIZE],
+    VX_mem_bus_if.master smem_bus_if[`VX_CFG_SOCKET_SIZE],
     // Rows of copies into another core's block, as DLMEM request flits.
-    VX_dlmem_bus_if.master row_out_if,
+    VX_dlmem_bus_if.master row_out_if[`VX_CFG_SOCKET_SIZE],
     // Each requesting core's slot stride, a launch constant.
     input wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] slot_stride,
     // Bulk-group completion events, per requesting core, never refused.
@@ -57,6 +58,7 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire [DXA_TMAP_IDX_W-1:0]   tm_fill_entry;
     wire [TM_STRIDE-1:0]        tm_fill_wren;
     wire [TM_STRIDE*32-1:0]     tm_fill_wdata;
+    wire                        tm_present;
 
     VX_dxa_desc_table desc_table (
         .clk        (clk),
@@ -80,8 +82,9 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     localparam REQ_DATAW = $bits(dxa_req_data_t);
 
     // One TMA unit per SM: each core's requests wait in its own queue, and its
-    // head enters the shared lookup only when the core's worker is idle and no
-    // request of the core is ahead, so a busy SM never holds another SM's.
+    // head enters the shared lookup when none of the core's requests is ahead of
+    // its worker. A looked-up request whose worker is busy waits in that
+    // worker's hold register, so a busy SM never holds another SM's request.
     `STATIC_ASSERT (NUM_REQS == `VX_CFG_NUM_DXA_CORES, ("the H100 SM path has one DXA worker per core"))
     VX_dxa_req_bus_if core_q_bus_if[NUM_REQS]();
     VX_dxa_req_bus_if arb_in_bus_if[NUM_REQS]();
@@ -223,7 +226,7 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire tm_inv_pop = idle_q && q_map && q_inv && l2_inv_ready;
     wire tm_pf_pop  = idle_q && q_map && q_pf && (tm_hit || tm_kill_r);
     wire tm_miss    = idle_q && q_map && ~q_inv && ~tm_hit && ~(q_pf && tm_kill_r);
-    wire tm_present = idle_q && (~q_map || (~q_inv && ~q_pf && tm_hit));
+    assign tm_present = idle_q && (~q_map || (~q_inv && ~q_pf && tm_hit));
 
     // A map that fails its decode checks is held one PRESENT cycle, so its
     // assert fires before any check downstream sees the request.
@@ -244,13 +247,10 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     localparam TM_CNT_W    = `CLOG2(TM_LINES + 1);
     localparam TM_LADDR_W  = `VX_CFG_MEM_ADDR_WIDTH - TM_LG_CL;
     localparam TM_VAL_W    = TM_PORT_TAG_W - UUID_WIDTH;
-    localparam TM_ARB_SEL_BITS = `ARB_SEL_BITS(`VX_CFG_NUM_DXA_CORES, GMEM_OUT_PORTS);
     // A fetch tag sets the top value bit, which no worker tag reaches (a
     // worker's value is a line slot below DXA_MAX_INFLIGHT, or 0).
-    `STATIC_ASSERT ((SOCKET_MEM_TAG_WIDTH - TM_ARB_SEL_BITS - UUID_WIDTH) > `CLOG2(`VX_CFG_DXA_MAX_INFLIGHT),
-        ("DXA GMEM tag has no room for the tensor-map fetch"))
     `STATIC_ASSERT (TM_VAL_W > TM_LINE_W, ("DXA GMEM tag has no room for the tensor-map fetch"))
-    `STATIC_ASSERT ((TM_PORT_TAG_W - TM_ARB_SEL_BITS - UUID_WIDTH) > `CLOG2(`VX_CFG_DXA_MAX_INFLIGHT),
+    `STATIC_ASSERT ((TM_PORT_TAG_W - UUID_WIDTH) > `CLOG2(`VX_CFG_DXA_MAX_INFLIGHT),
         ("DXA GMEM tag has no room for the tensor-map fetch"))
 
     wire [`VX_CFG_MEM_ADDR_WIDTH-1:0] tm_byte = {q_tm.addr, DXA_TMAP_ALIGN'(0)};
@@ -518,7 +518,9 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign dispatch_in_if[0].desc_data = (queue_out_bus_if[0].req_data.bulk || is_gbulk || is_sbulk) ? bulk_desc
                                        : (q_map ? tm_desc : desc_read_data);
 
+    VX_dxa_worker_req_if looked_up_if[`VX_CFG_NUM_DXA_CORES]();
     VX_dxa_worker_req_if worker_req_if[`VX_CFG_NUM_DXA_CORES]();
+    wire [`VX_CFG_NUM_DXA_CORES-1:0] worker_held;
 
     VX_dxa_dispatch #(
         .NUM_INPUTS  (1),
@@ -527,17 +529,50 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .clk       (clk),
         .reset     (reset),
         .req_in    (dispatch_in_if),
-        .req_out   (worker_req_if)
+        .req_out   (looked_up_if)
     );
+
+    // A core has at most one request between its queue and its worker, so the
+    // hold register is free whenever a looked-up request arrives.
+    for (genvar i = 0; i < `VX_CFG_NUM_DXA_CORES; ++i) begin : g_hold
+        if (`VX_CFG_NUM_DXA_CORES > 1) begin : g_reg
+            reg            hold_valid_r;
+            dxa_req_data_t hold_req_r;
+            dxa_desc_t     hold_desc_r;
+            always @(posedge clk) begin
+                if (reset) begin
+                    hold_valid_r <= 1'b0;
+                end else begin
+                    hold_valid_r <= worker_req_if[i].valid && ~worker_req_if[i].ready;
+                end
+                if (looked_up_if[i].valid && ~hold_valid_r) begin
+                    hold_req_r  <= looked_up_if[i].req_data;
+                    hold_desc_r <= looked_up_if[i].desc_data;
+                end
+            end
+            assign looked_up_if[i].ready      = ~hold_valid_r;
+            assign worker_req_if[i].valid     = hold_valid_r || looked_up_if[i].valid;
+            assign worker_req_if[i].req_data  = hold_valid_r ? hold_req_r : looked_up_if[i].req_data;
+            assign worker_req_if[i].desc_data = hold_valid_r ? hold_desc_r : looked_up_if[i].desc_data;
+            assign worker_held[i] = hold_valid_r;
+            `RUNTIME_ASSERT(~(hold_valid_r && looked_up_if[i].valid),
+                ("%t: *** %s DXA hold register taken: worker=%0d", $time, INSTANCE_ID, i))
+        end else begin : g_thru
+            assign looked_up_if[i].ready      = worker_req_if[i].ready;
+            assign worker_req_if[i].valid     = looked_up_if[i].valid;
+            assign worker_req_if[i].req_data  = looked_up_if[i].req_data;
+            assign worker_req_if[i].desc_data = looked_up_if[i].desc_data;
+            assign worker_held[i] = 1'b0;
+        end
+    end
 
     // ================================================================
     // Workers
     // ================================================================
-    localparam GMEM_ARB_SEL_BITS = `ARB_SEL_BITS(`VX_CFG_NUM_DXA_CORES, GMEM_OUT_PORTS);
-    localparam WORKER_GMEM_TAG_WIDTH = TM_PORT_TAG_W - GMEM_ARB_SEL_BITS;
+    localparam WORKER_GMEM_TAG_WIDTH = TM_PORT_TAG_W;
 
     VX_mem_bus_if #(
-        .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
+        .DATA_SIZE (DXA_GMEM_LINE_SIZE),
         .TAG_WIDTH (WORKER_GMEM_TAG_WIDTH)
     ) worker_gmem_bus_if[`VX_CFG_NUM_DXA_CORES]();
 
@@ -588,28 +623,6 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
             .smem_bus_if    (worker_smem_bus_if[i])
         );
     end
-
-    // Cluster-reduction packets of the workers, into the row egress.
-    wire                 amo_valid, amo_ready;
-    wire [AMO_DATAW-1:0] amo_data;
-
-    VX_stream_arb #(
-        .NUM_INPUTS  (`VX_CFG_NUM_DXA_CORES),
-        .NUM_OUTPUTS (1),
-        .DATAW       (AMO_DATAW),
-        .ARBITER     ("R"),
-        .OUT_BUF     ((`VX_CFG_NUM_DXA_CORES > 1) ? 3 : 0)
-    ) amo_arb (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (w_amo_valid),
-        .data_in   (w_amo_data),
-        .ready_in  (w_amo_ready),
-        .valid_out (amo_valid),
-        .data_out  (amo_data),
-        .ready_out (amo_ready),
-        `UNUSED_PIN (sel_out)
-    );
 
     // Completion events: a buffer per worker, then per core one event a cycle.
     localparam EVT_DATAW = NC_WIDTH + $bits(dxa_bg_compl_t);
@@ -682,49 +695,30 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     end
 
     // ================================================================
-    // Output arbitration
+    // The engines' outputs
     // ================================================================
-    VX_mem_bus_if #(
-        .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH (TM_PORT_TAG_W)
-    ) gmem_blk_if[GMEM_OUT_PORTS]();
-
-    for (genvar i = 0; i < GMEM_OUT_PORTS; ++i) begin : g_gmem_line
-        VX_dxa_gmem_line #(
-            .IN_SIZE   (`VX_CFG_L1_LINE_SIZE),
-            .OUT_SIZE  (DXA_GMEM_LINE_SIZE),
-            .TAG_WIDTH (TM_PORT_TAG_W)
-        ) gmem_line (
-            .bus_in_if  (gmem_blk_if[i]),
-            .bus_out_if (gmem_bus_if[i])
-        );
-    end
-
-    VX_mem_bus_if #(
-        .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH (TM_PORT_TAG_W)
-    ) gmem_arb_out_if[GMEM_OUT_PORTS]();
-
-    VX_mem_bus_arb #(
-        .NUM_INPUTS  (`VX_CFG_NUM_DXA_CORES),
-        .NUM_OUTPUTS (GMEM_OUT_PORTS),
-        .DATA_SIZE   (`VX_CFG_L1_LINE_SIZE),
-        .TAG_WIDTH   (WORKER_GMEM_TAG_WIDTH),
-        .ARBITER     ("R"),
-        .REQ_OUT_BUF ((`VX_CFG_NUM_DXA_CORES > 1) ? 3 : 0)
-    ) gmem_arb (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_in_if  (worker_gmem_bus_if),
-        .bus_out_if (gmem_arb_out_if)
-    );
-
+    // An engine reads and writes whole lines of its SM's port.
     // Map line reads share port 0: the fetch wins while it has a request,
     // and its responses come back under the fetch tag bit.
     VX_mem_bus_if #(
         .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
         .TAG_WIDTH (TM_PORT_TAG_W)
     ) tm_bus_if();
+
+    VX_mem_bus_if #(
+        .DATA_SIZE (DXA_GMEM_LINE_SIZE),
+        .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
+    ) tm_line_if();
+
+    // A map read names one memory block of its line.
+    VX_dxa_gmem_line #(
+        .IN_SIZE   (`VX_CFG_L1_LINE_SIZE),
+        .OUT_SIZE  (DXA_GMEM_LINE_SIZE),
+        .TAG_WIDTH (TM_PORT_TAG_W)
+    ) tm_line (
+        .bus_in_if  (tm_bus_if),
+        .bus_out_if (tm_line_if)
+    );
 
     assign tm_bus_if.req_valid            = tm_port_valid;
     assign tm_bus_if.req_data.rw          = 1'b0;
@@ -733,37 +727,48 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign tm_bus_if.req_data.byteen      = {`VX_CFG_L1_LINE_SIZE{1'b1}};
     assign tm_bus_if.req_data.attr        = '0;
     assign tm_bus_if.req_data.tag.uuid    = '0;
-    localparam TM_CW = TM_VAL_W - 1 - TM_ARB_SEL_BITS;
+    localparam TM_CW = TM_VAL_W - 1;
     // A window read sets the count field's top bit; a map read's line index
     // never reaches it.
     `STATIC_ASSERT (TM_CW > PRE_SW, ("DXA GMEM tag has no room for the parameter-window read slots"))
     wire [TM_CW-1:0] tm_port_cnt = tm_req_valid ? TM_CW'(tm_req_cnt_r) : {1'b1, (TM_CW-1)'(pre_slot)};
     wire tm_rsp_pre = tm_bus_if.rsp_data.tag.value[TM_VAL_W-2];
-    if (TM_ARB_SEL_BITS != 0) begin : g_tm_tag_core
-        assign tm_bus_if.req_data.tag.value = {1'b1, tm_port_cnt, TM_ARB_SEL_BITS'(0)};
-        assign tm_rsp_line    = TM_LINE_W'(tm_bus_if.rsp_data.tag.value[TM_VAL_W-2:TM_ARB_SEL_BITS]);
-        assign tm_pre_rsp_slot = PRE_SW'(tm_bus_if.rsp_data.tag.value[TM_VAL_W-3:TM_ARB_SEL_BITS]);
-    end else begin : g_tm_tag
-        assign tm_bus_if.req_data.tag.value = {1'b1, tm_port_cnt};
-        assign tm_rsp_line    = TM_LINE_W'(tm_bus_if.rsp_data.tag.value);
-        assign tm_pre_rsp_slot = PRE_SW'(tm_bus_if.rsp_data.tag.value[TM_VAL_W-3:0]);
-    end
+    assign tm_bus_if.req_data.tag.value = {1'b1, tm_port_cnt};
+    assign tm_rsp_line     = TM_LINE_W'(tm_bus_if.rsp_data.tag.value);
+    assign tm_pre_rsp_slot = PRE_SW'(tm_bus_if.rsp_data.tag.value[TM_VAL_W-3:0]);
     // A worker's store fence sets the fetch bit with the count field's top bit
     // clear and the next one set, above any map line count: it goes back to the workers.
     `STATIC_ASSERT (TM_CNT_W <= TM_CW - 2, ("DXA GMEM tag has no room for the store fences"))
-    wire [TM_VAL_W-1:0] gmem_rsp_v = gmem_blk_if[0].rsp_data.tag.value;
+    wire [TM_VAL_W-1:0] gmem_rsp_v = TM_VAL_W'(gmem_bus_if[0].rsp_data.tag.value);
     wire gmem_rsp_tm = gmem_rsp_v[TM_VAL_W-1] && (gmem_rsp_v[TM_VAL_W-2] || ~gmem_rsp_v[TM_VAL_W-3]);
 
-    assign gmem_blk_if[0].req_valid = tm_port_valid || gmem_arb_out_if[0].req_valid;
-    assign gmem_blk_if[0].req_data  = tm_port_valid ? tm_bus_if.req_data : gmem_arb_out_if[0].req_data;
-    assign gmem_arb_out_if[0].req_ready = gmem_blk_if[0].req_ready && ~tm_port_valid;
-    assign tm_bus_if.req_ready = gmem_blk_if[0].req_ready;
-    assign gmem_arb_out_if[0].rsp_valid = gmem_blk_if[0].rsp_valid && ~gmem_rsp_tm;
-    assign gmem_arb_out_if[0].rsp_data  = gmem_blk_if[0].rsp_data;
-    assign tm_bus_if.rsp_valid = gmem_blk_if[0].rsp_valid && gmem_rsp_tm;
-    assign tm_bus_if.rsp_data  = gmem_blk_if[0].rsp_data;
-    assign tm_bus_if.rsp_ready = tm_rsp_pre ? tm_pre_rsp_ready : (tm_fill_ready && (tm_kill_r || l2_mfill_ready));
-    assign gmem_blk_if[0].rsp_ready = gmem_rsp_tm ? tm_bus_if.rsp_ready : gmem_arb_out_if[0].rsp_ready;
+    assign tm_line_if.req_ready = gmem_bus_if[0].req_ready;
+    assign tm_line_if.rsp_valid = gmem_bus_if[0].rsp_valid && gmem_rsp_tm;
+    assign tm_line_if.rsp_data  = gmem_bus_if[0].rsp_data;
+    assign tm_bus_if.rsp_ready  = tm_rsp_pre ? tm_pre_rsp_ready : (tm_fill_ready && (tm_kill_r || l2_mfill_ready));
+
+    for (genvar i = 0; i < `VX_CFG_NUM_DXA_CORES; ++i) begin : g_gmem_port
+        wire fetch_req = (i == 0) && tm_line_if.req_valid;
+        wire fetch_rsp = (i == 0) && gmem_rsp_tm;
+
+        assign gmem_bus_if[i].req_valid          = fetch_req || worker_gmem_bus_if[i].req_valid;
+        assign gmem_bus_if[i].req_data.rw        = fetch_req ? tm_line_if.req_data.rw     : worker_gmem_bus_if[i].req_data.rw;
+        assign gmem_bus_if[i].req_data.addr      = fetch_req ? tm_line_if.req_data.addr   : worker_gmem_bus_if[i].req_data.addr;
+        assign gmem_bus_if[i].req_data.data      = worker_gmem_bus_if[i].req_data.data;
+        assign gmem_bus_if[i].req_data.byteen    = fetch_req ? tm_line_if.req_data.byteen : worker_gmem_bus_if[i].req_data.byteen;
+        assign gmem_bus_if[i].req_data.attr      = fetch_req ? tm_line_if.req_data.attr   : worker_gmem_bus_if[i].req_data.attr;
+        assign gmem_bus_if[i].req_data.tag.uuid  = fetch_req ? tm_line_if.req_data.tag.uuid : worker_gmem_bus_if[i].req_data.tag.uuid;
+        assign gmem_bus_if[i].req_data.tag.value = fetch_req ? tm_line_if.req_data.tag.value
+                                                 : (SOCKET_MEM_TAG_WIDTH - UUID_WIDTH)'(worker_gmem_bus_if[i].req_data.tag.value);
+        assign worker_gmem_bus_if[i].req_ready   = gmem_bus_if[i].req_ready && ~fetch_req;
+
+        assign worker_gmem_bus_if[i].rsp_valid          = gmem_bus_if[i].rsp_valid && ~fetch_rsp;
+        assign worker_gmem_bus_if[i].rsp_data.data      = gmem_bus_if[i].rsp_data.data;
+        assign worker_gmem_bus_if[i].rsp_data.tag.uuid  = gmem_bus_if[i].rsp_data.tag.uuid;
+        assign worker_gmem_bus_if[i].rsp_data.tag.value = TM_VAL_W'(gmem_bus_if[i].rsp_data.tag.value);
+        assign gmem_bus_if[i].rsp_ready = fetch_rsp ? tm_line_if.rsp_ready : worker_gmem_bus_if[i].rsp_ready;
+    end
+    `UNUSED_VAR (tm_line_if.req_data.data)
 
     assign tm_req_ready     = tm_bus_if.req_ready;
     assign pre_req_ready    = tm_bus_if.req_ready && ~tm_req_valid;
@@ -780,86 +785,74 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         wire acc_tm = acc_v[TM_VAL_W-1] && (acc_v[TM_VAL_W-2] || ~acc_v[TM_VAL_W-3]);
         assign w_acc_valid[i] = gmem_acc_valid[i] && ~acc_tm;
         assign w_acc_amo[i]   = gmem_acc_amo[i];
-        assign w_acc_tag[i]   = acc_v[TM_VAL_W-1:GMEM_ARB_SEL_BITS];
+        assign w_acc_tag[i]   = acc_v;
         `UNUSED_VAR (gmem_acc_tag[i])
     end
 
-    for (genvar i = 1; i < GMEM_OUT_PORTS; ++i) begin : g_gmem_pass
-        assign gmem_blk_if[i].req_valid     = gmem_arb_out_if[i].req_valid;
-        assign gmem_blk_if[i].req_data      = gmem_arb_out_if[i].req_data;
-        assign gmem_arb_out_if[i].req_ready = gmem_blk_if[i].req_ready;
-        assign gmem_arb_out_if[i].rsp_valid = gmem_blk_if[i].rsp_valid;
-        assign gmem_arb_out_if[i].rsp_data  = gmem_blk_if[i].rsp_data;
-        assign gmem_blk_if[i].rsp_ready     = gmem_arb_out_if[i].rsp_ready;
-    end
+    for (genvar i = 0; i < `VX_CFG_NUM_DXA_CORES; ++i) begin : g_smem_out
+        VX_mem_bus_if #(
+            .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
+            .TAG_WIDTH   (DXA_LMEM_TAG_W),
+            .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
+            .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
+        ) beat_if();
 
-    VX_mem_bus_if #(
-        .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
-        .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-        .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
-    ) lmem_arb_out_if[1]();
-
-    VX_mem_bus_arb #(
-        .NUM_INPUTS  (`VX_CFG_NUM_DXA_CORES),
-        .NUM_OUTPUTS (1),
-        .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_TAG_W),
-        .TAG_SEL_IDX (DXA_LMEM_TAG_W - UUID_WIDTH),
-        .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-        .ADDR_WIDTH  (DXA_LMEM_ADDR_W),
-        .ARBITER     ("R"),
         // Register the SMEM write request at the DXA boundary: the tiled
         // dest-address is a deep cone whose sink is the far-away core LMEM BRAM,
         // so terminate it at a local flop to keep placement compact and isolate
         // the long DXA→core route into its own cycle.
-        .REQ_OUT_BUF (3)
-    ) lmem_arb (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_in_if  (worker_smem_bus_if),
-        .bus_out_if (lmem_arb_out_if)
-    );
+        VX_mem_bus_slice #(
+            .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
+            .TAG_WIDTH   (DXA_LMEM_TAG_W),
+            .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
+            .ADDR_WIDTH  (DXA_LMEM_ADDR_W),
+            .REQ_OUT_BUF (3)
+        ) smem_slice (
+            .clk        (clk),
+            .reset      (reset),
+            .bus_in_if  (worker_smem_bus_if[i]),
+            .bus_out_if (beat_if)
+        );
 
-    // A remote copy's beats leave through the row egress, the rest to the cores.
-    dxa_lmem_attr_t arb_out_attr;
-    assign arb_out_attr = dxa_lmem_attr_t'(lmem_arb_out_if[0].req_data.attr);
-    wire arb_out_remote = arb_out_attr.remote;
-    wire row_beat_ready;
+        // A remote copy's beats leave through the row egress, the rest to the core.
+        dxa_lmem_attr_t beat_attr;
+        assign beat_attr = dxa_lmem_attr_t'(beat_if.req_data.attr);
+        wire row_beat_ready;
 
-    assign smem_bus_if[0].req_valid = lmem_arb_out_if[0].req_valid && ~arb_out_remote;
-    assign smem_bus_if[0].req_data  = lmem_arb_out_if[0].req_data;
-    assign lmem_arb_out_if[0].req_ready = arb_out_remote ? row_beat_ready : smem_bus_if[0].req_ready;
-    assign lmem_arb_out_if[0].rsp_valid = smem_bus_if[0].rsp_valid;
-    assign lmem_arb_out_if[0].rsp_data  = smem_bus_if[0].rsp_data;
-    assign smem_bus_if[0].rsp_ready = lmem_arb_out_if[0].rsp_ready;
+        assign smem_bus_if[i].req_valid = beat_if.req_valid && ~beat_attr.remote;
+        assign smem_bus_if[i].req_data  = beat_if.req_data;
+        assign beat_if.req_ready        = beat_attr.remote ? row_beat_ready : smem_bus_if[i].req_ready;
+        assign beat_if.rsp_valid        = smem_bus_if[i].rsp_valid;
+        assign beat_if.rsp_data         = smem_bus_if[i].rsp_data;
+        assign smem_bus_if[i].rsp_ready = beat_if.rsp_ready;
 
-    VX_dlmem_row_egress #(
-        .INSTANCE_ID (`SFORMATF(("%s-row-egress", INSTANCE_ID))),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W)
-    ) row_egress (
-        .clk         (clk),
-        .reset       (reset),
-        .beat_valid  (lmem_arb_out_if[0].req_valid && arb_out_remote),
-        .beat_addr   (lmem_arb_out_if[0].req_data.addr),
-        .beat_data   (lmem_arb_out_if[0].req_data.data),
-        .beat_byteen (lmem_arb_out_if[0].req_data.byteen),
-        .beat_attr   (arb_out_attr),
-        .beat_tag    (lmem_arb_out_if[0].req_data.tag),
-        .beat_ready  (row_beat_ready),
-        .amo_valid   (amo_valid),
-        .amo_pkt     (amo_data[VX_dlmem_pkg::DLMEM_REQ_DATAW-1:0]),
-        .amo_dst     (amo_data[VX_dlmem_pkg::DLMEM_REQ_DATAW +: DLMEM_CORE_W]),
-        .amo_ready   (amo_ready),
-        .row_out_if  (row_out_if)
-    );
+        VX_dlmem_row_egress #(
+            .INSTANCE_ID (`SFORMATF(("%s-row-egress%0d", INSTANCE_ID, i))),
+            .TAG_WIDTH   (DXA_LMEM_TAG_W)
+        ) row_egress (
+            .clk         (clk),
+            .reset       (reset),
+            .beat_valid  (beat_if.req_valid && beat_attr.remote),
+            .beat_addr   (beat_if.req_data.addr),
+            .beat_data   (beat_if.req_data.data),
+            .beat_byteen (beat_if.req_data.byteen),
+            .beat_attr   (beat_attr),
+            .beat_tag    (beat_if.req_data.tag),
+            .beat_ready  (row_beat_ready),
+            .amo_valid   (w_amo_valid[i]),
+            .amo_pkt     (w_amo_data[i][VX_dlmem_pkg::DLMEM_REQ_DATAW-1:0]),
+            .amo_dst     (w_amo_data[i][VX_dlmem_pkg::DLMEM_REQ_DATAW +: DLMEM_CORE_W]),
+            .amo_ready   (w_amo_ready[i]),
+            .row_out_if  (row_out_if[i])
+        );
+    end
 
     // ================================================================
     // Busy / perf
     // ================================================================
     wire [NUM_REQS-1:0] req_bus_valid;
     for (genvar i = 0; i < NUM_REQS; ++i) begin : g_req_valid
-        assign req_bus_valid[i] = req_bus_if[i].req_valid | core_q_bus_if[i].req_valid | core_pend_r[i];
+        assign req_bus_valid[i] = req_bus_if[i].req_valid | core_q_bus_if[i].req_valid | core_pend_r[i] | worker_held[i];
     end
 
     wire [`VX_CFG_NUM_DXA_CORES-1:0] worker_idle;
@@ -878,7 +871,7 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire [NUM_REQS-1:0] core_admit_fire;
     for (genvar i = 0; i < NUM_REQS; ++i) begin : g_core_admit
         // One request per core waits ahead of the setup, which takes it while the previous copy's front runs.
-        wire admit = ~core_pend_r[i];
+        wire admit = ~core_pend_r[i] && ~worker_held[i];
         assign arb_in_bus_if[i].req_valid = core_q_bus_if[i].req_valid && admit;
         assign arb_in_bus_if[i].req_data  = core_q_bus_if[i].req_data;
         assign core_q_bus_if[i].req_ready = arb_in_bus_if[i].req_ready && admit;

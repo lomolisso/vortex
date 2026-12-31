@@ -49,7 +49,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     `UNUSED_SPARAM (INSTANCE_ID)
     `UNUSED_SPARAM (WORKER_ID)
 
-    localparam GMEM_BYTES      = `VX_CFG_L1_LINE_SIZE;
+    localparam GMEM_BYTES      = DXA_GMEM_LINE_SIZE;
     localparam GMEM_DATAW      = GMEM_BYTES * 8;
     localparam GMEM_OFF_BITS   = `CLOG2(GMEM_BYTES);
     localparam GMEM_ADDR_WIDTH = `VX_CFG_MEM_ADDR_WIDTH - GMEM_OFF_BITS;
@@ -132,11 +132,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     // smem_wr → setup (completion)
     wire                        transfer_done;
-    wire                        fe_sel;
     wire                        sw_transfer_done;
     wire                        st_done;
     wire                        st_progress;
-    assign transfer_done = (sw_transfer_done && ~fe_sel) || st_done;
+    assign transfer_done = sw_transfer_done || st_done;
     wire [31:0]                 wr_done_count;
     wire                        smem_req_fire;
 
@@ -173,34 +172,12 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 `endif
 
     // Pipelined G->S copies: the front (setup, AGU, line requests) moves on to
-    // the next copy once the AGU issued the last line; each copy in flight
-    // keeps what smem_wr needs of it in a context, and smem_wr drains the
-    // lines of one context at a time.
-    localparam CTX_N = MAX_OUTSTANDING;
+    // the next copy once the AGU issued the last line; what smem_wr needs of a
+    // copy in flight is kept in a context, which every line of the copy names,
+    // so the lines of all copies drain in the order the memory answers. The
+    // contexts bound the copies in flight, the line slots their lines.
+    localparam CTX_N = `MIN(MAX_OUTSTANDING, 64);
     localparam CTX_W = `UP(`CLOG2(CTX_N));
-    typedef struct packed {
-        logic [NC_WIDTH-1:0]        core_id;
-        logic [UUID_WIDTH-1:0]      uuid;
-        logic [BAR_ADDR_W-1:0]      bar_addr;
-        logic                       notify;
-        logic                       c_mode;
-        logic [DXA_MBAR_OFF_W-1:0]  c_mbar_off;
-        logic [DXA_TX_BYTES_W-1:0]  c_tx_bytes;
-        logic [NW_WIDTH-1:0]        c_slot;
-        logic [DXA_CTA_GEN_W-1:0]   c_gen;
-        logic [DLMEM_CORE_W-1:0]    c_dst_core;
-        logic [31:0]                cfill;
-        logic                       dest_kmajor;
-        logic [15:0]                per_lane_stride_bytes;
-        logic [3:0]                 elem_bytes;
-        logic [1:0]                 dest_mode;
-        logic [3:0]                 lg_ratio;
-        logic [3:0]                 lg_tcN;
-        logic [3:0]                 lg_nsteps;
-        logic [3:0]                 lg_bkK;
-        logic [DXA_SMEM_ADDR_W-1:0] smem_base;
-        dxa_tma_wr_t                tma;
-    } fe_ctx_t;
 
     wire                        active_pipe;
     wire                        front_done;
@@ -208,20 +185,15 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     wire                        ctx_idle;
     wire [CTX_W-1:0]            free_ctx;
     reg  [CTX_W-1:0]            front_ctx_r;
-    reg                         smem_pipe_r;
-    reg  [CTX_W-1:0]            smem_ctx_r;
-    reg                         smem_settle_r;
     wire [CTX_W:0]              sw_ctx_tag;
-    wire                        smw_sw_ready;
-    wire                        smw_idle;
-    wire                        fe_pipe_last;
-    wire                        fe_match;
+    wire                        drain_pipe;
+    wire [CTX_W-1:0]            drain_ctx;
+    wire                        drain_ctx_last;
     wire [CTX_N-1:0]            ctx_busy, ctx_agd;
     wire [CTX_N-1:0][SEQ_W-1:0] ctx_out;
-    fe_ctx_t                    fe_cur;
-    dxa_compl_t                 fe_compl;
-    dxa_tma_wr_t                fe_tma;
-    fe_ctx_t                    ctx_tab_r [CTX_N];
+    dxa_wr_copy_t               fe_live, sw_copy;
+    dxa_wr_copy_t               ctx_tab_r [CTX_N];
+    dxa_compl_t                 sole_compl;
 
     // ════════════════════════════════════════════════════════════════════
     // Stage 1: Setup
@@ -349,6 +321,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .ag_valid_length    (ag_valid_length),
         .ag_oob             (ag_oob),
         .ag_last            (ag_last),
+        .ag_whole           (ag_tma_wr.en && (ag_tma_wr.es0 != 4'd1)),
         .ag_k_row           (ag_k_row),
         .ag_n_base          (ag_n_base),
         .bulk               (active_bulk),
@@ -389,6 +362,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     VX_dxa_smem_wr #(
         .MAX_OUTSTANDING (MAX_OUTSTANDING),
+        .CTX_W           (CTX_W),
         .CL_SIZE         (GMEM_BYTES),
         .SMEM_WORD_SIZE  (SMEM_BYTES),
         .SMEM_ADDR_WIDTH (SMEM_ADDR_WIDTH),
@@ -401,20 +375,13 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     `endif
         .transfer_active       (transfer_active || ~ctx_idle),
         .transfer_start        (pipeline_start && ctx_idle),
-        .cfill                 (fe_sel ? fe_cur.cfill : ag_cfill),
-        .active_core_id        (fe_sel ? fe_cur.core_id : active_core_id),
-        .active_uuid           (fe_sel ? fe_cur.uuid : active_uuid),
-        .active_bar_addr       (fe_sel ? fe_cur.bar_addr : active_bar_addr),
-        .active_notify_smem_done (fe_sel ? fe_cur.notify : active_notify_smem_done),
-        .active_compl          (fe_compl),
+        .active_core_id        (active_core_id),
+        .active_compl          (sole_compl),
         .slot_stride           (slot_stride),
-        .tma                   (fe_tma),
-        .pf_end                (ag_pf_end && ~fe_sel),
-        .sw_valid              (sw_valid && fe_match),
-        .sw_ready              (smw_sw_ready),
-        .pipe                  (fe_sel),
-        .pipe_last             (fe_pipe_last),
-        .idle                  (smw_idle),
+        .prefetch              (ag_tma_wr.prefetch && ctx_idle),
+        .pf_end                (ag_pf_end && ctx_idle),
+        .sw_valid              (sw_valid),
+        .sw_ready              (sw_ready),
         .sw_tag                (sw_tag),
         .sw_data               (sw_data),
         .sw_smem_byte_addr     (sw_smem_byte_addr),
@@ -425,30 +392,27 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         .sw_k_row              (sw_k_row),
         .sw_n_base             (sw_n_base),
         .sw_outstanding        (sw_outstanding),
+        .sw_pipe               (sw_ctx_tag[CTX_W]),
+        .sw_ctx                (sw_ctx_tag[CTX_W-1:0]),
+        .sw_copy               (sw_copy),
+        .drain_pipe            (drain_pipe),
+        .drain_ctx             (drain_ctx),
+        .drain_ctx_last        (drain_ctx_last),
         .release_en            (sw_release_en),
         .release_tag           (sw_release_tag),
         .smem_bus_if           (wr_bus_if),
         .transfer_done         (sw_transfer_done),
         .wr_done_count         (wr_done_count),
         .smem_req_fire         (smem_req_fire),
-        .is_multicast          (active_is_multicast && ~fe_sel),
+        .is_multicast          (active_is_multicast && ctx_idle),
         .cta_mask              (active_cta_mask),
-        .smem_stride           (active_smem_stride),
-        .dest_kmajor           (fe_sel ? fe_cur.dest_kmajor : ag_dest_kmajor),
-        .per_lane_stride_bytes (fe_sel ? fe_cur.per_lane_stride_bytes : ag_per_lane_stride_bytes),
-        .elem_bytes            (fe_sel ? fe_cur.elem_bytes : ag_elem_bytes),
-        .dest_mode             (fe_sel ? fe_cur.dest_mode : ag_dest_mode),
-        .lg_ratio              (fe_sel ? fe_cur.lg_ratio : ag_lg_ratio),
-        .lg_tcN                (fe_sel ? fe_cur.lg_tcN : ag_lg_tcN),
-        .lg_nsteps             (fe_sel ? fe_cur.lg_nsteps : ag_lg_nsteps),
-        .lg_bkK                (fe_sel ? fe_cur.lg_bkK : ag_lg_bkK),
-        .smem_base             (fe_sel ? fe_cur.smem_base : ag_smem_base)
+        .smem_stride           (active_smem_stride)
     );
 
     // ── Copy contexts ──
     wire fe_acc   = ag_valid && ag_ready && ~st_mode && active_pipe;
     wire fe_alloc = pipeline_start && active_pipe;
-    wire fe_rel   = sw_release_en && smem_pipe_r;
+    wire fe_rel   = sw_release_en && drain_pipe;
     assign front_done = fe_acc && ag_last;
 
     VX_priority_encoder #(
@@ -462,7 +426,7 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
     for (genvar c = 0; c < CTX_N; ++c) begin : g_ctx
         wire inc = fe_acc && (front_ctx_r == CTX_W'(c));
-        wire dec = fe_rel && (smem_ctx_r == CTX_W'(c));
+        wire dec = fe_rel && (drain_ctx == CTX_W'(c));
         reg busy_r, agd_r;
         reg [SEQ_W-1:0] out_r;
         wire ends = dec && ~inc && agd_r && (out_r == SEQ_W'(1));
@@ -494,9 +458,10 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         assign ctx_out[c]  = out_r;
     end
     assign ctx_idle = ~(|ctx_busy);
-    assign fe_pipe_last = ctx_agd[smem_ctx_r] && (ctx_out[smem_ctx_r] == SEQ_W'(1));
+    `RUNTIME_ASSERT (~(fe_rel && ~ctx_busy[drain_ctx]),
+        ("%t: *** %s DXA line released to a free copy context: ctx=%0d", $time, INSTANCE_ID, drain_ctx))
+    assign drain_ctx_last = ctx_agd[drain_ctx] && (ctx_out[drain_ctx] == SEQ_W'(1));
 
-    fe_ctx_t fe_live;
     assign fe_live.core_id               = active_core_id;
     assign fe_live.uuid                  = active_uuid;
     assign fe_live.bar_addr              = active_bar_addr;
@@ -525,52 +490,24 @@ module VX_dxa_worker import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
         end
     end
 
-    // smem_wr samples a copy's fields one cycle ahead of its first line, so a
-    // line of another context waits until smem_wr is idle, then one cycle more.
-    assign fe_match = (sw_ctx_tag[CTX_W] == smem_pipe_r)
-                 && (~smem_pipe_r || (sw_ctx_tag[CTX_W-1:0] == smem_ctx_r))
-                 && ~smem_settle_r;
-    wire fe_switch = sw_valid && ~fe_match && ~smem_settle_r && smw_idle;
-    assign sw_ready = smw_sw_ready && fe_match;
     always @(posedge clk) begin
         if (reset) begin
-            front_ctx_r   <= '0;
-            smem_pipe_r   <= 1'b0;
-            smem_ctx_r    <= '0;
-            smem_settle_r <= 1'b0;
-        end else begin
-            if (fe_alloc) begin
-                front_ctx_r <= free_ctx;
-            end
-            if (fe_switch) begin
-                smem_pipe_r <= sw_ctx_tag[CTX_W];
-                smem_ctx_r  <= sw_ctx_tag[CTX_W-1:0];
-            end
-            smem_settle_r <= fe_switch;
+            front_ctx_r <= '0;
+        end else if (fe_alloc) begin
+            front_ctx_r <= free_ctx;
         end
     end
 
-    // A context's fields while its lines drain; the live ones once all drained.
-    assign fe_sel = smem_pipe_r && ~ctx_idle;
-    // While the front still generates the copy, its live fields are taken: the table
-    // has them a cycle too late for a first line that needs no memory (out of bounds)
-    // and follows the copy that just freed the same context.
-    wire fe_front = (front_ctx_r == smem_ctx_r) && ~ctx_agd[smem_ctx_r];
-    assign fe_cur = fe_front ? fe_live : ctx_tab_r[smem_ctx_r];
+    // A line's copy: a pipelined one from its context, any other is still the
+    // one the front holds, alone in the engine.
+    assign sw_copy = sw_ctx_tag[CTX_W] ? ctx_tab_r[sw_ctx_tag[CTX_W-1:0]] : fe_live;
+
+    // The front may already hold such a copy while the last pipelined lines
+    // drain: its attributes count once every context is free.
     always @(*) begin
-        fe_compl = active_compl;
-        fe_tma   = ag_tma_wr;
-        if (fe_sel) begin
-            fe_compl.mode     = fe_cur.c_mode;
-            fe_compl.mbar_off = fe_cur.c_mbar_off;
-            fe_compl.tx_bytes = fe_cur.c_tx_bytes;
-            fe_compl.slot     = fe_cur.c_slot;
-            fe_compl.gen      = fe_cur.c_gen;
-            fe_compl.remote   = 1'b0;
-            fe_compl.dst_core = fe_cur.c_dst_core;
-            fe_compl.cluster  = 1'b0;
-            fe_tma            = fe_cur.tma;
-        end
+        sole_compl         = active_compl;
+        sole_compl.remote  = active_compl.remote && ctx_idle;
+        sole_compl.cluster = active_compl.cluster && ctx_idle;
     end
 
     // ════════════════════════════════════════════════════════════════════

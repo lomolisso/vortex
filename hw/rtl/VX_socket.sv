@@ -630,14 +630,14 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     VX_mem_bus_if #(
         .DATA_SIZE (DXA_GMEM_LINE_SIZE),
         .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
-    ) dxa_gmem_bus_if[1]();
+    ) sm_dxa_gmem_bus_if[`VX_CFG_SOCKET_SIZE]();
 
     VX_mem_bus_if #(
         .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
+        .TAG_WIDTH   (DXA_LMEM_TAG_W),
         .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
         .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
-    ) dxa_lmem_bus_if[1]();
+    ) per_core_dxa_lmem_bus_if[`VX_CFG_SOCKET_SIZE]();
 
     // Alias the DXA's DCR array element onto a scalar interface via signal
     // assigns. A constant array index in a modport binding is rejected by
@@ -650,11 +650,11 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
     // Each core's slot stride, for the engine's cluster multicasts.
     wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] per_core_slot_stride;
-    // The engine's rows into other cores' blocks, an input of the DLMEM request switch.
+    // Each engine's rows into other cores' blocks, an input of the DLMEM request switch.
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W (DLMEM_CORE_W)
-    ) dxa_row_if();
+    ) dxa_row_if[`VX_CFG_SOCKET_SIZE]();
     // Bulk-group completion events, per core.
     wire [`VX_CFG_SOCKET_SIZE-1:0] per_core_bg_compl_valid;
     dxa_bg_compl_t [`VX_CFG_SOCKET_SIZE-1:0] per_core_bg_compl;
@@ -663,9 +663,8 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     wire [`VX_CFG_SOCKET_SIZE-1:0] dxa_acc_valid, dxa_acc_amo;
     wire [`VX_CFG_SOCKET_SIZE-1:0][SOCKET_MEM_TAG_WIDTH-UUID_WIDTH-1:0] dxa_acc_tag;
     VX_dxa_core #(
-        .INSTANCE_ID    (`SFORMATF(("%s-dxa", INSTANCE_ID))),
-        .NUM_REQS       (`VX_CFG_SOCKET_SIZE),
-        .GMEM_OUT_PORTS (1)
+        .INSTANCE_ID (`SFORMATF(("%s-dxa", INSTANCE_ID))),
+        .NUM_REQS    (`VX_CFG_SOCKET_SIZE)
     ) dxa_core (
         .clk              (clk),
         .reset            (reset),
@@ -674,8 +673,8 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     `endif
         .dcr_bus_if       (dxa_dcr_bus_if),
         .req_bus_if       (per_core_dxa_req_bus_if),
-        .smem_bus_if      (dxa_lmem_bus_if),
-        .gmem_bus_if      (dxa_gmem_bus_if),
+        .smem_bus_if      (per_core_dxa_lmem_bus_if),
+        .gmem_bus_if      (sm_dxa_gmem_bus_if),
         .row_out_if       (dxa_row_if),
         .slot_stride      (per_core_slot_stride),
         .bg_compl_valid   (per_core_bg_compl_valid),
@@ -685,41 +684,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .gmem_acc_tag     (dxa_acc_tag),
         .tmap_l2_bus_if   (tmap_l2_bus_if),
         `UNUSED_PIN (busy)
-    );
-
-    // Route DXA lmem requests to per-core buses using core_local_id from tag.
-    // Tag value layout: {core_id[NC_BITS-1:0], engine_value[0]}
-    // core_local_id = core_id[CORE_LOCAL_BITS-1:0]
-    localparam DXA_LMEM_CORE_LOCAL_BITS = `CLOG2(`VX_CFG_SOCKET_SIZE);
-    VX_mem_bus_if #(
-        .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
-        .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-        .ADDR_WIDTH  (DXA_LMEM_ADDR_W)
-    ) per_core_dxa_lmem_bus_if[`VX_CFG_SOCKET_SIZE]();
-
-    wire [`UP(DXA_LMEM_CORE_LOCAL_BITS)-1:0] dxa_lmem_core_sel;
-    if (`VX_CFG_SOCKET_SIZE > 1) begin : g_dxa_lmem_sel
-        assign dxa_lmem_core_sel = dxa_lmem_bus_if[0].req_data.tag.value[1 +: DXA_LMEM_CORE_LOCAL_BITS];
-    end else begin : g_dxa_lmem_sel
-        assign dxa_lmem_core_sel = '0;
-    end
-
-    VX_mem_bus_switch #(
-        .NUM_INPUTS  (1),
-        .NUM_OUTPUTS (`VX_CFG_SOCKET_SIZE),
-        .DATA_SIZE   (DXA_LMEM_WORD_SIZE),
-        .TAG_WIDTH   (DXA_LMEM_OUT_TAG_W),
-        .ATTR_WIDTH  (DXA_LMEM_ATTR_W),
-        .ADDR_WIDTH  (DXA_LMEM_ADDR_W),
-        .REQ_OUT_BUF ((`VX_CFG_SOCKET_SIZE > 1) ? 3 : 0), // register the per-core DXA lmem request fan-out
-        .RSP_OUT_BUF ((`VX_CFG_SOCKET_SIZE > 1) ? 3 : 0)  // register its response (skid registers rsp and its backward ready)
-    ) dxa_lmem_core_switch (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_sel    (dxa_lmem_core_sel),
-        .bus_in_if  (dxa_lmem_bus_if),
-        .bus_out_if (per_core_dxa_lmem_bus_if)
     );
 `endif // VX_CFG_EXT_DXA_ENABLE
 
@@ -739,37 +703,6 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     localparam SM_MEM_TAG_W   = UUID_WIDTH + `CLOG2(SM_PENDING) + ((SM_BLOCKS > 1) ? `CLOG2(SM_BLOCKS) : 0);
     `STATIC_ASSERT (SM_MEM_TAG_W <= SOCKET_MEM_TAG_WIDTH, ("sm port: adapter tag wider than the socket memory tag"))
     `STATIC_ASSERT (`VX_CFG_XLEN == 64, ("the H100 SM path requires XLEN 64"))
-
-`ifdef VX_CFG_EXT_DXA_ENABLE
-    // The TMA engine's line requests go to the issuing SM's port.
-    localparam SM_DXA_CORE_BITS = `CLOG2(`VX_CFG_SOCKET_SIZE);
-    VX_mem_bus_if #(
-        .DATA_SIZE (DXA_GMEM_LINE_SIZE),
-        .TAG_WIDTH (SOCKET_MEM_TAG_WIDTH)
-    ) sm_dxa_gmem_bus_if[`VX_CFG_SOCKET_SIZE]();
-
-    wire [`UP(SM_DXA_CORE_BITS)-1:0] sm_dxa_sel;
-    if (`VX_CFG_SOCKET_SIZE > 1) begin : g_sm_dxa_sel
-        assign sm_dxa_sel = dxa_gmem_bus_if[0].req_data.tag.value[VX_dxa_pkg::DXA_GMEM_CORE_LSB +: SM_DXA_CORE_BITS];
-    end else begin : g_sm_dxa_sel1
-        assign sm_dxa_sel = '0;
-    end
-
-    VX_mem_bus_switch #(
-        .NUM_INPUTS  (1),
-        .NUM_OUTPUTS (`VX_CFG_SOCKET_SIZE),
-        .DATA_SIZE   (DXA_GMEM_LINE_SIZE),
-        .TAG_WIDTH   (SOCKET_MEM_TAG_WIDTH),
-        .REQ_OUT_BUF ((`VX_CFG_SOCKET_SIZE > 1) ? 3 : 0),
-        .RSP_OUT_BUF ((`VX_CFG_SOCKET_SIZE > 1) ? 3 : 0)
-    ) sm_dxa_switch (
-        .clk        (clk),
-        .reset      (reset),
-        .bus_sel    (sm_dxa_sel),
-        .bus_in_if  (dxa_gmem_bus_if),
-        .bus_out_if (sm_dxa_gmem_bus_if)
-    );
-`endif
 
     // Each SM's SM-to-SM traffic between its core and the socket switches.
     VX_dlmem_bus_if #(
@@ -890,7 +823,7 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         .DATAW       (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W       (DLMEM_CORE_W),
     `ifdef VX_CFG_EXT_DXA_ENABLE
-        .ROW_IN      (1),
+        .ROW_IN      (`VX_CFG_SOCKET_SIZE),
     `endif
         .OUT_BUF     (3)
     ) dlmem_req_switch (
@@ -910,11 +843,11 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),
         .DST_W (DLMEM_CORE_W)
-    ) dlmem_rsp_no_row_if();
-    assign dlmem_rsp_no_row_if.valid = 1'b0;
-    assign dlmem_rsp_no_row_if.data  = '0;
-    assign dlmem_rsp_no_row_if.dst   = '0;
-    `UNUSED_VAR (dlmem_rsp_no_row_if.ready)
+    ) dlmem_rsp_no_row_if[1]();
+    assign dlmem_rsp_no_row_if[0].valid = 1'b0;
+    assign dlmem_rsp_no_row_if[0].data  = '0;
+    assign dlmem_rsp_no_row_if[0].dst   = '0;
+    `UNUSED_VAR (dlmem_rsp_no_row_if[0].ready)
 `endif
 
     VX_dlmem_socket_switch #(

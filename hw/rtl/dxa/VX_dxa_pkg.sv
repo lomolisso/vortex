@@ -22,9 +22,6 @@ package VX_dxa_pkg;
 
     // DXA local-memory path: one shared-memory port access, a native row.
     localparam DXA_LMEM_WORD_SIZE = LMEM_DMA_DATA_SIZE;
-    // In the global request's tag value, the gmem arbiter's input: the
-    // issuing SM, since worker i serves core i.
-    localparam DXA_GMEM_CORE_LSB  = 0;
     localparam DXA_LMEM_ADDR_W = LMEM_DMA_ADDR_WIDTH;
 
     // A byte offset in an SM's shared memory.
@@ -359,6 +356,31 @@ package VX_dxa_pkg;
         logic [1:0]                          swizzle;
         logic [DXA_SMEM_ADDR_W-1:0]          blk_base;
     } dxa_tma_wr_t;
+
+    // What the writer needs of the copy a line belongs to; it travels with the line.
+    typedef struct packed {
+        logic [NC_WIDTH-1:0]                 core_id;
+        logic [UUID_WIDTH-1:0]               uuid;
+        logic [BAR_ADDR_W-1:0]               bar_addr;
+        logic                                notify;
+        logic                                c_mode;
+        logic [DXA_MBAR_OFF_W-1:0]           c_mbar_off;
+        logic [DXA_TX_BYTES_W-1:0]           c_tx_bytes;
+        logic [NW_WIDTH-1:0]                 c_slot;
+        logic [DXA_CTA_GEN_W-1:0]            c_gen;
+        logic [DLMEM_CORE_W-1:0]             c_dst_core;
+        logic [31:0]                         cfill;
+        logic                                dest_kmajor;
+        logic [15:0]                         per_lane_stride_bytes;
+        logic [3:0]                          elem_bytes;
+        logic [1:0]                          dest_mode;
+        logic [3:0]                          lg_ratio;
+        logic [3:0]                          lg_tcN;
+        logic [3:0]                          lg_nsteps;
+        logic [3:0]                          lg_bkK;
+        logic [DXA_SMEM_ADDR_W-1:0]          smem_base;
+        dxa_tma_wr_t                         tma;
+    } dxa_wr_copy_t;
 
     // Setup parameters: precomputed constants for addr_gen, rd_ctrl, cl2smem, wr_ctrl.
     // All multiplies happen during setup; fast path uses additions only.

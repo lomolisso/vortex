@@ -196,7 +196,7 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     localparam RT_TCU_W = 1;
 `endif
 `ifdef VX_CFG_EXT_DXA_ENABLE
-    localparam RT_DXA_W = DXA_LMEM_OUT_TAG_W + PB;
+    localparam RT_DXA_W = DXA_LMEM_TAG_W + PB;
 `else
     localparam RT_DXA_W = 1;
 `endif
@@ -339,7 +339,7 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
     `UNUSED_VAR (dxa_rsp_part)
     assign dxa_lmem_bus_if.rsp_valid     = rd_c_rsp_valid[1];
     assign dxa_lmem_bus_if.rsp_data.data = rd_c_rsp_data[1][((LMEM_ROW_PARTS > 1) ? 32'(dxa_rsp_part) : 32'd0) * LMEM_DMA_DATA_SIZE * 8 +: LMEM_DMA_DATA_SIZE * 8];
-    assign dxa_lmem_bus_if.rsp_data.tag  = DXA_LMEM_OUT_TAG_W'(rd_c_rsp_tag[1] >> PB);
+    assign dxa_lmem_bus_if.rsp_data.tag  = DXA_LMEM_TAG_W'(rd_c_rsp_tag[1] >> PB);
     assign rd_c_rsp_ready[1]             = dxa_lmem_bus_if.rsp_ready;
 
     wire [`VX_CFG_LMEM_NUM_BANKS-1:0] dxa_bank_wr_fire;

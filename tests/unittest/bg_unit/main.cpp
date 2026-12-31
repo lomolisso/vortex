@@ -159,13 +159,13 @@ struct Rig {
   }
 
   void at(uint64_t c, std::function<void()> f) { drv->script.emplace(c, std::move(f)); }
-  void evt(uint64_t c, uint32_t wid, DxaBgEvt::Kind kind, uint32_t n = 0) {
-    this->at(c, [this, wid, kind, n] {
+  void evt(uint64_t c, uint32_t wid, DxaBgEvt::Kind kind, uint32_t n = 0, uint64_t delay = 0) {
+    this->at(c, [this, wid, kind, n, delay] {
       DxaBgEvt e;
       e.wid = wid;
       e.kind = kind;
       e.n = n;
-      drv->EvtOut.send(e, 0);
+      drv->EvtOut.send(e, delay);
     });
   }
   void compl_(uint64_t c, uint32_t wid, uint32_t seq, bool rd, bool wr) {
@@ -228,6 +228,16 @@ void test_wait_free() {
     CHECK(u[3].first == 12 && u[3].second == 3);
   }
   std::printf("free waits: released at +2 with nothing committed, with N >= 8 and past uncommitted operations\n");
+}
+
+// An event sent a cycle ahead to a unit that sleeps: the send wakes it in cycle T,
+// the event lands at T+1 and is served there.
+void test_wake() {
+  Rig& r = rig("wake");
+  r.evt(8, 1, WAIT, 0, 1);
+  r.run(20);
+  CHECK(r.sink->unlocks.size() == 1 && r.unlock_at(0) == 11);
+  std::printf("wake: an event in flight keeps the unit awake\n");
 }
 
 // wait_group 0 on one group of two operations: the read wait goes after the
@@ -402,7 +412,7 @@ void test_pending() {
 } // namespace
 
 int main() {
-  for (const char* n : {"free", "done", "n", "ul", "cap", "wrap", "pend"}) {
+  for (const char* n : {"free", "done", "n", "ul", "cap", "wrap", "pend", "wake"}) {
     g_rigs[n] = std::make_unique<Rig>(n);
   }
   test_wait_free();
@@ -412,6 +422,7 @@ int main() {
   test_capacity();
   test_retire_wrap();
   test_pending();
+  test_wake();
   if (g_fail) {
     std::printf("FAILED (%d)\n", g_fail);
     return 1;

@@ -163,8 +163,8 @@ void BgUnit::on_tick() {
     }
   }
 
-  bool idle = EvtIn.empty() && ComplIn.empty();
-  idle &= RelIn.empty();
+  bool idle = (EvtIn.size() == 0) && (ComplIn.size() == 0);
+  idle &= (RelIn.size() == 0);
   for (auto& wp : warps_) {
     idle &= !wp.waiting && !wp.ready && (wp.ncommit == 0);
     for (auto& g : wp.groups) {

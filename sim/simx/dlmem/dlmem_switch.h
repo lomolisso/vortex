@@ -94,9 +94,9 @@ public:
   SimEventLink<uint32_t> UplinkCreditIn;
   SimEventLink<uint32_t> UplinkCreditOut;
 #ifdef VX_CFG_EXT_DXA_ENABLE
-  // Input only, the last arbiter input: the socket DXA engine's row flits,
-  // routed like a core's packets. Nothing is addressed to it.
-  SimChannel<Pkt> DxaIn;
+  // Inputs only, after the other ports: each core's DXA engine's row flits,
+  // routed like a core's packets. Nothing is addressed to them.
+  std::vector<SimChannel<Pkt>> DxaIn;
 #endif
 
   DlmemSocketSwitch(const SimContext& ctx,
@@ -112,7 +112,7 @@ public:
     , UplinkCreditIn(this)
     , UplinkCreditOut(this)
 #ifdef VX_CFG_EXT_DXA_ENABLE
-    , DxaIn(this)
+    , DxaIn(socket_size, this)
 #endif
     , map_(socket_id, socket_size, num_sockets)
     , arbiter_(map_.num_ports(), map_.num_ports())
@@ -123,8 +123,8 @@ public:
     , collisions_(0) {
     UplinkCreditIn.bind(this, &DlmemSocketSwitch<Pkt>::on_uplink_credit);
 #ifdef VX_CFG_EXT_DXA_ENABLE
-    arbiter_ = DlmemArbiter(map_.num_ports() + 1, map_.num_ports());
-    route_.resize(map_.num_ports() + 1);
+    arbiter_ = DlmemArbiter(map_.num_ports() + socket_size, map_.num_ports());
+    route_.resize(map_.num_ports() + socket_size);
 #endif
   }
 
@@ -162,8 +162,11 @@ protected:
       route_[i] = in.empty() ? -1 : int32_t(map_.route(i, in.peek().dst));
     }
 #ifdef VX_CFG_EXT_DXA_ENABLE
-    busy |= (DxaIn.size() != 0);
-    route_[P] = DxaIn.empty() ? -1 : int32_t(map_.route(P, DxaIn.peek().dst));
+    for (uint32_t i = 0; i < S; ++i) {
+      auto& in = DxaIn.at(i);
+      busy |= (in.size() != 0);
+      route_[P + i] = in.empty() ? -1 : int32_t(map_.route(P + i, in.peek().dst));
+    }
 #endif
     for (uint32_t o = 0; o < P; ++o) {
       ready_[o] = (o < S) ? !CoreOut.at(o).full() : (uplink_credits_ != 0);
@@ -178,7 +181,7 @@ protected:
       Pkt pkt = in.peek();
       in.pop();
 #ifdef VX_CFG_EXT_DXA_ENABLE
-      if (i == P) {
+      if (i >= P) {
         // A row flit: posted, it returns no uplink credit.
       } else
 #endif
@@ -201,8 +204,8 @@ protected:
 private:
   SimChannel<Pkt>& input(uint32_t i) {
 #ifdef VX_CFG_EXT_DXA_ENABLE
-    if (i == map_.num_ports()) {
-      return DxaIn;
+    if (i >= map_.num_ports()) {
+      return DxaIn.at(i - map_.num_ports());
     }
 #endif
     return (i < CoreIn.size()) ? CoreIn.at(i) : UplinkIn;

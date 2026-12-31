@@ -88,12 +88,12 @@ module VX_dlmem_noc_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         VX_dlmem_bus_if #(
             .DATAW (DATAW),
             .DST_W (DST_W)
-        ) row_in_if();
+        ) row_in_if[1]();
 
-        assign row_in_if.valid = row_valid[s];
-        assign row_in_if.data  = row_data[s];
-        assign row_in_if.dst   = row_dst[s];
-        assign row_ready[s]    = row_in_if.ready;
+        assign row_in_if[0].valid = row_valid[s];
+        assign row_in_if[0].data  = row_data[s];
+        assign row_in_if[0].dst   = row_dst[s];
+        assign row_ready[s]    = row_in_if[0].ready;
     `endif
 
         VX_dlmem_socket_switch #(

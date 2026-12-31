@@ -141,18 +141,19 @@ public:
       if (!s.empty())
         return false;
     }
-    // A packet already waiting in an input sends no wake-up, so a port that
-    // slept on it would never take it.
+    // A send wakes the port in the cycle it is made, not in the one it lands,
+    // so a packet still on its way to an input counts as work here: a port
+    // that slept on it would never take it.
     for (auto& in : SrcReqIn) {
-      if (!in.empty())
+      if (in.size() != 0)
         return false;
     }
     return egress_.empty() && req_items_.empty() && rsp_items_.empty() && out_reg_.empty()
-        && in_reg_.empty() && MemReqOut.size() == 0 && MemRspIn.empty()
+        && in_reg_.empty() && MemReqOut.size() == 0 && MemRspIn.size() == 0
         && DsmReqOut.size() == 0 && DsmRspOut.size() == 0
         && ArrReqOut.size() == 0 && ArrRspOut.size() == 0
-        && DsmReqIn.empty() && DsmRspIn.empty() && ArrReqIn.empty() && ArrRspIn.empty()
-        ;
+        && DsmReqIn.size() == 0 && DsmRspIn.size() == 0
+        && ArrReqIn.size() == 0 && ArrRspIn.size() == 0;
   }
 
 protected:
@@ -525,62 +526,6 @@ private:
   uint32_t rr_last_ = 0;
 
   friend class SimObject<SmPort>;
-};
-
-// The TMA engine's memory port: each request goes to the port of the SM its
-// tag names (the engine's worker index, which is the SM), each reply back.
-class SmTmaSplit : public SimObject<SmTmaSplit> {
-public:
-  using Ptr = std::shared_ptr<SmTmaSplit>;
-
-  SimChannel<MemReq> ReqIn;
-  SimChannel<MemRsp> RspOut;
-  std::vector<SimChannel<MemReq>> ReqOut;
-  std::vector<SimChannel<MemRsp>> RspIn;
-
-  SmTmaSplit(const SimContext& ctx, const char* name, uint32_t num_sms)
-    : SimObject<SmTmaSplit>(ctx, name)
-    , ReqIn(this)
-    , RspOut(this)
-    , ReqOut(num_sms, this)
-    , RspIn(num_sms, this)
-    , mask_(num_sms - 1) {
-    if (num_sms == 0 || (num_sms & (num_sms - 1)) != 0)
-      throw std::runtime_error("sm tma split: the SM count must be a power of two");
-  }
-
-protected:
-  void on_reset() {
-    rr_ = 0;
-  }
-
-  // As the RTL's bus switch: a request waits for room at its SM's port, and
-  // one reply per cycle passes, round robin over the SMs.
-  void on_tick() {
-    if (!ReqIn.empty()) {
-      auto& req = ReqIn.peek();
-      if (ReqOut.at(req.tag & mask_).try_send(req, 1))
-        ReqIn.pop();
-    }
-    if (RspOut.full())
-      return;
-    uint32_t n = RspIn.size();
-    for (uint32_t k = 1; k <= n; ++k) {
-      uint32_t i = (rr_ + k) % n;
-      if (!RspIn.at(i).empty()) {
-        RspOut.send(RspIn.at(i).peek(), 1);
-        RspIn.at(i).pop();
-        rr_ = i;
-        break;
-      }
-    }
-  }
-
-private:
-  uint32_t mask_;
-  uint32_t rr_ = 0;
-
-  friend class SimObject<SmTmaSplit>;
 };
 
 } // namespace vortex

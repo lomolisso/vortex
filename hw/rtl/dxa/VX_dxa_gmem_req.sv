@@ -27,9 +27,9 @@
 module VX_dxa_gmem_req import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     parameter MAX_OUTSTANDING = 8,
     parameter CTX_TAG_W       = 1,
-    parameter GMEM_ADDR_WIDTH = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(`VX_CFG_L1_LINE_SIZE),
+    parameter GMEM_ADDR_WIDTH = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(DXA_GMEM_LINE_SIZE),
     parameter GMEM_TAG_WIDTH  = SOCKET_MEM_TAG_WIDTH,
-    parameter CL_OFF_BITS     = `CLOG2(`VX_CFG_L1_LINE_SIZE),
+    parameter CL_OFF_BITS     = `CLOG2(DXA_GMEM_LINE_SIZE),
     parameter SMEM_ADDR_W     = DXA_SMEM_ADDR_W,
     localparam TAG_W          = `CLOG2(MAX_OUTSTANDING),
     localparam SEQ_W          = `CLOG2(MAX_OUTSTANDING + 1),
@@ -53,6 +53,7 @@ module VX_dxa_gmem_req import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     input  wire [CL_OFF_BITS:0]        ag_valid_length,
     input  wire                        ag_oob,
     input  wire                        ag_last,
+    input  wire                        ag_whole,    // a gather takes elements across the whole line
     input  wire [15:0]                 ag_k_row,    // tiled scatter: K-row of this CL
     input  wire [15:0]                 ag_n_base,   // tiled scatter: N index of CL element 0
 
@@ -222,7 +223,11 @@ module VX_dxa_gmem_req import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     assign mem_bus_w.req_data.rw     = 1'b0;
     assign mem_bus_w.req_data.addr   = ag_cl_addr;
     assign mem_bus_w.req_data.data   = '0;
-    assign mem_bus_w.req_data.byteen = {GMEM_BYTES{1'b1}};
+    for (genvar i = 0; i < GMEM_BYTES; ++i) begin : g_byteen
+        // Bytes before the run wrap to a distance above any length.
+        wire [CL_OFF_BITS:0] run_pos = (CL_OFF_BITS+1)'(i) - {1'b0, ag_byte_offset};
+        assign mem_bus_w.req_data.byteen[i] = ag_whole || (run_pos < ag_valid_length);
+    end
     assign mem_bus_w.req_data.attr   = '0;
     assign mem_bus_w.req_data.tag.uuid  = active_uuid;
     assign mem_bus_w.req_data.tag.value = GMEM_TAG_VALUEW'(alloc_tag);

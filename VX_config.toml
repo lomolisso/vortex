@@ -700,7 +700,7 @@ VX_CFG_TMA_STORE_QUEUE_OPS = 8
 
 [[check]]
 TMA_QUEUE_MIN = ["expr: is_pow2($VX_CFG_TMA_QUEUE) and $VX_CFG_TMA_QUEUE >= 2", "VX_CFG_TMA_QUEUE must be a power of two of at least 2"]
-DXA_MAX_INFLIGHT_POW2 = ["expr: is_pow2($VX_CFG_DXA_MAX_INFLIGHT) and $VX_CFG_DXA_MAX_INFLIGHT <= 64", "VX_CFG_DXA_MAX_INFLIGHT must be a power of two, at most 64"]
+DXA_MAX_INFLIGHT_POW2 = ["expr: is_pow2($VX_CFG_DXA_MAX_INFLIGHT) and $VX_CFG_DXA_MAX_INFLIGHT <= 1024", "VX_CFG_DXA_MAX_INFLIGHT must be a power of two, at most 1024"]
 BULK_GROUPS_POW2 = ["expr: is_pow2($VX_CFG_BULK_GROUPS) and $VX_CFG_BULK_GROUPS >= 2 and $VX_CFG_BULK_GROUPS <= 64", "VX_CFG_BULK_GROUPS must be a power of two from 2 to 64"]
 TMA_STORE_QUEUE_MIN = ["expr: $VX_CFG_TMA_STORE_QUEUE_OPS >= 1", "VX_CFG_TMA_STORE_QUEUE_OPS must be at least 1"]
 
@@ -942,10 +942,10 @@ VX_CFG_MBAR_SUSPEND_CYCLES = 7762
 VX_CFG_DXA_QUEUE_SIZE = "expr: $VX_CFG_TMA_QUEUE"
 # Bulk async-groups pending per warp: a 6-bit counter, wait_group N clamped to BULK_GROUPS - 1.
 VX_CFG_BULK_GROUPS = 64
-# Line slots per DXA worker, the line reader's memory window (a capacity; the H100 keeps ~50-60
-# 16-B copies in flight per SM, 14 M7): a power of two, the response tag's slot field; at most 64
-# with the front end, whose drain marks held slots in a 64-bit mask.
-VX_CFG_DXA_MAX_INFLIGHT = 64
+# Line slots per DXA worker: the 128-B lines on their way from memory. The L2 answers after about
+# 90 cycles, so a line every cycle needs about 90 slots. A power of two, the response tag's slot
+# field; a slot holds a line's destination, not its data.
+VX_CFG_DXA_MAX_INFLIGHT = 128
 
 # URs per warp, URZ = UR63, the last index of the 6-bit UR field.
 VX_CFG_UREG_COUNT = 64

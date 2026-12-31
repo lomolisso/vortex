@@ -41,7 +41,9 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <array>
+#include <bitset>
 #include <deque>
 #include <map>
 #include <set>
@@ -114,6 +116,8 @@ static constexpr int max2(int a, int b) { return a > b ? a : b; }
 static constexpr int LMEM_LOG   = VX_CFG_LMEM_LOG_SIZE;
 static constexpr int LMEM_BYTES = 1 << LMEM_LOG;
 static constexpr int WORD_BYTES = VX_CFG_LMEM_NUM_BANKS * VX_CFG_LMEM_BANK_BYTES;
+// The engine's line: its global-memory port and the lines it copies are this wide.
+static constexpr int GLINE      = VX_CFG_DCACHE_LINE_SIZE;
 static constexpr int NW_W       = up1(clog2(VX_CFG_NUM_WARPS));
 static constexpr int NCC        = max2(1, VX_CFG_NUM_CORES / VX_CFG_SOCKET_SIZE) * VX_CFG_SOCKET_SIZE;
 static constexpr int CORE_W     = up1(clog2(NCC));
@@ -308,8 +312,8 @@ static bool run_bulk(const char* name, const std::vector<BulkCopy>& copies, int 
     // Every line of each source is read once, whole.
     uint64_t exp_reads = 0;
     for (auto& c : copies) {
-        uint64_t lines = (c.src + c.size + VX_CFG_L1_LINE_SIZE - 1) / VX_CFG_L1_LINE_SIZE - c.src / VX_CFG_L1_LINE_SIZE;
-        exp_reads += lines * ((VX_CFG_L1_LINE_SIZE > WORD_BYTES) ? (VX_CFG_L1_LINE_SIZE / WORD_BYTES) : 1);
+        uint64_t lines = (c.src + c.size + GLINE - 1) / GLINE - c.src / GLINE;
+        exp_reads += lines * ((GLINE > WORD_BYTES) ? (GLINE / WORD_BYTES) : 1);
     }
     if (reads != exp_reads) {
         printf("%s: %lu local-memory reads, expected %lu\n", name, (unsigned long)reads, (unsigned long)exp_reads);
@@ -374,10 +378,7 @@ static constexpr int R_PF     = R_OFFS + 48;
 static constexpr int R_BLOAD  = R_PF + 1;
 static constexpr int R_TLOAD  = R_BLOAD + 1;
 static constexpr int R_END    = R_TLOAD + 1;
-static constexpr int CL       = VX_CFG_L1_LINE_SIZE;   // the engine's block
-// The global-memory port is one L1 line wide; a request touches one block of it.
-static constexpr int GLINE    = VX_CFG_DCACHE_LINE_SIZE;
-static constexpr int GPARTS   = GLINE / CL;
+static constexpr int CL       = VX_CFG_L1_LINE_SIZE;   // the block a tensor map is read in
 
 template <typename T>
 static int port_width(int width) {
@@ -535,7 +536,7 @@ static uint64_t expect_reads(const Xfer& x) {
         }
         if (++cnt == per_row) {
             if (row_first >= 0)
-                reads += uint64_t(row_last / CL - row_first / CL + 1);
+                reads += uint64_t(row_last / GLINE - row_first / GLINE + 1);
             row_first = row_last = -1;
             cnt = 0;
         }
@@ -614,25 +615,54 @@ static void load_xfer(uint32_t slot, const Xfer& x) {
     dut->dxa_req_valid = 1;
 }
 
-// The block (in CL bytes) a read asks for: its byte enables pick it out of the
-// port's line. False if they are not one whole block.
-static bool req_block(uint64_t& block) {
-    int first = -1, n = 0;
+// A read of the global port: its line, the bytes asked for, and the block of the
+// first of them.
+struct GRead {
+    uint64_t line = 0, block = 0;
+    std::bitset<GLINE> be;
+};
+
+// The read at the port now. False unless its bytes are one run, and one whole block
+// if it reads a tensor map or the parameter window.
+static bool take_read(GRead& r) {
+    int first = -1, last = -1;
+    r.be.reset();
     for (int b = 0; b < GLINE; ++b) {
         if (port_bit(dut->gmem_req_byteen, b)) {
             if (first < 0) first = b;
-            ++n;
+            last = b;
+            r.be.set(b);
         }
     }
-    block = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(GLINE)) * GPARTS + (first < 0 ? 0 : first / CL);
-    bool whole = (n == CL) && (first % CL == 0);
-    for (int b = 0; whole && b < CL; ++b)
-        whole = port_bit(dut->gmem_req_byteen, first + b);
-    return whole;
+    r.line = port_bits(dut->gmem_req_addr, 0, MADDR_W - clog2(GLINE));
+    if (first < 0)
+        return false;
+    r.block = (r.line * GLINE + first) / CL;
+    const int n = int(r.be.count());
+    if (tm_line(r.block, nullptr) || win_line(r.block))
+        return n == CL && first % CL == 0 && last == first + CL - 1;
+    return n == last - first + 1;
+}
+
+// Its answer: the bytes asked for, junk in the others.
+static void drive_read_rsp(const GRead& r) {
+    uint8_t mb[256];
+    const bool is_map = tm_line(r.block, mb);
+    for (int w = 0; w < GLINE / 4; ++w) {
+        uint32_t v = 0xdeadbeef;
+        for (int b = 0; b < 4; ++b) {
+            const int i = w * 4 + b;
+            if (r.be[i]) {
+                const uint8_t d = is_map ? mb[i % CL] : gmem_byte(r.line * GLINE + i);
+                v = (v & ~(0xffu << (8 * b))) | (uint32_t(d) << (8 * b));
+            }
+        }
+        dut->gmem_rsp_data[w] = v;
+    }
 }
 
 struct GRsp {
-    uint64_t line;
+    GRead rd;
     uint64_t tag;
     uint64_t due;
 };
@@ -793,12 +823,12 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
         for (size_t i = 0; i < rsps.size(); ++i) {
             if (rsps[i].due > cyc)
                 continue;
-            if (g_map_gate && g_map_gate(map_rsps) && tm_line(rsps[i].line, nullptr))
+            if (g_map_gate && g_map_gate(map_rsps) && tm_line(rsps[i].rd.block, nullptr))
                 continue;
             bool later = false;   // a later line of the same map still unanswered
-            if (g_rsp_rev && tm_line(rsps[i].line, nullptr))
+            if (g_rsp_rev && tm_line(rsps[i].rd.block, nullptr))
                 for (auto& o : rsps)
-                    later |= (o.line > rsps[i].line) && tm_line(o.line, nullptr);
+                    later |= (o.rd.block > rsps[i].rd.block) && tm_line(o.rd.block, nullptr);
             if (!later)
                 ready.push_back(int(i));
         }
@@ -808,18 +838,8 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
         bool map_rsp = false;
         if (pick >= 0) {
             const auto& r = rsps[pick];
-            uint8_t mb[256];
-            bool is_map = tm_line(r.line, mb);
-            map_rsp = is_map;
-            // The line's other blocks carry junk.
-            for (int w = 0; w < GLINE / 4; ++w)
-                dut->gmem_rsp_data[w] = 0xdeadbeef;
-            for (int w = 0; w < CL / 4; ++w) {
-                uint32_t v = 0;
-                for (int b = 0; b < 4; ++b)
-                    v |= uint32_t(is_map ? mb[w * 4 + b] : gmem_byte(r.line * CL + w * 4 + b)) << (8 * b);
-                dut->gmem_rsp_data[int(r.line % GPARTS) * (CL / 4) + w] = v;
-            }
+            map_rsp = tm_line(r.rd.block, nullptr);
+            drive_read_rsp(r.rd);
             port_set(dut->gmem_rsp_tag, 0, 64, r.tag);
         }
         dut->gmem_req_ready = (int(rnd() % 100) < ready_pct) ? 1 : 0;
@@ -844,11 +864,12 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
             if (dut->gmem_rsp_ready & 1) ++g_dcr_taken; else ++g_dcr_held;
         }
         if ((dut->gmem_req_valid & 1) && (dut->gmem_req_ready & 1)) {
-            uint64_t line = 0;
-            if (!req_block(line)) {
-                printf("%s: a read's byte enables are not one block\n", name);
+            GRead rd;
+            if (!take_read(rd)) {
+                printf("%s: a read's bytes are not one run, or not one block of a map\n", name);
                 ok = false;
             }
+            const uint64_t line = rd.block;
             uint64_t tag  = port_bits(dut->gmem_req_tag, 0, 64);
             if (tm_line(line, nullptr)) {
                 ++map_reads;
@@ -861,7 +882,7 @@ static bool run_tensor(const char* name, std::vector<Xfer> xs, int ready_pct, in
                 if (first_eng_read == ~0ull)
                     first_eng_read = cyc;
             }
-            rsps.push_back({line, tag, cyc + 2 + rnd() % (max_lat - 1)});
+            rsps.push_back({rd, tag, cyc + 2 + rnd() % (max_lat - 1)});
         }
         if (pick >= 0 && (dut->gmem_rsp_ready & 1)) {
             map_rsps += map_rsp;
@@ -1447,7 +1468,7 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
         };
         walk(x, [&](uint32_t off, bool in, uint64_t a) {
             if (in) {
-                int64_t ln = int64_t(a / CL);
+                int64_t ln = int64_t(a / GLINE);
                 if (ln != tok_line) {
                     flush();
                     tok_line = ln; tok_s = src0 + off; tok_n = 0;
@@ -1580,10 +1601,6 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
             std::vector<int> be;
             for (int b = 0; b < GLINE; ++b)
                 if (port_bit(dut->gmem_req_byteen, b)) be.push_back(b);
-            if (!be.empty() && be.front() / CL != be.back() / CL) {
-                printf("%s: a request touches two blocks\n", name);
-                ok = false;
-            }
             auto dbyte = [&](int b) { return uint8_t(dut->gmem_req_data[b / 4] >> (8 * (b % 4))); };
             if (dut->gmem_req_rw & 1) {
                 ++gwrites;
@@ -1911,6 +1928,14 @@ static bool run_store_all() {
     return ok;
 }
 
+// The bytes of global line `l` that a bulk copy takes.
+static std::bitset<GLINE> line_bytes(const Xfer& x, uint64_t l) {
+    std::bitset<GLINE> be;
+    for (int b = 0; b < GLINE; ++b)
+        be[b] = l * GLINE + b >= x.base && l * GLINE + b < x.base + x.bytes;
+    return be;
+}
+
 // Bulk loads and bulk stores in turn, back to back: each kind starts while the
 // port still holds the requests of the one before. A step is a load if x.bload.
 // Every line a load asks for must reach the port once and its bytes the local memory,
@@ -1927,25 +1952,26 @@ static bool run_mix(const char* name, const std::vector<St>& steps, int ready_pc
     for (int i = 0; i < LMEM_BYTES; ++i)
         mem[i] = exp[i] = pattern(i);
     std::map<uint64_t, uint8_t> gmem, gexp;
-    std::multiset<uint64_t> want_rd;      // the lines the loads must ask for
+    // The bytes the loads must ask for, by line.
+    std::map<uint64_t, std::vector<std::bitset<GLINE>>> want_rd;
     uint64_t exp_wr = 0, stores = 0, loads = 0;
     for (auto& s : steps) {
         const Xfer& x = s.x;
-        const uint64_t l0 = x.base / CL, l1 = (x.base + x.bytes - 1) / CL;
+        const uint64_t l0 = x.base / GLINE, l1 = (x.base + x.bytes - 1) / GLINE;
         for (uint32_t i = 0; i < x.bytes; ++i) {
             if (x.bload) exp[x.smem + i] = gmem_byte(x.base + i);
             else         gexp[x.base + i] = mem[x.smem + i];
         }
         if (x.bload) {
             ++loads;
-            for (uint64_t l = l0; l <= l1; ++l) want_rd.insert(l);
+            for (uint64_t l = l0; l <= l1; ++l) want_rd[l].push_back(line_bytes(x, l));
         } else {
             ++stores;
             exp_wr += l1 - l0 + 1;
         }
     }
 
-    struct Rsp { uint64_t line, tag, due; bool fence; };
+    struct Rsp { GRead rd; uint64_t tag, due; };
     std::vector<Rsp> grsps;
     std::deque<RdRsp> lrsps;
     size_t next = 0;
@@ -1965,14 +1991,7 @@ static bool run_mix(const char* name, const std::vector<St>& steps, int ready_pc
         int pick = (!ready.empty() && (rnd() % 100) < 80) ? ready[rnd() % ready.size()] : -1;
         dut->gmem_rsp_valid = (pick >= 0);
         if (pick >= 0) {
-            for (int w = 0; w < GLINE / 4; ++w)
-                dut->gmem_rsp_data[w] = 0xdeadbeef;   // the line's other blocks
-            for (int w = 0; w < CL / 4 && !grsps[pick].fence; ++w) {
-                uint32_t v = 0;
-                for (int b = 0; b < 4; ++b)
-                    v |= uint32_t(gmem_byte(grsps[pick].line * CL + w * 4 + b)) << (8 * b);
-                dut->gmem_rsp_data[int(grsps[pick].line % GPARTS) * (CL / 4) + w] = v;
-            }
+            drive_read_rsp(grsps[pick].rd);   // a fence asked for no byte
             port_set(dut->gmem_rsp_tag, 0, 64, grsps[pick].tag);
         }
         const bool lrsp = !lrsps.empty() && lrsps.front().due <= cyc;
@@ -2016,18 +2035,24 @@ static bool run_mix(const char* name, const std::vector<St>& steps, int ready_pc
                         gmem[line * GLINE + b] = uint8_t(dut->gmem_req_data[b / 4] >> (8 * (b % 4)));
             } else if (port_bits(dut->gmem_req_attr, ATTR_FENCE, 1)) {
                 ++fences;
-                grsps.push_back({0, tag, cyc + 2 + rnd() % (max_lat - 1), true});
+                grsps.push_back({GRead(), tag, cyc + 2 + rnd() % (max_lat - 1)});
             } else {
-                uint64_t blk = 0;
+                GRead rd;
                 ++reads;
-                auto it = req_block(blk) ? want_rd.find(blk) : want_rd.end();
-                if (it == want_rd.end()) {
-                    printf("%s: a read of block 0x%lx that no load asks for, or asked for already\n", name, (unsigned long)blk);
-                    ok = false;
-                } else {
-                    want_rd.erase(it);
+                bool found = take_read(rd) && want_rd.count(rd.line);
+                if (found) {
+                    auto& v = want_rd[rd.line];
+                    auto it = std::find(v.begin(), v.end(), rd.be);
+                    found = it != v.end();
+                    if (found) v.erase(it);
+                    if (v.empty()) want_rd.erase(rd.line);
                 }
-                grsps.push_back({blk, tag, cyc + 2 + rnd() % (max_lat - 1), false});
+                if (!found) {
+                    printf("%s: a read of line 0x%lx with bytes that no load asks for, or asked for already\n", name,
+                           (unsigned long)rd.line);
+                    ok = false;
+                }
+                grsps.push_back({rd, tag, cyc + 2 + rnd() % (max_lat - 1)});
             }
         }
         if (pick >= 0 && (dut->gmem_rsp_ready & 1))
@@ -2056,9 +2081,9 @@ static bool run_mix(const char* name, const std::vector<St>& steps, int ready_pc
     // Of a stopped stream only what the loads taken had to ask for is missing.
     uint64_t missing = 0;
     for (size_t i = 0; i < next; ++i)
-        for (uint64_t l = steps[i].x.base / CL; steps[i].x.bload && l <= (steps[i].x.base + steps[i].x.bytes - 1) / CL; ++l)
+        for (uint64_t l = steps[i].x.base / GLINE; steps[i].x.bload && l <= (steps[i].x.base + steps[i].x.bytes - 1) / GLINE; ++l)
             if (want_rd.count(l)) {
-                if (missing++ < 4) printf("%s: copy %zu never asked for block 0x%lx\n", name, i, (unsigned long)l);
+                if (missing++ < 4) printf("%s: copy %zu never asked for line 0x%lx\n", name, i, (unsigned long)l);
             }
     if (missing) ok = false;
     if (gwrites != exp_wr || fences != stores) {
@@ -2110,6 +2135,107 @@ static bool run_mix_all() {
             ok = run_mix(nm, v, pct, 16) && ok;
         }
     }
+    return ok;
+}
+
+// The rate of one engine at ports that never stall: bulk loads back to back, every
+// read answered `lat` cycles later, in order, one line per cycle. The copies fill the
+// local memory once, each its own bytes. The rate is taken between the first and the
+// last local-memory write; `least` is the lowest that passes, in bytes per cycle.
+static bool run_rate(const char* name, uint32_t bytes, uint32_t skew, int lat, double least) {
+    if (const char* only = std::getenv("DXA_ONLY")) {
+        if (!strstr(name, only))
+            return true;
+    }
+    std::vector<uint8_t> mem(LMEM_BYTES), exp(LMEM_BYTES);
+    for (int i = 0; i < LMEM_BYTES; ++i)
+        mem[i] = exp[i] = pattern(i);
+    std::vector<Xfer> xs;
+    uint64_t total = 0;
+    for (uint32_t dst = 0; dst + bytes <= uint32_t(LMEM_BYTES); dst += bytes) {
+        Xfer x;
+        x.bload = true; x.esz = 3; x.bytes = bytes; x.smem = dst; x.mbar = uint32_t(xs.size()) & 0xff;
+        x.base = 0x900000 + uint64_t(dst) + skew;
+        for (uint32_t i = 0; i < bytes; ++i)
+            exp[dst + i] = gmem_byte(x.base + i);
+        total += bytes;
+        xs.push_back(x);
+    }
+    std::deque<GRsp> rsps;
+    size_t next = 0, lasts = 0;
+    uint64_t cyc = 0, first_wr = 0, last_wr = 0, writes = 0, reads = 0;
+    bool ok = true;
+    load_xfer(0, xs[0]);
+    dut->gmem_req_ready = 1;
+    dut->lmem_req_ready = 1;
+    for (; cyc < 400000 && lasts < xs.size(); ++cyc) {
+        const bool rsp = !rsps.empty() && rsps.front().due <= cyc;
+        dut->gmem_rsp_valid = rsp;
+        if (rsp) {
+            drive_read_rsp(rsps.front().rd);
+            port_set(dut->gmem_rsp_tag, 0, 64, rsps.front().tag);
+        }
+        dut->eval();
+        const bool req_taken = dut->dxa_req_valid && dut->dxa_req_ready;
+        const bool rsp_taken = rsp && (dut->gmem_rsp_ready & 1);
+        if (dut->gmem_req_valid & 1) {
+            GRead rd;
+            if ((dut->gmem_req_rw & 1) || !take_read(rd)) {
+                printf("%s: not a read of one run of bytes\n", name);
+                ok = false;
+            }
+            ++reads;
+            rsps.push_back({rd, port_bits(dut->gmem_req_tag, 0, 64), cyc + lat});
+        }
+        if (rsp_taken)
+            rsps.pop_front();
+        if (dut->lmem_req_valid & 1) {
+            if (!writes++)
+                first_wr = cyc;
+            last_wr = cyc;
+            for (int b = 0; b < WORD_BYTES; ++b)
+                if (port_bit(dut->lmem_req_byteen, b))
+                    mem[uint32_t(dut->lmem_req_addr) * WORD_BYTES + b] = uint8_t(dut->lmem_req_data[b / 4] >> (8 * (b % 4)));
+            lasts += field(dut->lmem_req_attr, A_LAST, 1);
+        }
+        clock_cycle();
+        if (req_taken) {
+            if (++next < xs.size()) load_xfer(uint32_t(next % VX_CFG_NUM_WARPS), xs[next]);
+            else                    dut->dxa_req_valid = 0;
+        }
+    }
+    dut->dxa_req_valid = 0;
+    dut->gmem_rsp_valid = 0;
+    if (lasts != xs.size()) {
+        printf("%s: %zu of %zu copies done after %lu cycles\n", name, lasts, xs.size(), (unsigned long)cyc);
+        reset_dut();
+        return false;
+    }
+    for (int i = 0; i < 16; ++i)
+        clock_cycle();
+    int bad = 0;
+    for (int i = 0; i < LMEM_BYTES; ++i) bad += mem[i] != exp[i];
+    if (bad) { printf("%s: %d local-memory bytes differ\n", name, bad); ok = false; }
+    const double rate = double(total) / double(last_wr - first_wr + 1);
+    ok = ok && rate >= least;
+    printf("%s: %zu copies of %u bytes, %lu reads, %lu writes, %.1f B/cycle (at least %.1f) %s\n", name, xs.size(), bytes,
+           (unsigned long)reads, (unsigned long)writes, rate, least, ok ? "OK" : "FAILED");
+    return ok;
+}
+
+static bool run_rate_all() {
+    // 90 cycles: the round trip to an L2 slice. The floor is 0.8 of the port.
+    const double least = 0.8 * GLINE;
+    bool ok = true;
+    for (uint32_t bytes : {1024u, 4096u, 16384u}) {
+        if (bytes * 4 > uint32_t(LMEM_BYTES))
+            continue;
+        char nm[32];
+        snprintf(nm, sizeof(nm), "rate-%u", bytes);
+        ok = run_rate(nm, bytes, 0, 90, least) && ok;
+    }
+    // Source and destination 16 bytes apart: a line writes two rows (printed only).
+    ok = run_rate("rate-skew-4096", 4096, 16, 90, 0) && ok;
     return ok;
 }
 
@@ -2589,6 +2715,7 @@ int main(int argc, char** argv) {
         ok = run_ctx_stress() && ok;
         ok = run_store_all() && ok;
         ok = run_mix_all() && ok;
+        ok = run_rate_all() && ok;
         ok = run_tmap_all() && ok;
     }
 

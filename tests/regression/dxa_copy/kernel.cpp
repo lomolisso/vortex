@@ -165,7 +165,12 @@ __kernel void copy_ext(ext_arg_t* xarg) {
         break;
       }
     }
-    for (uint32_t n = 1; !vx_mbar_try_wait_parity(mbar, 0); ++n) {
+    // The test_wait always runs, unlike in vx_mbar_try_wait(), so that the
+    // instruction count does not depend on the cycle in which the copy ends.
+    for (uint32_t n = 1; ; ++n) {
+      (void)__VX_MBAR_OP(5, 0, mbar, 0);
+      if (vx_mbar_test_wait(mbar, 0))
+        break;
       if (n >= WAIT_LIMIT) {
         err |= ERR_WAIT;
         break;

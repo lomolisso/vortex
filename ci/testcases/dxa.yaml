@@ -374,3 +374,126 @@ tests:
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
   args: "-m bst"
+
+# Copies of L2 lines into shared memory, back to back. The floor of one SM is 0.8 of the
+# 64 bytes per cycle of its port. The two SMs of a TPC each have a copy engine and a way
+# to their own port: beside the other, each keeps 0.9 of its rate alone, also when the
+# sources of the first miss the rows of its shared memory.
+# The four copying warps fit in one issue slice. The -w4 cases have no others, because the
+# RTL model of 16 warps in 4 slices takes hours to build; their limits are the same.
+- id: rate-one
+  via: blackbox
+  drivers: [simx]
+  app: dxa_rate
+  configs: &rate "-DVX_CFG_L3_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=2097152 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_ISSUE_WIDTH=4"
+  shape: {warps: 16, threads: 32}
+  args: "-s 1 -w 4 -d 2 -b 16384 -k 128 -r 8 -m 51.2"
+- id: rate-pair
+  via: blackbox
+  drivers: [simx]
+  app: dxa_rate
+  configs: *rate
+  shape: {warps: 16, threads: 32}
+  args: "-s 2 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9"
+- id: rate-pair-skew
+  via: blackbox
+  drivers: [simx]
+  app: dxa_rate
+  configs: *rate
+  shape: {warps: 16, threads: 32}
+  args: "-s 2 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9 -o 16"
+- id: rate-one-w4
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: &rate_w4 "-DVX_CFG_L3_ENABLE -DVX_CFG_NUM_PARTITIONS=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_SIZE=2097152 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+  shape: {warps: 4, threads: 32}
+  args: "-s 1 -w 4 -d 2 -b 16384 -k 128 -r 8 -m 51.2"
+- id: rate-pair-w4
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_w4
+  shape: {warps: 4, threads: 32}
+  args: "-s 2 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9"
+- id: rate-pair-skew-w4
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_w4
+  shape: {warps: 4, threads: 32}
+  args: "-s 2 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9 -o 16"
+# SMs 0 and 1, which share a TPC; the two blocks of the pair cases go to SMs 0 and 2, in
+# two TPCs. An SM keeps its share also beside a neighbour whose copies are longer: what the
+# engines share, the queue of requests and the tensor-map cache, carries no copy's bytes.
+- id: rate-tpc
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_w4
+  shape: {warps: 4, threads: 32}
+  args: "-s 3 -n 3 -w 4 -d 2 -b 16384 -k 128 -r 2 -a 0.9"
+- id: rate-tpc-uneven
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_w4
+  shape: {warps: 4, threads: 32}
+  args: "-s 3 -n 3 -w 4 -d 2 -b 16384 -c 4096 -C 16384 -k 128 -r 1 -R 3 -a 0.9"
+
+# The same on the L2 slices behind the crossbars, four SMs in two TPCs. Two streams of lines
+# may meet at one bank in every cycle or in none, by the cycle in which each starts: so the
+# pair runs eight times, the second SM 13 cycles later each time, and each run is judged.
+# In this shape the blocks go to SMs 0, 1 and 2 in turn: SMs 0 and 1 share a TPC, 0 and 2 do not.
+- id: rate-one-xbar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: &rate_xbar "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+  shape: {warps: 4, threads: 32, l2cache: true}
+  args: "-s 1 -w 4 -d 2 -b 16384 -k 128 -r 8 -m 51.2"
+- id: rate-pair-xbar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_xbar
+  shape: {warps: 4, threads: 32, l2cache: true}
+  args: "-s 3 -n 5 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9 -G 8 -g 13"
+- id: rate-pair-skew-xbar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_xbar
+  shape: {warps: 4, threads: 32, l2cache: true}
+  args: "-s 3 -n 5 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9 -o 16 -G 8 -g 13"
+- id: rate-tpc-xbar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_xbar
+  shape: {warps: 4, threads: 32, l2cache: true}
+  args: "-s 3 -n 3 -w 4 -d 2 -b 16384 -k 128 -r 2 -a 0.9 -G 8 -g 13"
+- id: rate-tpc-uneven-xbar
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_rate
+  configs: *rate_xbar
+  shape: {warps: 4, threads: 32, l2cache: true}
+  args: "-s 3 -n 3 -w 4 -d 2 -b 16384 -c 4096 -C 16384 -k 128 -r 1 -R 3 -a 0.9 -G 8 -g 13"
+
+# Copies of every kind from both SMs of a TPC at once, misaligned, partly outside their
+# tensors, beside stores; every byte of both shared memories against the test's own model.
+- id: crowd
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_crowd
+  configs: &crowd "-DVX_CFG_L2_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_LMEM_LOG_SIZE=18"
+  shape: {cores: 2, warps: 8, threads: 32}
+  args: "-r 8"
+- id: crowd-cluster
+  via: blackbox
+  drivers: [simx, rtlsim]
+  app: dxa_crowd
+  configs: *crowd
+  shape: {cores: 2, warps: 8, threads: 32}
+  args: "-r 8 -c -s 2"

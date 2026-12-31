@@ -47,7 +47,7 @@ using namespace vortex;
 namespace {
 
 constexpr uint32_t BLOCK      = VX_CFG_MEM_BLOCK_SIZE;
-constexpr uint32_t LINE       = VX_CFG_L1_LINE_SIZE;
+constexpr uint32_t LINE       = VX_CFG_DCACHE_LINE_SIZE;   // the line the engine asks for
 constexpr uint32_t ROW        = DxaCore::LMEM_ROW_SIZE;
 constexpr uint32_t PORTS      = DxaCore::LMEM_PORTS_PER_CORE;
 constexpr uint32_t LMEM_BYTES = 1u << VX_CFG_LMEM_LOG_SIZE;
@@ -228,6 +228,111 @@ void run(DxaCore* dxa, Core* core, const char* name, const std::vector<BulkCopy>
               (unsigned long long)(SimPlatform::instance().cycles() - first_cycle));
 }
 
+uint8_t gmem_byte(uint64_t a) { return uint8_t((a * 131u + (a >> 9) * 17u + 3u) ^ 0x5au); }
+
+// The rate of one engine at ports that never stall, the twin of the RTL bench's rate
+// cases: bulk loads back to back, every line answered `lat` cycles after its request, a
+// line per cycle, the bytes not asked for being junk. The rate is taken between the first
+// and the last local-memory write; `least` is the lowest that passes, in bytes per cycle.
+void run_rate(DxaCore* dxa, Core* core, uint32_t bytes, uint32_t skew, uint32_t lat, double least) {
+  constexpr uint32_t GLINE = LINE;
+  struct Line {
+    std::vector<MemRsp> blocks;
+    uint64_t due;
+  };
+  std::vector<uint8_t> mem(LMEM_BYTES), ref(LMEM_BYTES);
+  for (uint32_t i = 0; i < LMEM_BYTES; ++i)
+    mem[i] = ref[i] = pattern(i);
+  std::deque<DxaReq> issue;
+  for (uint32_t dst = 0; dst + bytes <= LMEM_BYTES; dst += bytes) {
+    DxaReq req{};
+    req.core      = core;
+    req.uuid      = 100000 + dst;
+    req.wid       = uint32_t(issue.size() % VX_CFG_NUM_WARPS);
+    req.mode      = true;
+    req.bload     = true;
+    req.gsrc      = 0x900000 + dst + skew;
+    req.size      = bytes;
+    req.smem_addr = LMEM_BASE + dst;
+    req.mbar_off  = dst / 8;
+    req.win       = true;
+    req.win_room  = bytes;
+    for (uint32_t i = 0; i < bytes; ++i)
+      ref[dst + i] = gmem_byte(req.gsrc + i);
+    issue.push_back(req);
+  }
+  const uint32_t copies = uint32_t(issue.size());
+  std::deque<Line> lines;
+  uint64_t first = 0, last = 0, reads = 0, writes = 0;
+  uint32_t done = 0;
+  uint64_t now = 0;
+  for (; now < 400000 && done < copies; ++now) {
+    if (!issue.empty() && !dxa->dxa_req_in.at(0).full()) {
+      dxa->dxa_req_in.at(0).send(issue.front());
+      issue.pop_front();
+    }
+    tick();
+    // One line request per cycle.
+    auto& rq = dxa->gmem_req_out.at(0);
+    if (!rq.empty()) {
+      Line l;
+      l.due = now + lat;
+      const uint64_t line = rq.peek().addr / GLINE;
+      while (!rq.empty() && rq.peek().addr / GLINE == line) {
+        const MemReq& r = rq.peek();
+        if (r.is_write() || r.byteen == 0)
+          fail("a bulk load's request is not a read of some bytes");
+        MemRsp rsp(r.tag, r.hart_id, r.uuid, make_mem_block());
+        const uint64_t blk = r.addr & ~uint64_t(BLOCK - 1);
+        for (uint32_t b = 0; b < BLOCK; ++b)
+          (*rsp.data)[b] = ((r.byteen >> b) & 1) ? gmem_byte(blk + b) : 0xee;
+        l.blocks.push_back(rsp);
+        rq.pop();
+      }
+      ++reads;
+      lines.push_back(l);
+    }
+    auto& rs = dxa->gmem_rsp_in.at(0);
+    if (!lines.empty() && lines.front().due <= now && rs.size() + lines.front().blocks.size() <= rs.capacity()) {
+      for (auto& b : lines.front().blocks)
+        rs.send(b);
+      lines.pop_front();
+    }
+    bool wrote = false;
+    for (uint32_t p = 0; p < PORTS; ++p) {
+      auto& ch = dxa->lmem_req_out.at(p);
+      if (ch.empty())
+        continue;
+      const MemReq& req = ch.peek();
+      const uint64_t blk = (req.addr - LMEM_BASE) & ~uint64_t(BLOCK - 1);
+      if (!req.is_write())
+        fail("a bulk load reads the local memory");
+      for (uint32_t b = 0; b < BLOCK; ++b)
+        if ((req.byteen >> b) & 1)
+          mem[blk + b] = (*req.data)[b];
+      done += req.flags.dxa_notify_done;
+      wrote = true;
+      ch.pop();
+    }
+    if (wrote) {
+      if (writes++ == 0)
+        first = now;
+      last = now;
+    }
+  }
+  if (done != copies)
+    fail("a bulk load without its final write");
+  for (uint32_t i = 0; i < 16; ++i)
+    tick();
+  if (mem != ref)
+    fail("a bulk load left wrong bytes");
+  const double rate = double(copies) * bytes / double(last - first + 1);
+  std::printf("  rate-%s%u: %u copies, %llu reads, %llu cycles with writes, %.1f B/cycle (at least %.1f)\n",
+              skew ? "skew-" : "", bytes, copies, (unsigned long long)reads, (unsigned long long)writes, rate, least);
+  if (rate < least)
+    fail("the engine is slower than its ports allow");
+}
+
 } // namespace
 
 int main() {
@@ -251,6 +356,14 @@ int main() {
   run(dxa.get(), core, "mix, slow memory", mix, 100, 24, 0);
   // A 2 KB copy whose responses are held: the reads stop at the line limit.
   run(dxa.get(), core, "held responses", {{4096, 10752, 2048, 0x710, 1, 2}}, 100, 3, 400);
+
+  // 90 cycles: the round trip to an L2 slice. The floor is 0.8 of the port.
+  for (uint32_t bytes : {1024u, 4096u, 16384u}) {
+    if (bytes * 4 <= LMEM_BYTES)
+      run_rate(dxa.get(), core, bytes, 0, 90, 0.8 * VX_CFG_DCACHE_LINE_SIZE);
+  }
+  // Source and destination 16 bytes apart: a line writes two rows (printed only).
+  run_rate(dxa.get(), core, 4096, 16, 90, 0);
 
   std::printf("PASSED\n");
   return 0;

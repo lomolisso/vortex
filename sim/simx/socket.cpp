@@ -212,13 +212,10 @@ public:
       }
     }
   #ifdef VX_CFG_EXT_DXA_ENABLE
-    snprintf(sname, 100, "%s-smtma", name.c_str());
-    sm_tma_split_ = SmTmaSplit::Create(sname, cores_per_socket);
-    dxa_core_->gmem_req_out.at(0).bind(&sm_tma_split_->ReqIn);
-    sm_tma_split_->RspOut.bind(&dxa_core_->gmem_rsp_in.at(0));
+    // Each SM's copy engine has its own way to its SM's port.
     for (uint32_t i = 0; i < cores_per_socket; ++i) {
-      sm_tma_split_->ReqOut.at(i).bind(&sm_ports_.at(i)->SrcReqIn.at(SmPort::SRC_TMA));
-      sm_ports_.at(i)->SrcRspOut.at(SmPort::SRC_TMA).bind(&sm_tma_split_->RspIn.at(i));
+      dxa_core_->gmem_req_out.at(i).bind(&sm_ports_.at(i)->SrcReqIn.at(SmPort::SRC_TMA));
+      sm_ports_.at(i)->SrcRspOut.at(SmPort::SRC_TMA).bind(&dxa_core_->gmem_rsp_in.at(i));
       sm_ports_.at(i)->TmaAccOut.bind(&dxa_core_->gmem_acc_in.at(i));
     }
   #endif
@@ -380,11 +377,11 @@ public:
       }
       dxa_core_->compl_release_out.at(c).bind(&core->dxa_compl()->ReleaseIn);
     }
-    // Copies into a block on another core of the cluster: the engine's row
+    // Copies into a block on another core of the cluster: each engine's row
     // egress feeds the DLMEM request switch, and each core's ingress writes a
     // peer's DXA words through a DMA port of its local memory.
-    dxa_core_->row_out.bind(&dlmem_req_switch_->DxaIn);
     for (uint32_t c = 0; c < cores_per_socket; ++c) {
+      dxa_core_->row_out.at(c).bind(&dlmem_req_switch_->DxaIn.at(c));
       Core* core = cores_.at(c).get();
       // A bulk copy's source rows answer on the DXA ports.
       for (uint32_t p = 0; p < DxaCore::LMEM_PORTS_PER_CORE; ++p) {
@@ -550,9 +547,6 @@ private:
   Socket::DlmemReqSwitch::Ptr    dlmem_req_switch_;
   Socket::DlmemRspSwitch::Ptr    dlmem_rsp_switch_;
   std::vector<SmPort::Ptr>       sm_ports_;
-#ifdef VX_CFG_EXT_DXA_ENABLE
-  SmTmaSplit::Ptr                sm_tma_split_;
-#endif
 };
 
 ///////////////////////////////////////////////////////////////////////////////

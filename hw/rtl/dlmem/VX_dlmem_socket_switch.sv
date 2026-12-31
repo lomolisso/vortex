@@ -24,8 +24,8 @@ module VX_dlmem_socket_switch #(
     parameter DATAW       = 1,
     parameter DST_W       = 1,
 `ifdef VX_CFG_EXT_DXA_ENABLE
-    // 1: the socket's DXA row egress is one more input, after the uplink.
-    // Nothing is addressed to it, so it has no output.
+    // The row egresses of the socket's DXA engines, more inputs after the
+    // uplink. Nothing is addressed to them, so they have no output.
     parameter ROW_IN      = 0,
 `endif
     parameter OUT_BUF     = 3
@@ -37,7 +37,7 @@ module VX_dlmem_socket_switch #(
     VX_dlmem_bus_if.master  core_out_if [SOCKET_SIZE],
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
-    VX_dlmem_bus_if.slave   row_in_if,
+    VX_dlmem_bus_if.slave   row_in_if [`UP(ROW_IN)],
 `endif
 
     VX_dlmem_bus_if.slave   uplink_in_if,
@@ -51,7 +51,6 @@ module VX_dlmem_socket_switch #(
     localparam PKT_W      = DST_W + DATAW;
 `ifdef VX_CFG_EXT_DXA_ENABLE
     localparam NUM_IN     = NUM_PORTS + ROW_IN;
-    localparam ROW_PORT   = NUM_PORTS;
 `endif
 
     `STATIC_ASSERT (SOCKET_IDX < NUM_SOCKETS, ("invalid parameter"))
@@ -131,24 +130,26 @@ module VX_dlmem_socket_switch #(
     end
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
-    if (ROW_IN != 0) begin : g_row_in
-        wire [DST_W-1:0] row_dst = row_in_if.dst;
-        assign valid_in[ROW_PORT] = row_in_if.valid;
-        assign data_in[ROW_PORT]  = {row_dst, row_in_if.data};
+    for (genvar r = 0; r < ROW_IN; ++r) begin : g_row_in
+        localparam ROW_PORT = NUM_PORTS + r;
+        wire [DST_W-1:0] row_dst = row_in_if[r].dst;
+        assign valid_in[ROW_PORT] = row_in_if[r].valid;
+        assign data_in[ROW_PORT]  = {row_dst, row_in_if[r].data};
         if (HAS_UPLINK) begin : g_route
             assign sel_in[ROW_PORT] = in_socket(row_dst) ? core_port(row_dst) : SEL_W'(UPLINK);
         end else begin : g_local
             assign sel_in[ROW_PORT] = core_port(row_dst);
         end
-        assign row_in_if.ready = ready_in[ROW_PORT];
+        assign row_in_if[r].ready = ready_in[ROW_PORT];
 
-        `RUNTIME_ASSERT (~row_in_if.valid || (32'(row_dst) < NCC),
+        `RUNTIME_ASSERT (~row_in_if[r].valid || (32'(row_dst) < NCC),
             ("%t: dlmem switch %0d: DXA rows sent to core %0d, outside the cluster (%0d cores)", $time, SOCKET_IDX, row_dst, NCC))
-    end else begin : g_no_row_in
-        assign row_in_if.ready = 1'b0;
-        `UNUSED_VAR (row_in_if.valid)
-        `UNUSED_VAR (row_in_if.data)
-        `UNUSED_VAR (row_in_if.dst)
+    end
+    if (ROW_IN == 0) begin : g_no_row_in
+        assign row_in_if[0].ready = 1'b0;
+        `UNUSED_VAR (row_in_if[0].valid)
+        `UNUSED_VAR (row_in_if[0].data)
+        `UNUSED_VAR (row_in_if[0].dst)
     end
 `endif
 

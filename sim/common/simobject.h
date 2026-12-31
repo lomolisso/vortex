@@ -91,6 +91,7 @@ protected:
   // may drop out of the per-cycle tick scan. Reserving a packet toward one of
   // its endpoint channels re-arms it before delivery, so a skipped tick never
   // hides work. Objects opt in by calling tick_sleep() from on_tick();
+  // test size(), not empty(): a packet in flight does not wake a sleeping module.
   // tick_wake() re-arms from non-channel entry points (e.g. a flush request).
   void tick_sleep() { tick_active_ = false; }
   void tick_wake()  { tick_active_ = true; }

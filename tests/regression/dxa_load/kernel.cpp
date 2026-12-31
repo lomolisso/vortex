@@ -106,15 +106,26 @@ INL void issue(const job_t& j, uint8_t* lm, const vortex::cluster_group& cl) {
   }
 }
 
-// Waits for the phase of the given parity; true when it did not complete
-// within WAIT_LIMIT try_waits.
+// One look at the phase, with a fixed instruction count. vx_mbar_try_wait() runs
+// its test_wait only when the phase was incomplete at the first read, so its count
+// depends on the cycle in which the copy ends; here the test_wait always runs and
+// decides.
+INL bool look(uint64_t* mbar, uint64_t tok) {
+  (void)__VX_MBAR_OP(5, 0, mbar, tok);
+  return vx_mbar_test_wait(mbar, tok);
+}
+
+// Waits for the phase of the given parity; true when it did not complete within
+// WAIT_LIMIT looks.
 INL bool wait_phase(uint64_t* mbar, uint32_t parity, uint32_t* tries) {
-  ++*tries;
-  while (!vx_mbar_try_wait_parity(mbar, parity)) {
-    if (++*tries > WAIT_LIMIT)
+  const uint64_t tok = (uint64_t)(parity & 1) << 63;
+  for (;;) {
+    ++*tries;
+    if (look(mbar, tok))
+      return false;
+    if (*tries >= WAIT_LIMIT)
       return true;
   }
-  return false;
 }
 
 } // namespace
@@ -211,11 +222,28 @@ __kernel void load_k(load_arg_t* __UNIFORM__ arg) {
   }
 
   uint32_t tries = 0, err = 0;
-  if (tx)
-    err = wait_phase(mbar, 0, &tries);
   auto dump = reinterpret_cast<uint32_t*>(arg->dump_addr + (uint64_t)b * arg->lmem_bytes);
-  for (uint32_t w = tid; w < words; w += nthr)
-    dump[w] = lw[w];
+  auto dump_lmem = [&] {
+    for (uint32_t w = tid; w < words; w += nthr)
+      dump[w] = lw[w];
+  };
+  if (tx == 0) {
+    dump_lmem();
+  } else {
+    // The dump follows at once the look that saw the phase complete. A look that
+    // times out adds one, so the looks still missing to MIN_LOOKS come after the
+    // dump: the instruction count is the same whichever look saw the copies end.
+    for (bool dumped = false; tries < MIN_LOOKS || !dumped; ) {
+      ++tries;
+      const bool ended = look(mbar, 0);
+      const bool late  = (tries >= WAIT_LIMIT) & !ended;
+      if ((ended | late) & !dumped) {
+        err = late;
+        dump_lmem();
+        dumped = true;
+      }
+    }
+  }
   cl.sync();
   out[ERR_WAIT]  = err;
   out[ERR_TRIES] = tries;

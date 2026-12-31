@@ -64,6 +64,7 @@ typedef struct {
 #define ERR_WORDS   8
 
 #define WAIT_LIMIT 256
+#define MIN_LOOKS  8     // looks every waiting thread makes at least; enough for a wait of seven time-outs
 
 static inline uint32_t mix32(uint32_t a, uint32_t b) {
   uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u) * 0x85EBCA77u;

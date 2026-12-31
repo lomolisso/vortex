@@ -378,7 +378,7 @@ private:
 
 #ifdef VX_CFG_EXT_DXA_ENABLE
 // The same endpoints and networks driven by the row-flit bench: each socket's
-// row port is its request switch's DXA input, each core's ingress writes a data
+// row port is its request switch's first DXA input, each core's ingress writes a data
 // word on its DMA output and a completion on its local-memory output. The
 // bench is the local memory: a DMA write it takes commits at once, as the
 // RTL's DMA port does.
@@ -461,7 +461,7 @@ public:
     for (uint32_t s = 0; s < rows::NUM_SOCKETS; ++s) {
       const rows::Flit* f = in.row[s];
       if (f && !row_sent_[s]) {
-        req_sw_[s]->DxaIn.send(this->make_flit(*f), 0);
+        req_sw_[s]->DxaIn.at(0).send(this->make_flit(*f), 0);
         row_sent_[s] = true;
       }
     }
@@ -488,7 +488,7 @@ public:
     platform.tick();
 
     for (uint32_t s = 0; s < rows::NUM_SOCKETS; ++s) {
-      out.row_fire[s] = row_sent_[s] && req_sw_[s]->DxaIn.empty();
+      out.row_fire[s] = row_sent_[s] && req_sw_[s]->DxaIn.at(0).empty();
       if (out.row_fire[s]) {
         row_sent_[s] = false;
       }

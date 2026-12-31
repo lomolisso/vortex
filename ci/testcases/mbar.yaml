@@ -660,13 +660,15 @@ tests:
   # it). That try_wait finds the phase complete or sleeps until the
   # completion wakes it, which one depends on timing, and both run the same
   # instructions. The bank commit of the copy's last beat, the complete_tx
-  # behind it and the wake-up set the timing.
+  # behind it and the wake-up set the timing. dxa_copy's block fills a warp: a
+  # partial warp does not sleep in a try_wait, it polls, and then the number of
+  # turns depends on the cycle in which the copy ends.
   - id: parity-dxa-copy-mbar
     check: model_parity
     app: dxa_copy
     configs+: "-DVX_CFG_EXT_DXA_ENABLE"
     touches: *dxa_mbar_touches
-    args: "-m -d1"
+    args: "-m -d1 -s0 256 -t0 32"
   - id: parity-dxa-mbar
     check: model_parity
     app: dxa_mbar

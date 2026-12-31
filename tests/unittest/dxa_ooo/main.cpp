@@ -40,17 +40,24 @@ void tick(uint32_t cycles = 1) {
     SimPlatform::instance().tick();
 }
 
-// The first write waiting on the SM's shared-memory ports, one port per 64-B half of a row.
-bool take_lmem_write(DxaCore *dxa, MemReq *req) {
+// The engine asks for a whole line, a request per memory block, and writes a whole row
+// of the shared memory at once, a write per memory block on a port of its own.
+constexpr uint32_t BLOCK       = VX_CFG_MEM_BLOCK_SIZE;
+constexpr uint32_t LINE        = VX_CFG_DCACHE_LINE_SIZE;
+constexpr uint32_t LINE_BLOCKS = LINE / BLOCK;
+static_assert(LINE == DxaCore::LMEM_ROW_SIZE, "a line fills one row");
+
+// The writes waiting at the heads of the SM's shared-memory ports.
+std::vector<MemReq> take_row(DxaCore *dxa) {
+  std::vector<MemReq> row;
   for (uint32_t p = 0; p < DxaCore::LMEM_PORTS_PER_CORE; ++p) {
     auto &output = dxa->lmem_req_out.at(p);
     if (!output.empty()) {
-      *req = output.peek();
+      row.push_back(output.peek());
       output.pop();
-      return true;
     }
   }
-  return false;
+  return row;
 }
 
 bool lmem_quiet(DxaCore *dxa) {
@@ -61,35 +68,60 @@ bool lmem_quiet(DxaCore *dxa) {
   return true;
 }
 
-MemReq wait_for_lmem_write(DxaCore *dxa, uint32_t limit = 100) {
+std::vector<MemReq> wait_for_row(DxaCore *dxa, uint32_t limit = 100) {
   for (uint32_t i = 0; i < limit; ++i) {
-    MemReq req;
     tick();
-    if (take_lmem_write(dxa, &req))
-      return req;
+    auto row = take_row(dxa);
+    if (!row.empty())
+      return row;
   }
   fail("timed out waiting for LMEM write");
 }
 
-std::shared_ptr<mem_block_t> make_response_data(uint8_t value) {
+std::vector<MemReq> take_reads(DxaCore *dxa, uint32_t count) {
+  std::vector<MemReq> reads;
+  for (uint32_t i = 0; i < 100; ++i) {
+    tick();
+    auto &output = dxa->gmem_req_out.at(0);
+    while (!output.empty()) {
+      reads.push_back(output.peek());
+      output.pop();
+    }
+  }
+  if (reads.size() != count)
+    fail("unexpected number of GMEM reads");
+  return reads;
+}
+
+void send_block(DxaCore *dxa, const MemReq &request, uint8_t value) {
   auto data = make_mem_block();
   std::fill(data->begin(), data->end(), value);
-  return data;
+  dxa->gmem_rsp_in.at(0).send(MemRsp(request.tag, 0, 1, data));
 }
 
-void send_response(DxaCore *dxa, const MemReq &request, uint8_t value) {
-  dxa->gmem_rsp_in.at(0).send(
-      MemRsp(request.tag, 0, 1, make_response_data(value)));
+void send_line(DxaCore *dxa, const std::vector<MemReq> &reads, uint32_t line, uint8_t value) {
+  for (uint32_t b = 0; b < LINE_BLOCKS; ++b)
+    send_block(dxa, reads.at(line * LINE_BLOCKS + b), value);
 }
 
-void check_write(const MemReq &write, uint64_t expected_addr,
-                 uint8_t expected_data, bool expected_notify) {
-  if (write.addr != expected_addr)
-    fail("response wrote an unexpected LMEM address");
-  if (!write.data || write.data->at(0) != expected_data)
-    fail("response wrote unexpected data");
-  if (write.flags.dxa_notify_done != expected_notify)
-    fail("response carried an unexpected completion flag");
+// One whole row, in one cycle; a completion only on its last write.
+void check_row(const std::vector<MemReq> &row, uint64_t expected_addr,
+               uint8_t expected_data, bool expected_notify) {
+  if (row.size() != LINE_BLOCKS)
+    fail("a line's writes did not come in one cycle");
+  for (uint32_t b = 0; b < LINE_BLOCKS; ++b) {
+    const MemReq &write = row.at(b);
+    if (write.addr != expected_addr + b * BLOCK)
+      fail("response wrote an unexpected LMEM address");
+    if (write.byteen != ~uint64_t(0) >> (64 - BLOCK) || !write.data)
+      fail("response did not write the whole block");
+    for (uint32_t k = 0; k < BLOCK; ++k) {
+      if (write.data->at(k) != expected_data)
+        fail("response wrote unexpected data");
+    }
+    if (write.flags.dxa_notify_done != (expected_notify && b + 1 == LINE_BLOCKS))
+      fail("response carried an unexpected completion flag");
+  }
 }
 
 // A barrier multicast replays each beat to the receivers of its warp mask in
@@ -97,7 +129,7 @@ void check_write(const MemReq &write, uint64_t expected_addr,
 // and releases barrier + j, whatever bits are clear below it.
 void check_sparse_mask(DxaCore *dxa, Core *core, uint32_t mask) {
   constexpr uint32_t slot = 1;
-  constexpr uint32_t line_size = VX_CFG_L1_LINE_SIZE;
+  constexpr uint32_t line_size = LINE;
   constexpr uint32_t stride = 4 * line_size;
   constexpr uint32_t gmem_base = 64 * line_size;
   constexpr uint32_t smem_base = 2 * line_size;
@@ -121,42 +153,22 @@ void check_sparse_mask(DxaCore *dxa, Core *core, uint32_t mask) {
   req.win_room = 1u << VX_CFG_LMEM_LOG_SIZE; // the block's bytes from smem_addr on, which the unit supplies
   dxa->dxa_req_in.at(0).send(req);
 
-  MemReq read;
-  bool have_read = false;
-  for (uint32_t i = 0; i < 100 && !have_read; ++i) {
-    tick();
-    auto &output = dxa->gmem_req_out.at(0);
-    if (!output.empty()) {
-      read = output.peek();
-      output.pop();
-      have_read = true;
-    }
-  }
-  if (!have_read || read.addr != gmem_base)
+  const auto reads = take_reads(dxa, LINE_BLOCKS);
+  if (reads.at(0).addr != gmem_base)
     fail("sparse mask: expected one GMEM read of the line");
-  send_response(dxa, read, 0x5a);
+  send_line(dxa, reads, 0, 0x5a);
 
   std::vector<uint32_t> bits;
   for (uint32_t j = 0; j < 32; ++j) {
     if ((mask >> j) & 1)
       bits.push_back(j);
   }
-  uint32_t rcv = 0;
-  for (uint32_t n = 0; n < 64 && rcv < bits.size(); ++n) {
-    MemReq write = wait_for_lmem_write(dxa);
-    const uint64_t base = smem_base + uint64_t(bits.at(rcv)) * stride;
-    if (write.addr < base || write.addr >= base + line_size)
-      fail("sparse mask: data of a receiver not at the issuer's address + bit * smem_stride");
-    if (!write.data || write.byteen == 0 || write.data->at(__builtin_ctzll(write.byteen)) != 0x5a)
-      fail("sparse mask: unexpected data");
-    if (write.flags.dxa_notify_done) {
-      if (write.flags.dxa_notify_bar_id != raw_bar + bits.at(rcv))
-        fail("sparse mask: a receiver's release is not barrier + bit");
-      ++rcv;
-    }
+  for (uint32_t bit : bits) {
+    const auto row = wait_for_row(dxa);
+    check_row(row, smem_base + uint64_t(bit) * stride, 0x5a, true);
+    if (row.back().flags.dxa_notify_bar_id != raw_bar + bit)
+      fail("sparse mask: a receiver's release is not barrier + bit");
   }
-  if (rcv != bits.size())
-    fail("sparse mask: a receiver got no completion");
   tick(8);
   if (!lmem_quiet(dxa))
     fail("sparse mask: a write past the last receiver");
@@ -172,7 +184,7 @@ int main() {
   SimPlatform::instance().reset();
 
   constexpr uint32_t slot = 0;
-  constexpr uint32_t line_size = VX_CFG_L1_LINE_SIZE;
+  constexpr uint32_t line_size = LINE;
   constexpr uint32_t transfer_size = 3 * line_size;
   constexpr uint32_t gmem_base = 16 * line_size;
   constexpr uint32_t smem_base = 8 * line_size;
@@ -193,40 +205,33 @@ int main() {
   req.win_room = 1u << VX_CFG_LMEM_LOG_SIZE; // the block's bytes from smem_addr on, which the unit supplies
   dxa->dxa_req_in.at(0).send(req);
 
-  std::vector<MemReq> reads;
-  for (uint32_t i = 0; i < 100 && reads.size() < 3; ++i) {
-    tick();
-    auto &output = dxa->gmem_req_out.at(0);
-    if (!output.empty()) {
-      reads.push_back(output.peek());
-      output.pop();
-    }
+  const auto reads = take_reads(dxa.get(), 3 * LINE_BLOCKS);
+  for (uint32_t i = 0; i < reads.size(); ++i) {
+    if (reads.at(i).addr != gmem_base + i * BLOCK)
+      fail("unexpected GMEM request addresses");
   }
-
-  if (reads.size() != 3)
-    fail("expected exactly three GMEM reads");
-  if (reads.at(0).addr != gmem_base ||
-      reads.at(1).addr != gmem_base + line_size ||
-      reads.at(2).addr != gmem_base + 2 * line_size)
-    fail("unexpected GMEM request addresses");
 
   // C is the last work item. Even if it returns first, its completion write
   // must remain deferred while A and B are outstanding.
-  send_response(dxa.get(), reads.at(2), 0xcc);
+  send_line(dxa.get(), reads, 2, 0xcc);
   tick(8);
   if (!lmem_quiet(dxa.get()))
     fail("last response drained before older outstanding requests");
 
-  // B is ready and is not the last work item, so it must bypass A.
-  send_response(dxa.get(), reads.at(1), 0xbb);
-  check_write(wait_for_lmem_write(dxa.get()), smem_base + line_size, 0xbb,
-              false);
+  // B is written once all of it has arrived. It is not the last work item, so
+  // it must bypass A.
+  for (uint32_t b = 0; b < LINE_BLOCKS; ++b) {
+    tick(8);
+    if (!lmem_quiet(dxa.get()))
+      fail("a line drained before all of it had arrived");
+    send_block(dxa.get(), reads.at(LINE_BLOCKS + b), 0xbb);
+  }
+  check_row(wait_for_row(dxa.get()), smem_base + line_size, 0xbb, false);
 
   // Once A completes, the previously deferred C response must drain last.
-  send_response(dxa.get(), reads.at(0), 0xaa);
-  check_write(wait_for_lmem_write(dxa.get()), smem_base, 0xaa, false);
-  check_write(wait_for_lmem_write(dxa.get()), smem_base + 2 * line_size, 0xcc,
-              true);
+  send_line(dxa.get(), reads, 0, 0xaa);
+  check_row(wait_for_row(dxa.get()), smem_base, 0xaa, false);
+  check_row(wait_for_row(dxa.get()), smem_base + 2 * line_size, 0xcc, true);
 
   tick(8);
   check_sparse_mask(dxa.get(), core, 0x5);

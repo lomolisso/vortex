@@ -56,7 +56,7 @@ There is no software→global path; DXA is GMEM-read / LMEM-write only.
   ([`VX_types.toml:278-291`](../../VX_types.toml#L278)) — see §7.
 - **Config** ([`VX_config.toml:40-58`](../../VX_config.toml#L40)):
   `VX_CFG_NUM_DXA_UNITS = max(1, ceil(NUM_CORES/8))`,
-  `VX_CFG_DXA_QUEUE_SIZE = 16`, `VX_CFG_DXA_MAX_INFLIGHT = 8`,
+  `VX_CFG_DXA_QUEUE_SIZE = 16`, `VX_CFG_DXA_MAX_INFLIGHT = 128`,
   `VX_DCR_DXA_DESC_COUNT = 16`.
 - **Perf CSRs** `[csr_mpm_dxa]` 0xB03–0xB07 (transfers, gmem_reads,
   gmem_dedup, lmem_writes, gmem_latency),
@@ -78,14 +78,14 @@ queue out to `NUM_DXA_UNITS` workers.
 | Module | Role |
 |---|---|
 | [`VX_dxa_pkg.sv`](../../hw/rtl/dxa/VX_dxa_pkg.sv) | Types/params: `dxa_req_data_t`, `dxa_launch_t`, `dxa_desc_t`, `dxa_setup_params_t` (incl. `dest_kmajor`, `per_lane_stride_bytes`, `elem_bytes`). |
-| [`VX_dxa_core.sv`](../../hw/rtl/dxa/VX_dxa_core.sv) | Cluster engine top: `req_arb` (N:1) → `req_queue` (16) → desc-table read → `dispatch` (1:N) → workers → `gmem_arb` + `lmem_arb`. |
+| [`VX_dxa_core.sv`](../../hw/rtl/dxa/VX_dxa_core.sv) | Cluster engine top: `req_arb` (N:1) → `req_queue` (16) → desc-table read → `dispatch` (1:N) → workers, one per SM, each with its own global-memory port (128-B lines) and its own local-memory port. Shared by the SMs: only the requests, the tensor maps and the bulk-group events. |
 | [`VX_dxa_unit.sv`](../../hw/rtl/dxa/VX_dxa_unit.sv) | Per-core SFU front end: decodes the 4-lane wgather, strips `VX_MEM_LMEM_BASE_ADDR`, builds `dxa_req_data_t`, frees the warp via SFU result. `expect_tx` is software (no HW txbar attach). |
 | [`VX_dxa_dispatch.sv`](../../hw/rtl/dxa/VX_dxa_dispatch.sv) | `VX_stream_dispatch` routing req+desc to the first idle worker. |
 | [`VX_dxa_desc_table.sv`](../../hw/rtl/dxa/VX_dxa_desc_table.sv) | DCR-written descriptor RAM, single read port. |
 | [`VX_dxa_worker.sv`](../../hw/rtl/dxa/VX_dxa_worker.sv) | Structural wiring of the active pipeline + watchdog. |
 | [`VX_dxa_setup.sv`](../../hw/rtl/dxa/VX_dxa_setup.sv) | Transfer-lifecycle FSM + decoupled setup engine (overlaps setup with prior drain); 3 DSP multipliers compute rolling-cursor deltas, OOB limits, K-major params. |
 | [`VX_dxa_addr_gen.sv`](../../hw/rtl/dxa/VX_dxa_addr_gen.sv) | Single rolling-cursor `gmem_cursor_r` + 4-level ripple odometer; one beat/cycle. |
-| [`VX_dxa_gmem_req.sv`](../../hw/rtl/dxa/VX_dxa_gmem_req.sv) | Issues GMEM reads; `slot_table_r[MAX_OUTSTANDING]` per-tag credit model (≤8 inflight); direct-drains responses to smem_wr. |
+| [`VX_dxa_gmem_req.sv`](../../hw/rtl/dxa/VX_dxa_gmem_req.sv) | Issues GMEM reads; `slot_table_r[MAX_OUTSTANDING]` per-tag credit model (≤ `VX_CFG_DXA_MAX_INFLIGHT` in flight); direct-drains responses to smem_wr. |
 | [`VX_dxa_smem_wr.sv`](../../hw/rtl/dxa/VX_dxa_smem_wr.sv) | Barrel-shift drain → 1 LMEM word/beat; K-major per-element scatter; serial multicast replay; completion flag on last write. |
 | [`VX_dxa_completion.sv`](../../hw/rtl/dxa/VX_dxa_completion.sv) | Instantiated **per core** in [`VX_mem_unit.sv:183`](../../hw/rtl/core/VX_mem_unit.sv#L183) (LMEM side): snoops bank writes, reads the completion attr, pushes `bar_addr` into a depth-`NUM_WARPS` FIFO → `txbar_bus_if`. |
 | [`VX_dxa_watchdog.sv`](../../hw/rtl/dxa/VX_dxa_watchdog.sv) | `RUNTIME_ASSERT` on `STALL_TIMEOUT` cycles of no progress. |
@@ -110,7 +110,7 @@ queue out to `NUM_DXA_UNITS` workers.
    `(cl_addr, smem_byte_addr, byte_offset, valid_length, oob, last)` per
    cycle from the rolling cursor + ripple odometer.
 6. **GMEM read.** `VX_dxa_gmem_req` allocates a `slot_table_r` tag
-   (≤ `DXA_MAX_INFLIGHT=8`) and issues the read (OOB lines synthesize
+   (≤ `VX_CFG_DXA_MAX_INFLIGHT`, 128-B lines) and issues the read (OOB lines synthesize
    immediate arrival, no bus traffic), direct-draining the response.
 7. **SMEM write.** `VX_dxa_smem_wr` barrel-shift-aligns and drains one
    LMEM word/beat; the last cache line is deferred so it drains last
