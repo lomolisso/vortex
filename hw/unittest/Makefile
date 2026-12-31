@@ -685,6 +685,8 @@ CACHE_CTA  := AMO_ENABLE=0 IS_LLC=0 NUM_REQS=2 CTA_FENCE=1
 run-cache-mem-bp:
 	$(MAKE) -C cache_mem_bp clean
 	set -e; for seed in 1 2 3 4; do $(MAKE) -C cache_mem_bp run OPTS="0 $$seed"; done
+	$(MAKE) -C cache_mem_bp clean
+	set -e; for seed in 1 2 3 4; do $(MAKE) -C cache_mem_bp run WB=0 OPTS="0 $$seed"; done
 	$(MAKE) -C mem_to_axi clean
 	$(MAKE) -C mem_to_axi run
 

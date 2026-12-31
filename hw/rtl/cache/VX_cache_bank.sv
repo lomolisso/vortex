@@ -401,7 +401,9 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
     wire amo_wb_path   = amo_wb_pending && ~amo_hit_st1;
     wire creq_enable   = creq_grant && (amo_creq_path || amo_wb_path);
 
-    assign replay_ready   = replay_grant && ~fwd_head && ~replay_link_hold && ~(!WRITEBACK && replay_rw && mreq_queue_alm_full) && ~pipe_stall;
+    // A replay sends nothing down, so it never waits for the request queue: the fills
+    // behind it would wait as well, and the next level may need them taken to go on.
+    assign replay_ready   = replay_grant && ~fwd_head && ~replay_link_hold && ~pipe_stall;
     assign mem_rsp_ready  = fill_grant && ~fwd_pending && ~replay_link_hold && ~pipe_stall;
     assign flush_ready    = flush_grant && ~(WRITEBACK && ~mreq_room) && ~pipe_stall;
     wire   creq_alm_full  = WRITEBACK ? ~mreq_room : mreq_queue_alm_full;
@@ -1402,7 +1404,8 @@ module VX_cache_bank import VX_gpu_pkg::*; #(
         `RUNTIME_ASSERT (~(mreq_queue_push && mreq_queue_full), ("%t: %s memory request queue overflow", $time, INSTANCE_ID))
         assign mreq_room = mreq_room_r;
     end else begin : g_no_mreq_rsv
-        `UNUSED_VAR ({mreq_queue_size, mreq_queue_full})
+        `UNUSED_VAR (mreq_queue_size)
+        `RUNTIME_ASSERT (~(mreq_queue_push && mreq_queue_full), ("%t: %s memory request queue overflow", $time, INSTANCE_ID))
         assign mreq_room = ~mreq_queue_alm_full;
     end
 

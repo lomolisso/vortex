@@ -11,8 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A write-back last-level cache against a memory that bounds its reads in
-// flight, as every real one does: per port the memory takes a read only while
+// A last-level write-back cache, or with WB=0 a write-through one, against a
+// memory that bounds its reads in flight, as every real one does: per port the memory takes a read only while
 // it holds fewer than RD_CAP (an AXI master's ID space, a slave's read slots),
 // and the request channel is in order, so a read it cannot take holds the
 // writes behind it. In stalling mode (the default) the memory also takes no

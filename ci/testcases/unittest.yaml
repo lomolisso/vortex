@@ -161,8 +161,8 @@ tests:
     via: script
     run: "make -C hw/unittest run-cache"
     touches: [hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/unittest/cache, hw/unittest/Makefile]
-  # A write-back bank whose fills must drain while its memory request queue is
-  # blocked behind a read, and VX_mem_to_axi against an adversarial slave.
+  # A bank, write-back and write-through, whose fills must drain while its memory
+  # request queue is blocked behind a read, and VX_mem_to_axi against an adversarial slave.
   - id: hw-cache-mem-bp
     via: script
     run: "make -C hw/unittest run-cache-mem-bp"
