@@ -81,14 +81,18 @@ INL void issue_group(uint64_t* bar, uint64_t one) {
 template <uint32_t K>
 INL uint64_t issue_stream(uint64_t* bar, uint32_t reps, bool lead) {
   const uint64_t one = opaque(1);
-  if (lead) issue_group<K>(bar, one);
-  __syncthreads();
-  const uint64_t t0 = vx_rdcycle();
-  if (lead)
-    for (uint32_t i = 0; i < reps; ++i)
-      issue_group<K>(bar, one);
-  __syncthreads();
-  return vx_rdcycle() - t0;
+  uint64_t t = 0;
+  // The second pass counts: it finds the stream's own instruction lines warm.
+  for (uint64_t pass = 0, n = opaque(2); pass < n; ++pass) {
+    __syncthreads();
+    const uint64_t t0 = vx_rdcycle();
+    if (lead)
+      for (uint32_t i = 0; i < reps; ++i)
+        issue_group<K>(bar, one);
+    __syncthreads();
+    t = vx_rdcycle() - t0;
+  }
+  return t;
 }
 
 __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
