@@ -4,7 +4,10 @@
 // stores to a word, atomics on one counter, a word that never goes back, data
 // before its flag); the host replays the program and compares every byte.
 //   -n rounds (default 16, a multiple of 4), -s seed
+//   -l launches (default 1): each starts from data that the host has cleared, with
+//      the next seed, so what a cache kept of the launch before shows up
 
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <unistd.h>
@@ -33,7 +36,10 @@ struct Region {
   Region(size_t n, uint64_t* addr) : data(n, 0) {
     RT_CHECK(vx_buffer_create(device, n * sizeof(T), VX_MEM_READ_WRITE, &buffer));
     RT_CHECK(vx_buffer_address(buffer, addr));
-    RT_CHECK(vx_enqueue_write(queue, buffer, 0, data.data(), n * sizeof(T), 0, nullptr, nullptr));
+  }
+  void clear() {
+    std::fill(data.begin(), data.end(), T(0));
+    RT_CHECK(vx_enqueue_write(queue, buffer, 0, data.data(), data.size() * sizeof(T), 0, nullptr, nullptr));
   }
   void read() { RT_CHECK(vx_enqueue_read(queue, data.data(), buffer, 0, data.size() * sizeof(T), 0, nullptr, nullptr)); }
   ~Region() { vx_buffer_release(buffer); }
@@ -52,10 +58,11 @@ static void compare(const char* what, const std::vector<T>& got, const std::vect
 }
 
 int main(int argc, char* argv[]) {
-  uint32_t rounds = 16, seed = 1;
-  for (int c; (c = getopt(argc, argv, "n:s:")) != -1;) {
+  uint32_t rounds = 16, seed = 1, launches = 1;
+  for (int c; (c = getopt(argc, argv, "n:s:l:")) != -1;) {
     if (c == 'n') rounds = atoi(optarg);
     else if (c == 's') seed = atoi(optarg);
+    else if (c == 'l') launches = atoi(optarg);
     else return 1;
   }
   rounds = (rounds + MSG_EVERY - 1) / MSG_EVERY * MSG_EVERY;
@@ -77,7 +84,7 @@ int main(int argc, char* argv[]) {
 
   const uint32_t msgs = rounds / MSG_EVERY, room = T * msgs;
   kernel_arg_t arg = {};
-  arg.rounds = rounds; arg.seed = seed; arg.threads = T; arg.lanes = lanes;
+  arg.rounds = rounds; arg.threads = T; arg.lanes = lanes;
   {
     Region<uint32_t> full(size_t(OWN_WORDS) * T, &arg.full_addr), word(size_t(OWN_WORDS) * T, &arg.word_addr);
     Region<uint8_t>  bytes(size_t(OWN_BYTES) * T, &arg.byte_addr);
@@ -85,6 +92,10 @@ int main(int argc, char* argv[]) {
     Region<uint32_t> slot(size_t(HEADS) * room, &arg.slot_addr);
     Region<uint32_t> msg(size_t(room) * MSG_WORDS, &arg.msg_addr), flag(T, &arg.flag_addr);
     Region<uint32_t> rec(size_t(T) * REC_WORDS, &arg.rec_addr);
+
+    for (uint32_t end = seed + launches; seed < end; ++seed) {
+    arg.seed = seed;
+    full.clear(); word.clear(); bytes.clear(); count.clear(); head.clear(); slot.clear(); msg.clear(); flag.clear(); rec.clear();
 
     uint32_t grid_dim[1], block_dim[1], n = T;
     RT_CHECK(vx_device_max_occupancy_grid(device, 1, &n, grid_dim, block_dim));
@@ -152,6 +163,7 @@ int main(int argc, char* argv[]) {
     for (uint32_t k = 0; k < REC_DONE; ++k) { std::cout << names[k] << ": " << sum[k] << std::endl; errors += (sum[k] != 0); }
     std::cout << "threads that did not finish: " << absent << std::endl;
     errors += absent;
+    }
   }
   vx_device_dump_perf(device, stdout);
   vx_kernel_release(kernel);

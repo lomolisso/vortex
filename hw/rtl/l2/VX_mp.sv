@@ -13,8 +13,6 @@
 
 `include "VX_define.vh"
 
-`ifdef VX_CFG_NOC_XBAR_ENABLE
-
 // One memory partition (MP): the switches between the lanes of the CPCs and its
 // slices, and its LTCs (VX_ltc). The slices' lanes to the hub pass through.
 module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
@@ -34,28 +32,9 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     output rsp_lane_t [MP_LANES-1:0] lane_rsp,
     input  wire [MP_LANES-1:0]  lane_rsp_credit,
 
-    // The link between partitions: requests that arrive over it and their replies,
-    // requests that leave through the slice they entered and what comes back.
-    input  wire [NUM_SLICES-1:0] link_req_valid,
-    input  wire [NUM_SLICES-1:0] link_req_head,
-    input  wire [NUM_SLICES-1:0] link_req_tail,
-    input  noc_req_flit_t [NUM_SLICES-1:0] link_req_flit,
-    output wire [NUM_SLICES-1:0] link_req_ready,
-    output wire [NUM_SLICES-1:0] link_rsp_valid,
-    output wire [NUM_SLICES-1:0] link_rsp_head,
-    output wire [NUM_SLICES-1:0] link_rsp_tail,
-    output noc_rsp_flit_t [NUM_SLICES-1:0] link_rsp_flit,
-    input  wire [NUM_SLICES-1:0] link_rsp_ready,
-    output wire [NUM_SLICES-1:0] link_fwd_valid,
-    output wire [NUM_SLICES-1:0] link_fwd_head,
-    output wire [NUM_SLICES-1:0] link_fwd_tail,
-    output noc_req_flit_t [NUM_SLICES-1:0] link_fwd_flit,
-    input  wire [NUM_SLICES-1:0] link_fwd_ready,
-    input  wire [NUM_SLICES-1:0] link_lrsp_valid,
-    input  wire [NUM_SLICES-1:0] link_lrsp_head,
-    input  wire [NUM_SLICES-1:0] link_lrsp_tail,
-    input  noc_rsp_flit_t [NUM_SLICES-1:0] link_lrsp_flit,
-    output wire [NUM_SLICES-1:0] link_lrsp_ready,
+    // The links to the other partitions, wires only: VX_ltc has their ends.
+    output VX_part_pkg::part_wires_t [NUM_SLICES-1:0][VX_part_pkg::PART_LINKS-1:0] link_out,
+    input  VX_part_pkg::part_wires_t [NUM_SLICES-1:0][VX_part_pkg::PART_LINKS-1:0] link_in,
 
     // System memory and I/O, one lane per slice in each direction.
     output wire [NUM_SLICES-1:0] hub_req_valid,
@@ -236,26 +215,8 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
             .rsp_tail         (rsp_tail[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
             .rsp_flit         (rsp_flit[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
             .rsp_ready        (rsp_ready[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_req_valid   (link_req_valid[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_req_head    (link_req_head[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_req_tail    (link_req_tail[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_req_flit    (link_req_flit[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_req_ready   (link_req_ready[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_rsp_valid   (link_rsp_valid[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_rsp_head    (link_rsp_head[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_rsp_tail    (link_rsp_tail[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_rsp_flit    (link_rsp_flit[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_rsp_ready   (link_rsp_ready[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_fwd_valid   (link_fwd_valid[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_fwd_head    (link_fwd_head[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_fwd_tail    (link_fwd_tail[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_fwd_flit    (link_fwd_flit[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_fwd_ready   (link_fwd_ready[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_lrsp_valid  (link_lrsp_valid[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_lrsp_head   (link_lrsp_head[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_lrsp_tail   (link_lrsp_tail[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_lrsp_flit   (link_lrsp_flit[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
-            .link_lrsp_ready  (link_lrsp_ready[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
+            .link_out         (link_out[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
+            .link_in          (link_in[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
             .hub_req_valid    (hub_req_valid[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
             .hub_req_head     (hub_req_head[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
             .hub_req_tail     (hub_req_tail[i * SLICES_PER_LTC +: SLICES_PER_LTC]),
@@ -272,5 +233,3 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     end
 
 endmodule
-
-`endif

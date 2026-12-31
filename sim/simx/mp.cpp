@@ -15,7 +15,7 @@
 #include "constants.h"
 #include "hier_table.h"
 #ifdef VX_CFG_NOC_XBAR_ENABLE
-#include "noc_l2_bank.h"
+#include "l2_slice_unit.h"
 #include "noc_lanes.h"
 #endif
 
@@ -51,9 +51,9 @@ Mp::Mp(const SimContext& ctx, const char* name, uint32_t partition_id, uint32_t 
   std::vector<LinkTx<NocRspPkt>::Ptr> tx;
   for (uint32_t s = 0; s < rsp.row[0].ends; ++s) {
     auto slice = ltcs_.at(s / VX_CFG_SLICES_PER_LTC)->slice(s % VX_CFG_SLICES_PER_LTC);
-    rx.at(s)->Out.at(0).bind(&slice->req_in());
+    rx.at(s)->Out.at(0).bind(&slice->ReqIn);
     tx.push_back(LinkTx<NocRspPkt>::Create((prefix + "rsp-tx" + std::to_string(s)).c_str(), rsp.link(0)));
-    slice->rsp_out().bind(&tx.back()->In.at(0));
+    slice->RspOut.bind(&tx.back()->In.at(0));
   }
   replies_ = NocSwitch<NocRspPkt>::Create((prefix + "rsp-switch").c_str(), rsp, 0, [](const NocRspPkt& p) { return noc_dst(p); }, nullptr, noc_place, noc_set);
   for (uint32_t s = 0; s < tx.size(); ++s)

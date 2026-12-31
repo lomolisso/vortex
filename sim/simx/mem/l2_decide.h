@@ -36,6 +36,9 @@ public:
   uint32_t take() { taken_ = true; return this->index(); }
   void     give(uint32_t i) { given_.push_back(i); }
 
+  // A tick changes nothing.
+  bool still() const { return valid_ && !taken_ && given_.empty(); }
+
   void tick() {
     uint32_t other = 0;
     while (other < free_.size() && (!free_[other] || (valid_ && other == index_)))
@@ -106,6 +109,7 @@ public:
   // the way. A request waits for whole blocks: with the last one the entry ends.
   bool     coming(uint32_t ent, uint32_t smask) const { return ents_[ent].coming & this->blocks(smask); }
   uint32_t used() const { return used_; }
+  bool     idle() const { return used_ == 0 && free_.still(); }
   void     tick() { free_.tick(); }
 
   Result pass(const Op& op) {

@@ -532,6 +532,17 @@ tests:
     xlen: [64]
     run: "make -C tests/unittest/part_link run"
     touches: *part_link_touches
+  # The L2 controllers of all partitions down to the memory bus, the links between
+  # them and the hub's lanes, RTL and SimX equal in every cycle and counter.
+  - id: hw-ltc
+    via: script
+    xlen: [64]
+    run: "make -C hw/unittest run-ltc"
+    touches: [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_fpu.sv,
+              hw/rtl/cache/VX_amo_fpu_add.sv, hw/rtl/libs, hw/unittest/ltc, hw/unittest/part_link, hw/unittest/l2_slice, hw/unittest/Makefile,
+              sim/simx/mem/ltc_lane.h, sim/simx/mem/noc_mem_bus.h, sim/simx/mem/part_link.h, sim/simx/mem/l2_slice.h, sim/simx/mem/l2_slice.cpp,
+              sim/simx/mem/l2_decide.h, sim/simx/mem/l2_reserve.h, sw/common/l2_ports.h, sw/common/l2_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/link_ref.h, sw/common/packet_ref.h,
+              VX_config.toml]
   # The on-chip network's link, packet format and the adapters to today's memory
   # bus: the link cycle for cycle against link_ref.h in RTL and SimX, the format
   # and the four policy modules against packet_ref.h at 1, 2 and 4 partitions,

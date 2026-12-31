@@ -116,7 +116,8 @@ RTL_INCLUDE += -I$(RTL_DIR)/dlmem
 # Add NoC sources
 ifneq (,$(filter -DVX_CFG_NOC_ADAPTER_ENABLE, $(XCONFIGS)))
 	RTL_PKGS += $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_noc_sw_pkg.sv $(RTL_DIR)/noc/VX_noc_lane_pkg.sv
-	RTL_INCLUDE += -I$(RTL_DIR)/noc
+	RTL_PKGS += $(RTL_DIR)/noc/VX_part_pkg.sv $(RTL_DIR)/l2/VX_l2_pkg.sv
+	RTL_INCLUDE += -I$(RTL_DIR)/noc -I$(RTL_DIR)/l2
 endif
 
 # Add TEX extension sources

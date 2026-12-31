@@ -16,22 +16,31 @@
 // The reservations of a lane. A station holds one, of a line of its sets, and
 // refuses it to other harts, else nobody's store-conditional may ever succeed.
 //
-// Each time a hart takes the station all harts are dealt new tickets. The one
-// with the lowest of those that have failed since is marked, and only it may
-// take the station next; the hart that had it is the last. It takes a free one
-// when it has failed once more, by then most others have failed too. It takes a
-// held one when it has failed 15 times more, because the holder may have left. A
-// holder that reads again instead of storing gives the station up.
+// Of the harts that have failed the one with the lowest ticket is marked: it
+// waits for the station. The hart that had the station last comes after all
+// others. A free station is open to everybody until the marked hart has failed
+// once more, and from then on is kept for it: kept from the start, it would
+// stand idle until that hart comes back. The marked hart takes a held one when
+// it has failed 15 times more, because the holder may have left. That count is 0
+// whenever a hart takes the station, so a holder that is still there finishes. A
+// holder that reads again instead of storing, while a hart waits, gives it up.
 //
-// The tickets are random because a fixed order can fall into step with the
-// harts: a few fast ones then take the station whenever a slow one would be next.
+// The mark ends when its hart takes the station, and all harts are dealt new
+// tickets then, or when a hart takes it and nobody waits. A hart that takes it
+// before the marked one leaves the tickets alone, because that one keeps its
+// place by them. They are random because a fixed order can fall into step with
+// the harts: a few fast ones then take the station whenever a slow one would be
+// next.
 //
-// The marked hart may have left too. It loses its mark when the lane counts
-// 2^span failures without one of its own. The span grows each time, and so
-// exceeds what one try takes however many harts there are.
+// The marked hart may have left too. If it has not failed again it keeps nobody
+// out. Else its mark ends when the lane counts 2^span failures without one of
+// its own. The span grows each time, and so exceeds what one try takes however
+// many harts there are. It is short again when a marked hart takes the station
+// and has seen nobody else fail.
 //
-// A station is open to anybody again when the hart it served has seen nobody
-// else fail since it was marked.
+// A program that ends may leave a station held or marked for a hart that never
+// comes back. The flush after it clears them all, or a hart of the next program
+// that tries only once would fail for no reason of its own.
 // The C++ form is sim/simx/mem/l2_reserve.h.
 module VX_l2_reserve #(
     parameter HARTW    = 1,
@@ -41,6 +50,7 @@ module VX_l2_reserve #(
 ) (
     input  wire             clk,
     input  wire             reset,
+    input  wire             clear,      // no request may take its place meanwhile
 
     // A load-reserved, a store-conditional or another store takes its place in
     // the order of the requests to its line.
@@ -65,12 +75,12 @@ module VX_l2_reserve #(
         logic             valid;
         logic [ADDRW-1:0] addr;
         logic [HARTW-1:0] hart;     // the holder, or the last one
-        logic [DRAWW-1:0] deal;     // the draw when it took the station
+        logic [DRAWW-1:0] deal;     // the draw the tickets are from
         logic             marked;
         logic [HARTW-1:0] mark;
         logic [TICKW-1:0] ticket;   // of the marked hart
         logic             alone;    // nobody else has failed since the mark was set
-        logic [FAILW-1:0] fails;    // of marked harts since the last one was served, but the first
+        logic [FAILW-1:0] fails;    // of marked harts since a hart last took the station, but the first
         logic [SPANW-1:0] span;     // 2^span failures of the lane end the mark
         logic [1:0]       age;      // how often they have passed since the marked hart failed
     } station_t;
@@ -85,9 +95,9 @@ module VX_l2_reserve #(
     wire own       = st.valid && (st.hart == hart);
     wire same_line = st.valid && (st.addr == addr);
     wire is_marked = st.marked && (st.mark == hart);
-    wire is_open   = ~st.valid && ~st.marked;
-    wire is_due    = is_marked && (st.valid ? (& st.fails) : (| st.fails));
-    wire is_over   = (st.age == 2'd2);
+    wire is_open   = ~st.valid && (~st.marked || (st.fails == '0));
+    wire is_due    = is_marked && (~st.valid || (& st.fails));
+    wire is_over   = st.marked && (st.age == 2'd2);
 
     // Each bit is the parity of a random half of the number's bits, so tickets
     // are spread evenly also for harts with numbers alike.
@@ -112,44 +122,44 @@ module VX_l2_reserve #(
     always @(*) begin
         st_n = st;
         if (is_lr) begin
-            if (own && st.marked && ~is_marked) begin
+            if (own && st.marked) begin
                 st_n.valid = 1'b0;
             end else if (own || is_open || is_due) begin
                 st_n.valid = 1'b1;
                 st_n.addr  = addr;
                 st_n.hart  = hart;
-                if (~own) begin
+                if (~own && (is_due || ~st.marked)) begin
                     st_n.deal = draw;
                 end
-            end
-            if (is_due && ~own) begin
-                st_n.fails = '0;
-                st_n.age   = '0;
+                if (is_due) begin
+                    st_n.marked = 1'b0;
+                    if (st.alone) begin
+                        st_n.span = SPANW'(FIRST);
+                    end
+                end
             end
         end else if (is_sc) begin
             st_n.valid = st.valid && ~own;
-            if (~sc_fail) begin
-                st_n.marked = st.marked && ~(is_marked && st.alone);
-            end else if (is_marked) begin
-                st_n.fails = st.fails + FAILW'(st.fails != '1);
-                st_n.age   = '0;
-            end else if (~st.marked || is_over || is_before) begin
-                st_n.marked = 1'b1;
-                st_n.mark   = hart;
-                st_n.ticket = ticket;
-                st_n.alone  = 1'b1;
-                st_n.age    = '0;
-                if (~st.marked) begin
-                    st_n.span = SPANW'(FIRST);
-                end else if (is_over) begin
-                    st_n.span = st.span + SPANW'(st.span != SPANW'(SPANS-1));
+            if (sc_fail) begin
+                if (is_marked) begin
+                    st_n.fails = st.fails + FAILW'(st.fails != '1);
+                    st_n.age   = '0;
+                end else if (~st.marked || is_over || is_before) begin
+                    st_n.marked = 1'b1;
+                    st_n.mark   = hart;
+                    st_n.ticket = ticket;
+                    st_n.alone  = 1'b1;
+                    st_n.age    = '0;
+                    if (is_over) begin
+                        st_n.span = st.span + SPANW'(st.span != SPANW'(SPANS-1));
+                    end
+                    if (~st.marked || is_over) begin
+                        st_n.fails = '0;
+                    end
+                end else begin
+                    st_n.alone = 1'b0;
+                    st_n.age   = older[at];
                 end
-                if (~st.marked || is_over) begin
-                    st_n.fails = '0;
-                end
-            end else begin
-                st_n.alone = 1'b0;
-                st_n.age   = older[at];
             end
         end else begin
             st_n.valid = st.valid && ~same_line;
@@ -169,16 +179,27 @@ module VX_l2_reserve #(
                 draw <= (draw >> 1) ^ (draw[0] ? DRAWW'(32'h80200003) : '0);
             end
         end
+        if (clear) begin
+            for (integer i = 0; i < STATIONS; ++i) begin
+                stations[i].valid  <= 1'b0;
+                stations[i].marked <= 1'b0;
+                stations[i].span   <= SPANW'(FIRST);
+            end
+        end
         if (reset) begin
             for (integer i = 0; i < STATIONS; ++i) begin
                 stations[i].valid  <= 1'b0;
                 stations[i].hart   <= '0;
                 stations[i].deal   <= '0;
                 stations[i].marked <= 1'b0;
+                stations[i].span   <= SPANW'(FIRST);
             end
             failures <= '0;
             draw     <= DRAWW'(1);
         end
     end
+
+    `RUNTIME_ASSERT(~(clear && valid), ("%t: a request takes its place while the reservations are cleared", $time))
+    `RUNTIME_ASSERT(~(valid && st.valid && st.marked && (st.mark == st.hart)), ("%t: a hart waits for the station it holds", $time))
 
 endmodule

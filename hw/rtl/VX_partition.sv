@@ -39,6 +39,10 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 `ifdef VX_CFG_NOC_XBAR_ENABLE
     VX_mem_bus_if.master        mem_bus_if [SLICES_PER_PARTITION * L2_MEM_PORTS],
 
+    // The links to the other partitions, wires only: VX_ltc has their ends.
+    output VX_part_pkg::part_wires_t [SLICES_PER_PARTITION-1:0][VX_part_pkg::PART_LINKS-1:0] link_out,
+    input  VX_part_pkg::part_wires_t [SLICES_PER_PARTITION-1:0][VX_part_pkg::PART_LINKS-1:0] link_in,
+
     // System memory and I/O, one lane per slice in each direction.
     output wire [SLICES_PER_PARTITION-1:0] hub_req_valid,
     output wire [SLICES_PER_PARTITION-1:0] hub_req_head,
@@ -104,44 +108,6 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     wire [L2_BLOCKS_PER_PARTITION-1:0] block_busy;
     wire [GPCS_PER_PARTITION-1:0] gpc_busy;
-
-    // The link between partitions: requests that arrive over it and their replies,
-    // requests that leave through the slice they entered and what comes back.
-    wire [SLICES_PER_PARTITION-1:0] link_req_valid;
-    wire [SLICES_PER_PARTITION-1:0] link_req_head;
-    wire [SLICES_PER_PARTITION-1:0] link_req_tail;
-    VX_noc_pkg::noc_req_flit_t [SLICES_PER_PARTITION-1:0] link_req_flit;
-    wire [SLICES_PER_PARTITION-1:0] link_req_ready;
-    wire [SLICES_PER_PARTITION-1:0] link_rsp_valid;
-    wire [SLICES_PER_PARTITION-1:0] link_rsp_head;
-    wire [SLICES_PER_PARTITION-1:0] link_rsp_tail;
-    VX_noc_pkg::noc_rsp_flit_t [SLICES_PER_PARTITION-1:0] link_rsp_flit;
-    wire [SLICES_PER_PARTITION-1:0] link_rsp_ready;
-    wire [SLICES_PER_PARTITION-1:0] link_fwd_valid;
-    wire [SLICES_PER_PARTITION-1:0] link_fwd_head;
-    wire [SLICES_PER_PARTITION-1:0] link_fwd_tail;
-    VX_noc_pkg::noc_req_flit_t [SLICES_PER_PARTITION-1:0] link_fwd_flit;
-    wire [SLICES_PER_PARTITION-1:0] link_fwd_ready;
-    wire [SLICES_PER_PARTITION-1:0] link_lrsp_valid;
-    wire [SLICES_PER_PARTITION-1:0] link_lrsp_head;
-    wire [SLICES_PER_PARTITION-1:0] link_lrsp_tail;
-    VX_noc_pkg::noc_rsp_flit_t [SLICES_PER_PARTITION-1:0] link_lrsp_flit;
-    wire [SLICES_PER_PARTITION-1:0] link_lrsp_ready;
-
-    // There is one partition so far: the slices' side of the link ends here.
-    `STATIC_ASSERT(NUM_PARTITIONS == 1, ("the link between partitions is not built"))
-    assign link_req_valid  = '0;
-    assign link_req_head   = '0;
-    assign link_req_tail   = '0;
-    assign link_req_flit   = '0;
-    assign link_rsp_ready  = '1;
-    assign link_fwd_ready  = '1;
-    assign link_lrsp_valid = '0;
-    assign link_lrsp_head  = '0;
-    assign link_lrsp_tail  = '0;
-    assign link_lrsp_flit  = '0;
-    `UNUSED_VAR ({link_req_ready, link_rsp_valid, link_rsp_head, link_rsp_tail, link_rsp_flit})
-    `UNUSED_VAR ({link_fwd_valid, link_fwd_head, link_fwd_tail, link_fwd_flit, link_lrsp_ready})
 
 `ifdef PERF_ENABLE
     cache_perf_t [SLICES_PER_PARTITION-1:0] slice_perf;
@@ -237,26 +203,8 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
             .lane_req_credit  (mp_req_credit[b * MPS_PER_L2_BLOCK +: MPS_PER_L2_BLOCK]),
             .lane_rsp         (mp_rsp[b * MPS_PER_L2_BLOCK +: MPS_PER_L2_BLOCK]),
             .lane_rsp_credit  (mp_rsp_credit[b * MPS_PER_L2_BLOCK +: MPS_PER_L2_BLOCK]),
-            .link_req_valid   (link_req_valid[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_req_head    (link_req_head[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_req_tail    (link_req_tail[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_req_flit    (link_req_flit[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_req_ready   (link_req_ready[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_rsp_valid   (link_rsp_valid[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_rsp_head    (link_rsp_head[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_rsp_tail    (link_rsp_tail[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_rsp_flit    (link_rsp_flit[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_rsp_ready   (link_rsp_ready[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_fwd_valid   (link_fwd_valid[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_fwd_head    (link_fwd_head[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_fwd_tail    (link_fwd_tail[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_fwd_flit    (link_fwd_flit[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_fwd_ready   (link_fwd_ready[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_lrsp_valid  (link_lrsp_valid[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_lrsp_head   (link_lrsp_head[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_lrsp_tail   (link_lrsp_tail[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_lrsp_flit   (link_lrsp_flit[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
-            .link_lrsp_ready  (link_lrsp_ready[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
+            .link_out         (link_out[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
+            .link_in          (link_in[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
             .hub_req_valid    (hub_req_valid[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
             .hub_req_head     (hub_req_head[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),
             .hub_req_tail     (hub_req_tail[b * SLICES_PER_L2_BLOCK +: SLICES_PER_L2_BLOCK]),

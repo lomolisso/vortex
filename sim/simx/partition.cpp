@@ -17,7 +17,7 @@
 #include "exec_domains.h"
 #include "hier_table.h"
 #ifdef VX_CFG_NOC_XBAR_ENABLE
-#include "noc_l2_bank.h"
+#include "l2_slice_unit.h"
 #include "noc_lanes.h"
 #endif
 
@@ -82,13 +82,20 @@ const Ltc::Ptr& Partition::ltc_of(uint32_t s) const {
   return this->mp(ltc / VX_CFG_LTCS_PER_MP).ltc(ltc % VX_CFG_LTCS_PER_MP);
 }
 
-SimChannel<MemReq>& Partition::mem_req_out(uint32_t s) { return slices_.at(s)->mem_req_out(); }
-SimChannel<MemRsp>& Partition::mem_rsp_in(uint32_t s) { return slices_.at(s)->mem_rsp_in(); }
+SimChannel<MemReq>& Partition::mem_req_out(uint32_t s) { return slices_.at(s)->MemReqOut; }
+SimChannel<MemRsp>& Partition::mem_rsp_in(uint32_t s) { return slices_.at(s)->MemRspIn; }
 
-SimChannel<MemReq>& Partition::hub_req_out(uint32_t s) { return this->ltc_of(s)->hub_req_out.at(s % VX_CFG_SLICES_PER_LTC); }
-SimChannel<MemRsp>& Partition::hub_rsp_in(uint32_t s) { return this->ltc_of(s)->hub_rsp_in.at(s % VX_CFG_SLICES_PER_LTC); }
+SimChannel<l2_ports::MemReq>& Partition::hub_req_out(uint32_t s) { return this->ltc_of(s)->hub_req_out.at(s % VX_CFG_SLICES_PER_LTC); }
+SimChannel<l2_ports::MemRsp>& Partition::hub_rsp_in(uint32_t s) { return this->ltc_of(s)->hub_rsp_in.at(s % VX_CFG_SLICES_PER_LTC); }
+
+SimChannel<PartPort::Beat>& Partition::link_out(uint32_t s, uint32_t k) { return slices_.at(s)->LinkOut.at(k); }
+SimChannel<PartPort::Beat>& Partition::link_in(uint32_t s, uint32_t k) { return slices_.at(s)->LinkIn.at(k); }
 
 bool Partition::busy() const {
+  for (auto slice : slices_) {
+    if (slice->busy())
+      return true;
+  }
   for (auto& cluster : clusters_) {
     for (uint32_t c = 0; c < VX_CFG_CPCS_PER_GPC; ++c) {
       if (cluster->cpc(c)->switches_busy())
@@ -104,12 +111,12 @@ bool Partition::busy() const {
 
 void Partition::l2_flush_begin() {
   for (auto slice : slices_)
-    slice->cache()->flush_begin();
+    slice->flush_begin();
 }
 
 bool Partition::l2_flush_done() const {
   for (auto slice : slices_) {
-    if (!slice->cache()->flush_done())
+    if (!slice->flush_done())
       return false;
   }
   return true;
@@ -118,7 +125,7 @@ bool Partition::l2_flush_done() const {
 Cache::PerfStats Partition::l2_perf_stats() const {
   Cache::PerfStats sum;
   for (auto slice : slices_)
-    sum += slice->cache()->perf_stats();
+    sum += slice->perf_stats();
   return sum;
 }
 #endif

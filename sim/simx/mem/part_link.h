@@ -307,6 +307,14 @@ public:
     }
   }
 
+  // Nothing is in it and nothing is on its way out: until something arrives or
+  // the slice sends, each cycle does no more than skip(1).
+  bool idle() const {
+    auto still = [](const auto& lane) { return lane.idle(); };
+    return !staged_ && !joined_ && std::all_of(req_.begin(), req_.end(), still) && std::all_of(rsp_.begin(), rsp_.end(), still);
+  }
+  void skip(uint64_t cycles) { now_ += cycles; }
+
   const PartTopology& topology() const { return topology_; }
   const PartLinkPerf& perf(uint32_t link) const { return perf_[link]; }
   const PartFlow& flow(uint32_t requester, uint32_t home) const { return flows_[requester * shape_.parts + home]; }
@@ -358,6 +366,8 @@ private:
       buffer_.push_back(f);
     }
     void credited() { tx_.credit(0); }
+
+    bool idle() const { return buffer_.empty() && !started_ && tx_.idle() && !rx_.owes(); }
 
   private:
     link_ref::LinkCfg cfg_;

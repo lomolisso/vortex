@@ -147,6 +147,47 @@ void L2Slice::tick() {
   ++cycle_;
 }
 
+bool L2Slice::Lane::idle() const {
+  auto held_all = [](const int (&at)[SIDES]) { return std::all_of(std::begin(at), std::end(at), [](int n) { return n >= 0; }); };
+  return now.none() && back.none() && pipe.empty() && !parked.look && !parked.waits
+      && busy[XBAR] < 0 && busy[LINK] < 0 && held_all(held)
+      && again < 0 && record_read < 0 && operand_read < 0
+      && tags_new == 0 && !tag_new && !tag_used && !tag_gap && !line_new
+      && std::none_of(beats.begin(), beats.end(), [](const Beat& b) { return b.valid || b.waits; })
+      && decide.idle() && free_records[0].still() && free_records[1].still()
+      && free_operands[0].still() && free_operands[1].still();
+}
+
+bool L2Slice::idle() const {
+  for (auto& p : inputs_) {
+    if (!p.flits.empty() || p.count != 0 || !p.room)
+      return false;
+  }
+  for (uint32_t o = 0; o < SIDES; ++o) {
+    if (rsp_valid_[o] || pick_[o].from != NOTHING || std::any_of(slots_[o].begin(), slots_[o].end(), [](const Slot& s) { return s.used && s.armed; }))
+      return false;
+  }
+  auto valid = [](const auto& e) { return e.valid; };
+  return forwards_.empty() && forward_room_ && forward_lock_ < 0
+      && !mem_valid_ && !mem_pick_.valid && mem_rsps_.empty() && mem_rsp_room_ && unacked_ == 0
+      && flush_ == IDLE && flush_next_ == IDLE && flying_.empty()
+      && std::none_of(std::begin(commit_), std::end(commit_), valid)
+      && std::none_of(ios_.begin(), ios_.end(), valid) && std::none_of(fences_.begin(), fences_.end(), valid)
+      && std::all_of(lanes_.begin(), lanes_.end(), [](const Lane& l) { return l.idle(); })
+      && std::all_of(banks_.begin(), banks_.end(), [](const Bank& b) { return b.booked == 0 && !b.past; })
+      && std::all_of(wheel_.begin(), wheel_.end(), [](const std::vector<Event>& e) { return e.empty(); });
+}
+
+void L2Slice::skip(uint64_t cycles) {
+  assert(this->idle());
+  perf_.cycles += cycles;
+  cycle_       += cycles;
+  input_turn_   = (input_turn_ + cycles) % SIDES;
+  turn_         = (turn_ + cycles) % lanes_.size();
+  for (auto& t : slot_turn_)
+    t = (t + cycles) % lanes_.size();
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Inputs: every flit goes to the partition link, to the I/O entries, or to a
 // lane, where its data wait as operands and the packet enters the queue with
@@ -413,6 +454,10 @@ void L2Slice::flush() {
   bool drained = std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane& l) { return l.now.ents == 0; });
   bool walked  = std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane& l) { return l.walk == all && l.now.lines == 0; });
   flush_next_ = (flush_ == DRAIN && drained) ? WALKING : (flush_ == WALKING && walked && unacked_ == 0) ? FLUSHED : flush_;
+  if (flush_next_ == WALKING) {
+    for (auto& lane : lanes_)
+      lane.reserve.clear();
+  }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1061,7 +1106,7 @@ void L2Slice::memory() {
   if (!mem_valid_ || in_.mem_req_ready) {
     mem_valid_ = pick.valid;
     if (pick.valid) {
-      mem_req_ = MemReq();
+      mem_req_ = l2_ports::MemReq();
       auto& h = mem_req_.hdr;
       Lane& lane = lanes_[pick.lane];
       const packet_ref::Line* data = nullptr;

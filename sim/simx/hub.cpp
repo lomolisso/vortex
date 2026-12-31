@@ -22,7 +22,7 @@ Hub::Hub(const SimContext& ctx, const char* name, uint32_t lanes)
   , rsp_out(lanes, this) {
   HIER_ROW("HIER VX_hub 0 in Vortex 0: %d lanes\n", lanes);
   for (auto& lane : req_in) {
-    lane.tx_callback([](const MemReq&, uint64_t) {
+    lane.tx_callback([](const l2_ports::MemReq&, uint64_t) {
       __assert(false, "hub: a request, and no path to take it");
     });
   }

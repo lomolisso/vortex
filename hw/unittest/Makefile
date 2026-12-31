@@ -10,7 +10,7 @@ H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port tcu_fetch
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
 # The shared L2's slice, and slices of several partitions with the links between
 # them: their benches build the machine shape of the H100 path.
-L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link)
+L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link ltc)
 NOC_UNITS := noc_link noc_packet noc_adapter noc_switch noc_xbar noc_xbar_chk noc_fence noc_mem_bus
 
 all:
@@ -1110,6 +1110,28 @@ ifeq ($(XLEN),64)
 	$(MAKE) -C part_link clean
 else
 	@echo "run-part-link: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
+endif
+
+# The L2 controllers of all partitions with their links (VX_ltc, VX_part_fabric)
+# beside SimX's LtcLane on the same inputs, DRAM on the memory bus and a
+# stand-in for the hub: two memory controllers per memory partition, then two
+# blocks of two memory partitions, four partitions, one without links, and hashed homes and slices.
+# $(1)=partitions $(2)=settings of the links $(3)=levels $(4)=arguments of the bench $(5)=hashes
+define ltc_case
+	$(MAKE) -C ltc clean
+	$(MAKE) -C ltc run PARTS=$(1) LINKS="$(patsubst %,-DVX_CFG_PARTLINK_%,$(2))" $(if $(3),SHAPE="$(patsubst %,-DVX_CFG_%,$(3))") OPTS="percent=10 $(4)" CONFIGS="$(patsubst %,-DVX_CFG_HASH_%,$(5))"
+endef
+run-ltc:
+ifeq ($(XLEN),64)
+	$(call ltc_case,2,,,)
+	$(call ltc_case,2,REQ_STAGES=1 REQ_SER=2 RSP_SER=2,L2_BLOCKS_PER_PARTITION=2 MPS_PER_L2_BLOCK=2 LTCS_PER_MP=1 SLICES_PER_LTC=1,latency random)
+	$(call ltc_case,4,REQ_STAGES=0 RSP_STAGES=0,,latency message random)
+	$(call ltc_case,1,,,random)
+	$(call ltc_case,4,,,random,HOME=1 SLICE=1)
+	$(call ltc_case,2,,,random,HOME=2 SLICE=2 L2_SET=2)
+	$(MAKE) -C ltc clean
+else
+	@echo "run-ltc: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
 # The network's link (VX_link): random stalls at 0, 1, 3 and 7 stages, 1:1, 2:1

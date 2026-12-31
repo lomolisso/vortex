@@ -42,6 +42,15 @@ package VX_part_pkg;
         return PART_LINK_WIDTH'((from ^ to) - NOC_PART_WIDTH'(1));
     endfunction
 
+    // The other end of a partition's link: its partition, and its number there.
+    function automatic integer part_far(input integer part, input integer link);
+        return part ^ (link + 1);
+    endfunction
+
+    function automatic integer part_far_link(input integer part, input integer link);
+        return link;
+    endfunction
+
     ///////////////////////////////////////////////////////////////////////////
 
     localparam PART_REQ_SER     = `VX_CFG_PARTLINK_REQ_SER;

@@ -19,6 +19,9 @@
 #include "cluster.h"
 #include "l2_block.h"
 #include "exec_domains.h"
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+#include "part_link.h"
+#endif
 
 namespace vortex {
 
@@ -49,10 +52,15 @@ public:
   SimChannel<MemRsp>& mem_rsp_in(uint32_t s);
 
   // The lanes of slice s to the hub.
-  SimChannel<MemReq>& hub_req_out(uint32_t s);
-  SimChannel<MemRsp>& hub_rsp_in(uint32_t s);
+  SimChannel<l2_ports::MemReq>& hub_req_out(uint32_t s);
+  SimChannel<l2_ports::MemRsp>& hub_rsp_in(uint32_t s);
 
-  // Packets are on their way in the switches.
+  // The ends of link k of slice s; the far one is topology().far()'s.
+  SimChannel<PartPort::Beat>& link_out(uint32_t s, uint32_t k);
+  SimChannel<PartPort::Beat>& link_in(uint32_t s, uint32_t k);
+  static PartTopology topology() { return {VX_CFG_NUM_PARTITIONS}; }
+
+  // Packets are on their way in the switches or in the slices.
   bool busy() const;
 
   void l2_flush_begin();
@@ -66,7 +74,7 @@ private:
   std::vector<ExecDomain>   domains_;
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   std::vector<L2Block::Ptr> l2_blocks_;
-  std::vector<NocL2Bank*>   slices_;
+  std::vector<L2SliceUnit*> slices_;
 
   Mp& mp(uint32_t m) const;
   const Ltc::Ptr& ltc_of(uint32_t s) const;

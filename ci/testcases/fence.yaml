@@ -64,7 +64,7 @@ tests:
     configs+: "-DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NOC_ADAPTER_ENABLE"
     shape: {cores: 2, l2cache: true}
     args: "-torder"
-    touches: &fence_noc_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv,
+    touches: &fence_noc_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv,
               sw/common/packet_ref.h, sw/common/vx_hash.h, hw/rtl/hash, sw/common/link_ref.h, sim/simx/mem, sim/simx/cluster.cpp,
               tests/regression/fence]
   - id: order-1x2-l2-noc-hash
@@ -97,8 +97,8 @@ tests:
     configs+: &fence_xbar "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
     shape: {l2cache: true}
     args: "-torder"
-    touches: &fence_xbar_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
-              hw/rtl/VX_l2_block.sv, hw/rtl/VX_mp.sv, hw/rtl/VX_ltc.sv, hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
+    touches: &fence_xbar_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
+              hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
               sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sim/simx/mem,
               sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
               sim/simx/hub.cpp, sim/simx/processor.cpp, tests/regression/fence]

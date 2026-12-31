@@ -204,6 +204,10 @@ ProcessorImpl::ProcessorImpl()
     l3cache_->core_rsp_out.at(s).bind(&partitions_.at(s / n)->mem_rsp_in(s % n));
     partitions_.at(s / n)->hub_req_out(s % n).bind(&hub_->req_in.at(s));
     hub_->rsp_out.at(s).bind(&partitions_.at(s / n)->hub_rsp_in(s % n));
+    for (uint32_t k = 0; k < Partition::topology().links(); ++k) {
+      auto far = Partition::topology().far(s / n, k);
+      partitions_.at(s / n)->link_out(s % n, k).bind(&partitions_.at(far.part)->link_in(s % n, far.link));
+    }
   }
 #else
   // connect L3 core interfaces; neither side registers its send, so a GPC boundary adds a stage

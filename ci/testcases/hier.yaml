@@ -391,8 +391,8 @@ tests:
     configs+: &xbar4 "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
     shape: {l2cache: true}
     args: "-n1"
-    touches: &xbar4_touches [hw/rtl/noc, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
-              hw/rtl/VX_l2_block.sv, hw/rtl/VX_mp.sv, hw/rtl/VX_ltc.sv, hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
+    touches: &xbar4_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
+              hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
               sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sim/simx/mem,
               sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
               sim/simx/hub.cpp, sim/simx/processor.cpp, tests/regression/amo]
@@ -423,7 +423,17 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE"
     shape: {l2cache: true}
-    args: "-n8"
+    args: "-n8 -l2"
+    touches: *xbar4_touches
+  # The same on slices of 16 lines, so that every line is evicted many times, and
+  # three launches: the host clears the data in between, and nothing that the L2
+  # holds from the launch before may come back.
+  - id: xbar-4sm-mix-small
+    app: mem_mix
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_L2_SLICE_SETS=2 -DVX_CFG_L2_SLICE_WAYS=2"
+    shape: {l2cache: true}
+    args: "-n8 -l3"
     touches: *xbar4_touches
   # The same with the lines spread over the slices by a hash: the slice that a packet
   # names must be the one whose place the line has, or both models stop.
@@ -433,7 +443,7 @@ tests:
     configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_HASH_SLICE=1"
     shape: {l2cache: true}
     args: "-n8"
-    touches: &xbar4_hash_touches [hw/rtl/hash, sw/common/vx_hash.h, hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_ltc.sv, hw/rtl/Vortex.sv,
+    touches: &xbar4_hash_touches [hw/rtl/hash, sw/common/vx_hash.h, hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/l2, hw/rtl/Vortex.sv,
               sw/common/packet_ref.h, sim/simx/mem, sim/simx/ltc.cpp, sim/simx/processor.cpp, sim/rtlsim/processor.cpp, tests/regression/mem_mix]
   - id: xbar-4sm-mix-h100hash
     app: mem_mix
@@ -453,7 +463,7 @@ tests:
     env: {ROWS: "35"}
     touches: [hw/rtl/VX_platform.vh, hw/rtl/core/VX_core.sv, sim/simx/hier_table.h, sim/simx/core.cpp,
               hw/rtl/VX_partition.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_cpc.sv, hw/rtl/VX_socket.sv,
-              hw/rtl/VX_l2_block.sv, hw/rtl/VX_mp.sv, hw/rtl/VX_ltc.sv, hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
+              hw/rtl/VX_hub.sv, hw/rtl/Vortex.sv,
               sim/simx/partition.cpp, sim/simx/cluster.cpp, sim/simx/cpc.cpp, sim/simx/socket.cpp,
               sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp, sim/simx/hub.cpp]
     run: |

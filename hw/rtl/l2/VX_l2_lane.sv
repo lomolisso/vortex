@@ -398,6 +398,7 @@ module VX_l2_lane import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*; (
     ) reserve (
         .clk     (clk),
         .reset   (reset),
+        .clear   (flush_walk),
         .valid   (look && (op.store || op.rest.atomic)),
         .is_lr   (op.rest.atomic && (op.rest.aop == 5'(AMO_OP_LR))),
         .is_sc   (op.rest.atomic && (op.rest.aop == 5'(AMO_OP_SC))),

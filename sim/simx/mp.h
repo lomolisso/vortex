@@ -27,7 +27,7 @@ template <typename Pkt> class NocSwitch;
 #endif
 
 // One memory partition (MP): the switches between the lanes of the CPCs and its
-// slices, and its LTCs (hw/rtl/VX_mp.sv).
+// slices, and its LTCs (hw/rtl/l2/VX_mp.sv).
 class Mp : public SimObject<Mp> {
 public:
   // `mp_id` counts in the partition.

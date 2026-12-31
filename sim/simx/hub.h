@@ -15,15 +15,17 @@
 
 #include <vector>
 #include "types.h"
+#include "l2_ports.h"
 
 namespace vortex {
 
 // The way of the L2 slices to system memory and I/O, one per chip: one lane per
-// slice and direction (hw/rtl/VX_hub.sv). Nothing uses the lanes yet.
+// slice and direction, packets of l2_ports.h (hw/rtl/VX_hub.sv). No path to
+// take them is built yet.
 class Hub : public SimObject<Hub> {
 public:
-  std::vector<SimChannel<MemReq>> req_in;
-  std::vector<SimChannel<MemRsp>> rsp_out;
+  std::vector<SimChannel<l2_ports::MemReq>> req_in;
+  std::vector<SimChannel<l2_ports::MemRsp>> rsp_out;
 
   Hub(const SimContext& ctx, const char* name, uint32_t lanes);
 

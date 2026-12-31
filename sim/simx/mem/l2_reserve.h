@@ -22,22 +22,31 @@ namespace vortex {
 // The reservations of a lane. A station holds one, of a line of its sets, and
 // refuses it to other harts, else nobody's store-conditional may ever succeed.
 //
-// Each time a hart takes the station all harts are dealt new tickets. The one
-// with the lowest of those that have failed since is marked, and only it may
-// take the station next; the hart that had it is the last. It takes a free one
-// when it has failed once more, by then most others have failed too. It takes a
-// held one when it has failed 15 times more, because the holder may have left. A
-// holder that reads again instead of storing gives the station up.
+// Of the harts that have failed the one with the lowest ticket is marked: it
+// waits for the station. The hart that had the station last comes after all
+// others. A free station is open to everybody until the marked hart has failed
+// once more, and from then on is kept for it: kept from the start, it would
+// stand idle until that hart comes back. The marked hart takes a held one when
+// it has failed 15 times more, because the holder may have left. That count is 0
+// whenever a hart takes the station, so a holder that is still there finishes. A
+// holder that reads again instead of storing, while a hart waits, gives it up.
 //
-// The tickets are random because a fixed order can fall into step with the
-// harts: a few fast ones then take the station whenever a slow one would be next.
+// The mark ends when its hart takes the station, and all harts are dealt new
+// tickets then, or when a hart takes it and nobody waits. A hart that takes it
+// before the marked one leaves the tickets alone, because that one keeps its
+// place by them. They are random because a fixed order can fall into step with
+// the harts: a few fast ones then take the station whenever a slow one would be
+// next.
 //
-// The marked hart may have left too. It loses its mark when the lane counts
-// 2^span failures without one of its own. The span grows each time, and so
-// exceeds what one try takes however many harts there are.
+// The marked hart may have left too. If it has not failed again it keeps nobody
+// out. Else its mark ends when the lane counts 2^span failures without one of
+// its own. The span grows each time, and so exceeds what one try takes however
+// many harts there are. It is short again when a marked hart takes the station
+// and has seen nobody else fail.
 //
-// A station is open to anybody again when the hart it served has seen nobody
-// else fail since it was marked.
+// A program that ends may leave a station held or marked for a hart that never
+// comes back. The flush after it clears them all, or a hart of the next program
+// that tries only once would fail for no reason of its own.
 // The RTL form is hw/rtl/l2/VX_l2_reserve.sv.
 class L2Reserve {
 public:
@@ -45,50 +54,47 @@ public:
 
   void load_reserved(uint32_t set, uint64_t addr, uint64_t hart) {
     auto& st = this->at(set);
-    bool own    = st.valid && st.hart == hart;
-    bool marked = st.marked && st.mark == hart;
-    if (own && st.marked && !marked) {
+    bool own = st.valid && st.hart == hart;
+    if (own && st.marked) {
       st.valid = false;
       return;
     }
-    bool open = !st.valid && !st.marked;
-    bool due  = marked && st.fails >= (st.valid ? HELD : 1);
+    bool open = !st.valid && (!st.marked || st.fails == 0);
+    bool due  = st.marked && st.mark == hart && (!st.valid || st.fails == HELD);
     if (own || open || due) {
+      if (!own && (due || !st.marked))
+        st.deal = draw_;
       st.valid = true;
       st.addr = addr;
       st.hart = hart;
-      if (!own)
-        st.deal = draw_;
     }
-    if (due && !own)
-      st.fails = st.age = 0;
+    if (due) {
+      st.marked = false;
+      if (st.alone)
+        st.span = FIRST;
+    }
   }
 
   // Whether it fails.
   bool store_conditional(uint32_t set, uint64_t addr, uint64_t hart) {
     auto& st = this->at(set);
-    bool marked = st.marked && st.mark == hart;
     if (st.valid && st.hart == hart) {
       st.valid = false;
-      if (st.addr == addr) {
-        st.marked = st.marked && !(marked && st.alone);
+      if (st.addr == addr)
         return false;
-      }
     }
-    bool over = (st.age == 2);
+    bool over = st.marked && st.age == 2;
     ++failures_;
     draw_ = (draw_ >> 1) ^ ((draw_ & 1) ? 0x80200003u : 0);
     for (auto& s : stations_) {
       bool passes = (failures_ & ((1u << s.span) - 1)) == 0;
       s.age = std::min(s.age + passes, 2u);
     }
-    if (marked) {
+    if (st.marked && st.mark == hart) {
       st.fails = std::min(st.fails + 1, HELD);
       st.age = 0;
     } else if (!st.marked || over || this->before(st, hart)) {
-      if (!st.marked)
-        st.span = FIRST;
-      else if (over)
+      if (over)
         st.span = std::min(st.span + 1, SPANS - 1);
       if (!st.marked || over)
         st.fails = 0;
@@ -108,6 +114,13 @@ public:
     st.valid = st.valid && st.addr != addr;
   }
 
+  void clear() {
+    for (auto& st : stations_) {
+      st.valid = st.marked = false;
+      st.span = FIRST;
+    }
+  }
+
 private:
   static constexpr uint32_t HELD  = 15;   // failures that take a held station
   static constexpr uint32_t FIRST = 3;    // the shortest span
@@ -117,12 +130,12 @@ private:
   struct Station {
     bool     valid = false;
     uint64_t addr = 0, hart = 0;    // the holder, or the last one
-    uint32_t deal = 0;              // the draw when it took the station
+    uint32_t deal = 0;              // the draw the tickets are from
     bool     marked = false;
     uint64_t mark = 0;
     bool     alone = false;         // nobody else has failed since the mark was set
-    uint32_t fails = 0;             // of marked harts since the last one was served, but the first
-    uint32_t span = 0;              // 2^span failures of the lane end the mark
+    uint32_t fails = 0;             // of marked harts since a hart last took the station, but the first
+    uint32_t span = FIRST;          // 2^span failures of the lane end the mark
     uint32_t age = 0;               // how often they have passed since the marked hart failed
   };
 

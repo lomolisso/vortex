@@ -421,10 +421,9 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
     );
 
 `ifdef VX_CFG_NOC_XBAR_ENABLE
-    // A slice's request to system memory or I/O is its request to memory: a
-    // packet's header and a sector with its byte enables.
-    localparam HUB_REQ_DATAW = $bits(VX_noc_pkg::noc_req_hdr_t) + VX_noc_pkg::NOC_SECTOR_BITS + VX_noc_pkg::NOC_SECTOR_SIZE;
-    localparam HUB_RSP_DATAW = $bits(VX_noc_pkg::noc_rsp_hdr_t) + VX_noc_pkg::NOC_SECTOR_BITS;
+    // A slice's request to system memory or I/O is its packet to memory.
+    localparam HUB_REQ_DATAW = $bits(VX_l2_pkg::l2_mem_req_t);
+    localparam HUB_RSP_DATAW = $bits(VX_l2_pkg::l2_mem_rsp_t);
 
     wire [`VX_CFG_NUM_SLICES-1:0] hub_req_valid, hub_req_head, hub_req_tail, hub_req_ready;
     wire [`VX_CFG_NUM_SLICES-1:0][HUB_REQ_DATAW-1:0] hub_req_data;
@@ -446,6 +445,15 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         .rsp_valid (hub_rsp_valid),
         .rsp_data  (hub_rsp_data),
         .rsp_ready (hub_rsp_ready)
+    );
+
+    VX_part_pkg::part_wires_t [NUM_PARTITIONS-1:0][SLICES_PER_PARTITION-1:0][VX_part_pkg::PART_LINKS-1:0] link_out, link_in;
+
+    VX_part_fabric part_links (
+        .clk   (clk),
+        .reset (reset),
+        .from  (link_out),
+        .to    (link_in)
     );
 `endif
 
@@ -474,6 +482,8 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
 
         `ifdef VX_CFG_NOC_XBAR_ENABLE
             .mem_bus_if         (per_cluster_mem_bus_if[p * (L3_NUM_REQS / NUM_PARTITIONS) +: L3_NUM_REQS / NUM_PARTITIONS]),
+            .link_out           (link_out[p]),
+            .link_in            (link_in[p]),
             .hub_req_valid      (hub_req_valid[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
             .hub_req_head       (hub_req_head[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
             .hub_req_tail       (hub_req_tail[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),

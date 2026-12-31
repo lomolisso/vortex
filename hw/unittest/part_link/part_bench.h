@@ -24,6 +24,7 @@
 #include <l2_cases.h>
 
 #include <map>
+#include <memory>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -39,6 +40,29 @@ using vortex::PartLinkPerf;
 using vortex::PartPort;
 using vortex::PartTopology;
 
+// What one slice has behind it: its share of In, before the slices are
+// evaluated, and what it finds in Out.
+class Memory {
+public:
+  virtual ~Memory() {}
+  virtual bool idle() const = 0;
+  virtual void offer(In& in) = 0;
+  virtual void watch(const In& in, const Out& out, Counts& count) = 0;
+};
+
+// At the slice's own port, in its packets.
+class PacketMemory : public Memory {
+public:
+  PacketMemory(Ledger& l, Rng& rng, const Env& env, const Node& self, uint32_t bytes) : port_(l, rng, env, self, bytes) {}
+
+  bool idle() const override { return port_.idle(); }
+  void offer(In& in) override { port_.offer(in); }
+  void watch(const In& in, const Out& out, Counts& count) override { port_.watch(in, out, count); }
+
+private:
+  MemoryPort port_;
+};
+
 // Slices are numbered partition by partition. Of In and Out a bench drives and
 // reads the crossbar's side and the memory's; the rest is what the links did.
 class System {
@@ -52,6 +76,10 @@ public:
   virtual void eval(std::vector<In>& in, std::vector<Out>& out) = 0;
   virtual void tick() = 0;
   virtual void reset() = 0;
+
+  virtual std::unique_ptr<Memory> memory(uint32_t i, Ledger& l, Rng& rng, const Env& env) {
+    return std::make_unique<PacketMemory>(l, rng, env, this->node(i), this->slice().mem_bytes);
+  }
 
   virtual Perf perf(uint32_t i) const = 0;
   virtual PartLinkPerf perf(uint32_t i, uint32_t link) const = 0;
@@ -192,14 +220,14 @@ public:
     : rep(r), rng(seed), count(system.slices()), given(system.shape().parts * system.shape().parts), asked(system.slices() * system.shape().parts), ledger(r, system.shape()), system_(system), errors_(r.errors)
     , feed_(system.slices()), held_(system.slices()), in_(system.slices()), out_(system.slices()) {
     for (uint32_t i = 0; i < system.slices(); ++i)
-      memory_.emplace_back(ledger, rng, env, system.node(i), system.slice().mem_bytes);
+      memory_.push_back(system.memory(i, ledger, rng, env));
     system_.reset();
     system_.foreign();
   }
 
   bool idle() const {
     return ledger.live.empty() && std::all_of(feed_.begin(), feed_.end(), [](const Feed& f) { return !f.cur; })
-        && std::all_of(memory_.begin(), memory_.end(), [](const MemoryPort& m) { return m.idle(); });
+        && std::all_of(memory_.begin(), memory_.end(), [](const auto& m) { return m->idle(); });
   }
 
   // As l2_bench::Bench::run.
@@ -278,7 +306,7 @@ private:
       }
       f.offer(rng, env.idle, in.req_valid[XBAR], in.req[XBAR]);
       in.rsp_ready[XBAR] = !chance(rng, env.rsp_stall[XBAR]) && system_.node(i).part != deaf;
-      memory_[i].offer(in);
+      memory_[i]->offer(in);
       if (system_.node(i).part == silent)
         in.mem_req_ready = in.mem_rsp_valid = false;
     }
@@ -294,7 +322,7 @@ private:
           ledger.commit(c, {n.part, n.index}, count[i]);
       }
       this->watch_reply(gen, i);
-      memory_[i].watch(in_[i], out_[i], count[i]);
+      memory_[i]->watch(in_[i], out_[i], count[i]);
       ++count[i].cycles;
     }
     system_.tick();
@@ -364,7 +392,7 @@ private:
   System& system_;
   uint32_t errors_;                  // before this run
   std::vector<Feed> feed_;
-  std::vector<MemoryPort> memory_;
+  std::vector<std::unique_ptr<Memory>> memory_;
   std::vector<Held<RspFlit>> held_;
   std::vector<In>  in_;
   std::vector<Out> out_;

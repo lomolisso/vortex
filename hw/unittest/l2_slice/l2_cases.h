@@ -658,6 +658,43 @@ private:
   uint64_t values_ = uint64_t(1) << 50;
 };
 
+// One program reserves and does not store, or stores what it has not reserved,
+// and ends. After the flush each line is free for a hart that tries only once.
+inline void run_next_program(Slice& s, Report& rep, uint64_t seed) {
+  rep.where = "one try after another program";
+  struct TryGen : public ListGen {
+    using ListGen::ListGen;
+    uint32_t failed = 0;
+    void add(uint64_t line, uint32_t aop, uint32_t sm) {
+      auto& p = ListGen::add(XBAR, AT_RET, line, 1, sm);
+      p.a.hdr.aux.aop = aop;
+      p.a.mask = byte_mask(1, BYTES_RUN, 0, 3);
+    }
+    void reply(const Packet& p, const Line& data) override {
+      ListGen::reply(p, data);
+      failed += (p.a.hdr.aux.aop == l2_ref::OP_SC && data[0] != 0);
+    }
+  };
+  Bench b(s, rep, seed);
+  auto lines = Lines(s, seed).some(256);
+  for (uint32_t left = 1; left <= 3; ++left) {
+    TryGen before(s), after(s);
+    for (uint64_t l : lines) {
+      if (left & 1)
+        before.add(l, l2_ref::OP_LR, 0);
+      if (left & 2)
+        before.add(l, l2_ref::OP_SC, 1);
+      after.add(l, l2_ref::OP_LR, 2);
+      after.add(l, l2_ref::OP_SC, 2);
+    }
+    if (!b.run(before) || !flush_and_compare(s, b, {}) || !b.run(after))
+      return;
+    rep.check(after.failed == 0, std::to_string(after.failed) + " of 256 single tries failed after "
+                               + (left == 1 ? "reservations" : left == 2 ? "failures" : "reservations and failures"));
+  }
+  flush_and_compare(s, b, {});
+}
+
 // A read waits for one sector while another of its sectors is there: what
 // comes later to the one that is there has to wait behind it.
 inline void run_behind_waiting(Slice& s, Report& rep, uint64_t seed) {
@@ -1257,6 +1294,7 @@ inline uint64_t run_latency(Slice& s, Report& rep) {
 inline void run_all(Slice& s, Report& rep, uint64_t seed) {
   run_latency(s, rep);
   run_locks(s, rep, seed);
+  run_next_program(s, rep, seed);
   run_blocked_link(s, rep, seed);
   run_behind_waiting(s, rep, seed);
   run_behind_store(s, rep, seed);

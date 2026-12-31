@@ -1506,6 +1506,7 @@ public:
     Crowd    crowd = NONE;
     uint32_t slow = 1;               // times the way of the last hart
     uint32_t away = 0;               // cycles of other work after a store-conditional that failed
+    uint32_t quit = 0;               // failures after which all but the last two harts leave for good
   };
 
   Harts(Slice& s, const Case& c, uint64_t seed) : s_(s), c_(c), w_(s.shape()), self_(s.self()), rng_(seed) {
@@ -1540,7 +1541,8 @@ public:
       if (c.crowd != NONE)
         h.which = (i + 1 == c.harts);
       h.left = (c.crowd != NONE && h.which == 0) ? ~0u : c.rounds;
-      total += (h.left == ~0u) ? 0 : h.left;
+      h.quits = c.quit && i + 2 < c.harts;
+      total += (h.left == ~0u || h.quits) ? 0 : h.left;
       harts_.push_back(h);
     }
     // Some are always nearer than others.
@@ -1554,7 +1556,7 @@ public:
     s_.reset();
   }
 
-  uint64_t now = 0, done = 0, total = 0, tries = 0, longest = 0;
+  uint64_t now = 0, done = 0, total = 0, tries = 0, longest = 0, row = 0;
   bool     stuck = false, wrote = false;
 
   // The rule of the RISC-V manual for a load-reserved and store-conditional
@@ -1588,11 +1590,11 @@ public:
   }
 
   bool counted() const {
-    for (uint32_t k = 0; k < values_.size(); ++k) {
-      if (values_[k] != through_[k])
-        return false;
-    }
-    return true;
+    // A crowd may be stopped between the addition and the freeing of its lock.
+    auto want = through_;
+    for (auto& h : harts_)
+      want[h.which] += h.step == FREE;
+    return values_ == want;
   }
 
 private:
@@ -1601,7 +1603,8 @@ private:
   struct Hart {
     uint32_t side = 0, sm = 0, warp = 0, which = 0, left = 0, value = 0, depth = 0;
     Step     step = GET;
-    bool     waits = false;
+    bool     waits = false, quits = false;
+    uint32_t failed = 0;             // in a row
     uint64_t from = 0;
   };
 
@@ -1610,7 +1613,7 @@ private:
     if (c_.crowd == SPINNERS && k == 0)
       return false;
     for (auto& h : harts_) {
-      if (h.which == k && h.left)
+      if (h.which == k && h.left && !h.quits)
         return true;
     }
     return false;
@@ -1669,6 +1672,11 @@ private:
     case TAKE:
       ++tries;
       h.step = GET;
+      h.failed = v ? h.failed + 1 : 0;
+      if (h.left != ~0u)
+        row = std::max<uint64_t>(row, h.failed);
+      if (h.quits && h.failed == c_.quit)
+        h.left = 0;
       if (v != 0)
         break;
       if (c_.program == COUNT) {
@@ -1703,7 +1711,9 @@ private:
 
   void next(Hart& h) {
     ++through_[h.which];
-    if (h.left != ~0u) {
+    if (h.quits) {
+      --h.left;
+    } else if (h.left != ~0u) {
       --h.left;
       ++done;
       longest = std::max(longest, now - last_[h.which]);
@@ -1822,13 +1832,23 @@ void run_harts(Slice& s, Rep& rep, uint64_t seed) {
     {"2 harts that do other work in between",   Harts::COUNT,  2,   10, false, true,  false, 0,   Harts::NONE, 1, 2000},
     {"64 harts that do other work in between",  Harts::COUNT,  64,  2,  false, true,  false, 0,   Harts::NONE, 1, 2000},
     {"64 on two lines of one slot, other work", Harts::COUNT,  64,  2,  true,  true,  false, 0,   Harts::NONE, 1, 2000},
+    {"one hart 16 times slower beside 1",       Harts::COUNT,  2,   10, true,  true,  false, 2,   Harts::COUNTERS, 16},
+    {"one hart 16 times slower beside 63",      Harts::COUNT,  64,  4,  true,  true,  false, 2,   Harts::COUNTERS, 16},
+    {"one slow hart beside 255",                Harts::COUNT,  256, 2,  true,  true,  false, 2,   Harts::COUNTERS, 4},
+    {"one lock beside another of 63 harts",     Harts::LOCK,   64,  4,  true,  true,  false, 0,   Harts::COUNTERS},
+    {"one slow lock beside another of 63",      Harts::LOCK,   64,  4,  true,  true,  false, 0,   Harts::COUNTERS, 16},
+    {"2 go on after 1 that failed once",        Harts::COUNT,  3,   40, false, true,  false, 0,   Harts::NONE, 1, 0, 1},
+    {"2 go on after 1 that failed twice",       Harts::COUNT,  3,   40, false, true,  false, 0,   Harts::NONE, 1, 0, 2},
+    {"2 go on after 510 that failed once",      Harts::COUNT,  512, 40, false, true,  false, 0,   Harts::NONE, 1, 0, 1},
+    {"2 go on after 510 that failed twice",     Harts::COUNT,  512, 40, false, true,  false, 0,   Harts::NONE, 1, 0, 2},
+    {"2 on two lines after 510 that failed 5",  Harts::COUNT,  512, 40, true,  true,  false, 0,   Harts::NONE, 1, 0, 5},
   };
   for (auto& c : cases) {
     Harts h(s, c, seed);
     h.run();
     rep.where = std::string("harts, ") + c.name;
-    std::printf("%-42s %8llu cycles, %5llu of %5u through, %8llu tries, longest without one %llu\n", c.name, (unsigned long long)h.now,
-                (unsigned long long)h.done, uint32_t(h.total), (unsigned long long)h.tries, (unsigned long long)h.longest);
+    std::printf("%-42s %8llu cycles, %5llu of %5u through, %8llu tries, longest without one %llu, longest row of one hart %llu\n", c.name, (unsigned long long)h.now,
+                (unsigned long long)h.done, uint32_t(h.total), (unsigned long long)h.tries, (unsigned long long)h.longest, (unsigned long long)h.row);
     rep.check(!h.stuck, "nobody gets through on one of the lines any more after " + std::to_string(h.done));
     rep.check(h.stuck || h.counted(), "a line has another number than went through on it");
     rep.check(!h.wrote, "a line left the slice, the test means nothing");

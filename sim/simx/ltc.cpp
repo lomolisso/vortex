@@ -15,7 +15,7 @@
 #include "constants.h"
 #include "hier_table.h"
 #ifdef VX_CFG_NOC_XBAR_ENABLE
-#include "noc_l2_bank.h"
+#include "l2_slice_unit.h"
 #endif
 
 using namespace vortex;
@@ -35,7 +35,9 @@ Ltc::Ltc(const SimContext& ctx, const char* name, uint32_t partition_id, uint32_
     HIER_ROW("HIER VX_l2_slice %d in VX_ltc %d: %d memory ports\n",
              ltc * VX_CFG_SLICES_PER_LTC + i, ltc, VX_CFG_L2_MEM_PORTS);
     snprintf(sname, 100, "partition%d-l2s%d", partition_id, s);
-    slices_.push_back(std::make_unique<NocL2Bank>(sname, s, credits));
+    slices_.push_back(L2SliceUnit::Create(sname, partition_id, s, credits));
+    slices_.back()->HubReqOut.bind(&hub_req_out.at(i));
+    hub_rsp_in.at(i).bind(&slices_.back()->HubRspIn);
   }
 }
 

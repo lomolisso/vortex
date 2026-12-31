@@ -19,7 +19,7 @@
 
 namespace vortex {
 
-// One L2 block of a partition: its memory partitions (hw/rtl/VX_l2_block.sv).
+// One L2 block of a partition: its memory partitions (hw/rtl/l2/VX_l2_block.sv).
 class L2Block : public SimObject<L2Block> {
 public:
   // `block_id` counts in the partition.

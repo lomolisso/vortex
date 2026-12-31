@@ -23,6 +23,7 @@
 #include <VX_config.h>
 #include <l2_ports.h>
 
+#include <algorithm>
 #include <deque>
 #include <vector>
 
@@ -67,11 +68,19 @@ public:
   using ReqHdr = packet_ref::ReqHdr;
   using Node   = packet_ref::Node;
 
+  // Lowest bits of a memory request's tag, l2_mem_e in VX_l2_pkg.sv.
+  enum Class : uint32_t { FETCH = 0, VICTIM = 1, IO = 2 };
+
   L2Slice(const L2Config& config, const packet_ref::Shape& shape, const Node& self);
 
   // The outputs of this cycle, then the clock edge.
   l2_ports::Out eval(const l2_ports::In& in);
   void tick();
+
+  // Nothing is in it and nothing is owed to it: until the next input each cycle
+  // does no more than skip(1).
+  bool idle() const;
+  void skip(uint64_t cycles);
 
   const l2_ports::Perf& perf() const { return perf_; }
 
@@ -125,6 +134,12 @@ private:
     int queue[SIDES] = {};
     int bank[SECTORS] = {};
     int ents = 0, recs[2] = {}, lines = 0, fetches = 0, looks = 0;
+
+    bool none() const {
+      auto zero = [](int n) { return n == 0; };
+      return std::all_of(std::begin(queue), std::end(queue), zero) && std::all_of(std::begin(bank), std::end(bank), zero)
+          && ents == 0 && recs[0] == 0 && recs[1] == 0 && lines == 0 && fetches == 0 && looks == 0;
+    }
   };
 
   struct Lane {
@@ -160,6 +175,7 @@ private:
     bool     tag_new = false, tag_used = false, tag_gap = false;
     uint32_t walk = 0;
     Books    now, next, back;           // back: booked in vain
+    bool idle() const;
   };
 
   struct Bank {
@@ -292,7 +308,6 @@ private:
   FlushState flush_ = IDLE, flush_next_ = IDLE;
   uint32_t flush_owner_ = 0;
 
-  enum Class : uint32_t { FETCH = 0, VICTIM = 1, IO = 2 };
   struct MemPick { bool valid = false, head = false; Class what = FETCH; uint32_t lane = 0, rest = 0; Fetch fetch{}; uint32_t io = 0; } mem_pick_;
   bool     mem_valid_ = false, victim_turn_ = false;
   uint32_t mem_turn_ = 0;

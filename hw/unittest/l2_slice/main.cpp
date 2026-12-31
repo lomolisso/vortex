@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
               VX_CFG_L2_SLICE_TAG_INTERVAL, VX_CFG_L2_SLICE_DATA_LATENCY, VX_CFG_L2_SLICE_DATA_INTERVAL);
   std::vector<std::pair<std::string, std::function<void()>>> all = {
     {"latency", [&] { run_latency(s, rep); }},
-    {"locks",   [&] { run_locks(s, rep, seed); }},
+    {"locks",   [&] { run_locks(s, rep, seed); run_next_program(s, rep, seed); }},
     {"link",    [&] { run_blocked_link(s, rep, seed); }},
     {"waiting", [&] { run_behind_waiting(s, rep, seed); run_behind_store(s, rep, seed); run_blocks(s, rep, seed); }},
     {"victim",  [&] { run_victim_again(s, rep, seed); }},
