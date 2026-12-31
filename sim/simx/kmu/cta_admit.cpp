@@ -288,9 +288,6 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
       w_      = in_w;
       u_      = in_u;
       if (in_new) {
-        for (auto& gp : gpc_) {
-          std::fill(gp.epoch.begin(), gp.epoch.end(), 0);
-        }
         gptr_   = cfg_.gpc_start;
         failed_ = false;
       }
@@ -340,7 +337,7 @@ CtaAdmit::Outputs CtaAdmit::tick(const Inputs& in) {
         uint32_t id = free_id[win];
         gp.live[id]  = true;
         gp.cnt[id]   = k_;
-        gp.epoch[id] ^= 1;
+        gp.epoch[id] = dlmem_ref::next_epoch(gp.epoch[id]);
         cur_gang_    = id;
         cur_epoch_   = gp.epoch[id];
         out.alloc       = true;

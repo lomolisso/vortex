@@ -490,7 +490,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
     // overflows.
     if (1) begin : g_gbar
 
-        localparam GQ_DATAW = 2 + GANG_ID_W + 1 + NW_WIDTH + GBAR_REQW;
+        localparam GQ_DATAW = 2 + GANG_ID_W + GANG_EPOCH_W + NW_WIDTH + GBAR_REQW;
         localparam GQ_DEPTH = 1 << `CLOG2((1 << NB_WIDTH) + 2 * `VX_CFG_NUM_WARPS);
         localparam GQ_SIZEW = `CLOG2(GQ_DEPTH + 1);
 
@@ -498,7 +498,7 @@ module VX_bar_unit import VX_gpu_pkg::*; #(
         wire req_push  = gbar_enqueue || cbar_push || done_push;
 
         wire [GQ_DATAW-1:0] req_queue_in = gbar_enqueue
-            ? {GBAR_KIND_BAR, GANG_ID_W'(0), 1'b0, NW_WIDTH'(0), gbar_enqueue_id, gbar_enqueue_size_m1}
+            ? {GBAR_KIND_BAR, GANG_ID_W'(0), GANG_EPOCH_W'(0), NW_WIDTH'(0), gbar_enqueue_id, gbar_enqueue_size_m1}
             : cbar_push
             ? {GBAR_KIND_CBAR, cinfo_s.gang_id, cinfo_s.epoch, cslot, NB_WIDTH'(0), NC_WIDTH'(cinfo_s.k - CK_W'(1))}
             : {GBAR_KIND_CTA_DONE, cta_done_data.gang_id, cta_done_data.epoch, cta_done_data.slot,

@@ -32,6 +32,7 @@ constexpr uint32_t SECTORS      = LINE_SIZE / SECTOR_SIZE;
 constexpr uint32_t MEM_ADDR     = 48;
 constexpr uint32_t ADDR_WIDTH   = MEM_ADDR - 7;
 constexpr uint32_t BAR_WIDTH    = 15;
+constexpr uint32_t GEN_WIDTH    = 4;
 constexpr uint32_t WARP_WIDTH   = 6;
 constexpr uint32_t THREAD_WIDTH = 5;
 constexpr uint32_t TRACE_WIDTH  = 44;
@@ -124,18 +125,19 @@ struct Aux {
 };
 
 struct Ux {
-  uint32_t cluster = 0, smline = 0, bar = 0, phase = 0;
-  uint32_t layer = 0, swizzle = 0, shift16 = 0, first = 0, last = 0, fill = 0, fill_nan = 0, esize = 0;
+  uint32_t cluster = 0, gen = 0, smline = 0, bar = 0, phase = 0;
+  uint32_t layer = 0, swizzle = 0, shift = 0, first = 0, last = 0, fill = 0, fill_nan = 0, esize = 0;
 
   template <typename S, typename V>
   static void fields(const Shape& w, S& s, V&& v) {
     v(s.cluster, 8);
+    v(s.gen, GEN_WIDTH);
     v(s.smline, w.smline_width());
     v(s.bar, BAR_WIDTH);
     v(s.phase, 1);
     v(s.layer, 3);
     v(s.swizzle, 2);
-    v(s.shift16, 3);
+    v(s.shift, clog2(LINE_SIZE));
     v(s.first, 5);
     v(s.last, 5);
     v(s.fill, 1);

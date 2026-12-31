@@ -39,7 +39,7 @@ module VX_bar_unit_top import VX_gpu_pkg::*; (
     input  wire [DLMEM_NCC-1:0][NW_WIDTH-1:0]       cbar_wr_slot,
     input  wire [DLMEM_NCC-1:0]                     cbar_wr_gang,
     input  wire [DLMEM_NCC-1:0][GANG_ID_W-1:0]      cbar_wr_gang_id,
-    input  wire [DLMEM_NCC-1:0]                     cbar_wr_epoch,
+    input  wire [DLMEM_NCC-1:0][GANG_EPOCH_W-1:0]   cbar_wr_epoch,
     input  wire [DLMEM_NCC-1:0][NW_WIDTH-1:0]       cbar_wr_base,
     input  wire [DLMEM_NCC-1:0][7:0]                cbar_wr_k,
     input  wire [DLMEM_NCC-1:0][7:0]                cbar_wr_warps,
@@ -55,7 +55,7 @@ module VX_bar_unit_top import VX_gpu_pkg::*; (
     input  wire [DLMEM_NCC-1:0]                     done_in_valid,
     input  wire [DLMEM_NCC-1:0][NW_WIDTH-1:0]       done_in_slot,
     input  wire [DLMEM_NCC-1:0][GANG_ID_W-1:0]      done_in_gang,
-    input  wire [DLMEM_NCC-1:0]                     done_in_epoch,
+    input  wire [DLMEM_NCC-1:0][GANG_EPOCH_W-1:0]   done_in_epoch,
     output wire [DLMEM_NCC-1:0]                     done_in_ready,
 
     output wire                                     evt_valid,
@@ -63,13 +63,13 @@ module VX_bar_unit_top import VX_gpu_pkg::*; (
     output wire [DLMEM_CORE_W-1:0]                  evt_core,
     output wire [NW_WIDTH-1:0]                      evt_slot,
     output wire [GANG_ID_W-1:0]                     evt_gang,
-    output wire                                     evt_epoch,
+    output wire [GANG_EPOCH_W-1:0]                  evt_epoch,
     output wire [NC_WIDTH-1:0]                      evt_size_m1,
     output wire                                     evt_arrived,
 
     input  wire                                     rel_valid,
     input  wire [GANG_ID_W-1:0]                     rel_gang,
-    input  wire                                     rel_epoch,
+    input  wire [GANG_EPOCH_W-1:0]                  rel_epoch,
     output wire                                     rel_ready,
 
     // a core holds back its barrier response this cycle
@@ -78,7 +78,7 @@ module VX_bar_unit_top import VX_gpu_pkg::*; (
     output wire [DLMEM_NCC-1:0]                     cbar_rsp_fire,
     output wire [DLMEM_NCC-1:0]                     cbar_rsp_stall,
     output wire [DLMEM_NCC-1:0][GANG_ID_W-1:0]      cbar_rsp_gang,
-    output wire [DLMEM_NCC-1:0]                     cbar_rsp_epoch
+    output wire [DLMEM_NCC-1:0][GANG_EPOCH_W-1:0]   cbar_rsp_epoch
 );
     localparam SS = `VX_CFG_SOCKET_SIZE;
 

@@ -37,7 +37,7 @@ module VX_cta_gang import VX_gpu_pkg::*; #(
     // a gang id taken by the admission
     input wire              alloc_valid,
     input wire [GANG_ID_W-1:0] alloc_gang,
-    input wire              alloc_epoch,
+    input wire [GANG_EPOCH_W-1:0] alloc_epoch,
     input wire [DLMEM_K_W-1:0] alloc_k,
 
     // CTA_DONE events and cluster-barrier arrivals of placed blocks, always accepted
@@ -49,7 +49,7 @@ module VX_cta_gang import VX_gpu_pkg::*; #(
     // cluster-barrier releases, one per gang and phase
     output wire             rel_valid,
     output wire [GANG_ID_W-1:0] rel_gang,
-    output wire             rel_epoch,
+    output wire [GANG_EPOCH_W-1:0] rel_epoch,
     input wire              rel_ready,
 
     output wire [DLMEM_NUM_GANGS-1:0] rel_pend,
@@ -65,13 +65,13 @@ module VX_cta_gang import VX_gpu_pkg::*; #(
 
     reg [NG-1:0]                live_r;
     reg [NG-1:0][DLMEM_K_W-1:0] cnt_r;
-    reg [NG-1:0]                epoch_r;
+    reg [NG-1:0][GANG_EPOCH_W-1:0] epoch_r;
     reg [NG-1:0][DLMEM_K_W-1:0] k_r;
 
     // cluster barrier: arrivals of the current phase, and a release not yet sent
     reg [NG-1:0][DLMEM_K_W-1:0] arr_r;
     reg [NG-1:0]                relp_r;
-    reg [NG-1:0]                rel_ep_r;
+    reg [NG-1:0][GANG_EPOCH_W-1:0] rel_ep_r;
     // a phase parity per gang, flipped by each release, and the parity each
     // block's last arrival counted in: a block that ends after its arrival
     // still counts only if its phase has not been released

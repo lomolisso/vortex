@@ -176,6 +176,7 @@ public:
   bool run() {
     const auto ls = this->launches();
     dut_.reset();
+    ref::reset(cfg_, chip_);
     std::fprintf(csv_, "# G=%u NCC=%u C=%u S2=%u NW=%u slots=%u cap=%u gangs=%u start=%u\n",
                  cfg_.num_gpcs, cfg_.ncc, (uint32_t)VX_CFG_CPCS_PER_GPC, cfg_.socket_size, cfg_.nw,
                  ref::slots(cfg_), ref::cluster_cap(cfg_), cfg_.num_gangs,
@@ -231,7 +232,6 @@ private:
     uint32_t msg_gpc = 0, next_msg = 0, next_rank = 0, last_first_out = 0;
     bool have_first_out = false;
     uint64_t last_first_cycle = 0, min_gap = ~0ull;
-    ref::reset(cfg_, chip_);
     ref::new_launch(cfg_, chip_);
     rows_.emplace_back();
     uint32_t delivered = 0, outstanding = 0;
@@ -397,7 +397,8 @@ private:
                    std::get<1>(d.key), std::get<2>(d.key), d.lv.gang);
   }
 
-  // Two identical launches back to back place identically, cycle for cycle.
+  // Two identical launches back to back place identically, cycle for cycle. Only the
+  // epochs go on from where the first launch, which began at the reset, left them.
   void check_repeat(const std::vector<Launch>& ls) {
     if (ls.size() < 2 || rows_.size() < 2)
       return;
@@ -407,8 +408,12 @@ private:
       this->fail("%s placed %zu CTAs, %s %zu", ls[0].name, a.size(), ls[1].name, b.size());
       return;
     }
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> left;   // by GPC and gang id
+    for (const auto& r : a)
+      left[{r.gpc, r.gang}] = r.epoch;
     for (size_t i = 0; i < a.size(); ++i) {
-      if (std::tie(a[i].rel, a[i].msg, a[i].rank, a[i].gpc, a[i].sm, a[i].slot, a[i].gang, a[i].epoch)
+      const uint32_t epoch = (a[i].epoch + left[{a[i].gpc, a[i].gang}]) & ((1u << ref::EPOCH_BITS) - 1);
+      if (std::tie(a[i].rel, a[i].msg, a[i].rank, a[i].gpc, a[i].sm, a[i].slot, a[i].gang, epoch)
           != std::tie(b[i].rel, b[i].msg, b[i].rank, b[i].gpc, b[i].sm, b[i].slot, b[i].gang, b[i].epoch)) {
         this->fail("%s and %s differ at CTA %zu: message %u rank %u on SM %u slot %u at +%llu vs message %u rank"
                    " %u on SM %u slot %u at +%llu", ls[0].name, ls[1].name, i, a[i].msg, a[i].rank, a[i].sm,

@@ -653,7 +653,7 @@ module VX_cta_dispatch import VX_gpu_pkg::*; #(
     // Per-slot records, written at admission and read when the CTA finishes.
     reg [NUM_CTA_SLOTS-1:0]                evt_r;
     reg [NUM_CTA_SLOTS-1:0][GANG_ID_W-1:0] gang_r;
-    reg [NUM_CTA_SLOTS-1:0]                gepoch_r;
+    reg [NUM_CTA_SLOTS-1:0][GANG_EPOCH_W-1:0] gepoch_r;
     reg [CS_BITS-1:0]                      legacy_base_r;
 
     wire [CS_BITS-1:0] done_pend_slot;

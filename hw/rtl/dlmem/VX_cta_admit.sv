@@ -50,7 +50,7 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     // per GPC: a gang id taken, one cycle after the placement
     output wire [NUM_GPCS-1:0]                      alloc_valid,
     output wire [GANG_ID_W-1:0]                     alloc_gang,
-    output wire                                     alloc_epoch,
+    output wire [GANG_EPOCH_W-1:0]                  alloc_epoch,
     output wire [DLMEM_K_W-1:0]                     alloc_k,
 
     // the current launch's placed blocks belong to gangs (K >= 2)
@@ -98,7 +98,7 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     reg [G-1:0][NCC-1:0][USED_W-1:0] used_r;
     reg [G-1:0][NG-1:0]             live_r;
     reg [G-1:0][NG-1:0][DLMEM_K_W-1:0] cnt_r;
-    reg [G-1:0][NG-1:0]             epoch_r;
+    reg [G-1:0][NG-1:0][GANG_EPOCH_W-1:0] epoch_r;
     reg [G_W-1:0]                   gptr_r;
 
     // per-launch latches: a launch's done events use its K and W
@@ -119,14 +119,14 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     dlmem_peer_t [G-1:0][MAXC-1:0]  members_r;
     reg [G_W-1:0]                   win_r;
     reg [GANG_ID_W-1:0]             cur_gang_r;
-    reg                             cur_epoch_r;
+    reg [GANG_EPOCH_W-1:0]          cur_epoch_r;
     // A placement that failed is retried only after a block has finished.
     reg                             failed_r;
     reg                             dirty_r;
 
     reg [G-1:0]                     alloc_v_r;
     reg [GANG_ID_W-1:0]             alloc_g_r;
-    reg                             alloc_e_r;
+    reg [GANG_EPOCH_W-1:0]          alloc_e_r;
     reg [DLMEM_K_W-1:0]             alloc_k_r;
 
     // ---- head beat ---------------------------------------------------------
@@ -287,6 +287,8 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
     assign bus_in_if.ready = buf_ready_in && fwd;
     wire in_fire = head_valid && bus_in_if.ready;
 
+    wire [GANG_EPOCH_W-1:0] win_epoch = epoch_r[win][free_id[win]] + GANG_EPOCH_W'(1);
+
     // ---- output beat -------------------------------------------------------
 
     dlmem_peer_t emit_peer;
@@ -364,12 +366,12 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
             members_r   <= '0;
             win_r       <= '0;
             cur_gang_r  <= '0;
-            cur_epoch_r <= 1'b0;
+            cur_epoch_r <= '0;
             failed_r    <= 1'b0;
             dirty_r     <= 1'b0;
             alloc_v_r   <= '0;
             alloc_g_r   <= '0;
-            alloc_e_r   <= 1'b0;
+            alloc_e_r   <= '0;
             alloc_k_r   <= '0;
         end else begin
             free_r    <= free_n;
@@ -389,7 +391,6 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
                     umask_r  <= in_umask;
                     if (in_new) begin
                         // nothing is in flight at a launch boundary
-                        epoch_r  <= '0;
                         gptr_r   <= G_W'(`VX_CFG_CLUSTER_GPC_START);
                         failed_r <= 1'b0;
                     end
@@ -437,16 +438,16 @@ module VX_cta_admit import VX_gpu_pkg::*; #(
                         if (k_r > CLUSTER_SIZE_W'(1)) begin
                             live_r[win][free_id[win]]  <= 1'b1;
                             cnt_r[win][free_id[win]]   <= DLMEM_K_W'(k_r);
-                            epoch_r[win][free_id[win]] <= ~epoch_r[win][free_id[win]];
+                            epoch_r[win][free_id[win]] <= win_epoch;
                             cur_gang_r       <= free_id[win];
-                            cur_epoch_r      <= ~epoch_r[win][free_id[win]];
+                            cur_epoch_r      <= win_epoch;
                             alloc_v_r[win]   <= 1'b1;
                             alloc_g_r        <= free_id[win];
-                            alloc_e_r        <= ~epoch_r[win][free_id[win]];
+                            alloc_e_r        <= win_epoch;
                             alloc_k_r        <= DLMEM_K_W'(k_r);
                         end else begin
                             cur_gang_r  <= '0;
-                            cur_epoch_r <= 1'b0;
+                            cur_epoch_r <= '0;
                         end
                         failed_r <= 1'b0;
                         step_r   <= '0;

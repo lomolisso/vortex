@@ -292,7 +292,6 @@ public:
               return -1;
             }
           }
-          g_.epoch.assign(g_.epoch.size(), 0);
           failed_ = false;
         }
         if (h.policy != KMU_POLICY_SPREAD) {
@@ -1176,7 +1175,7 @@ bool t_ref_vectors() {
   ref::done(g, 0, 1);
   expect(g.live[0] && ref::alloc(g, 2) == -1, "an id stays live until its last member is done");
   ref::done(g, 0, 1);
-  expect(!g.live[0] && ref::alloc(g, 2) == 0 && g.epoch[0] == 0, "a reused id flips its epoch");
+  expect(!g.live[0] && ref::alloc(g, 2) == 0 && g.epoch[0] == 2, "a reused id takes the next epoch");
 
   ref::Row row = ref::legacy_row(3, 2, 5, 4);
   expect(row.k == 4 && placed(row.peers, {{3, 2}, {3, 3}, {3, 4}, {3, 5}}), "legacy_row clamps to max_cluster");
@@ -1312,7 +1311,8 @@ bool t_share(const ref::Cfg& cfg) {
   return report("no core sharing: a gang waits", ok);
 }
 
-// A new launch restarts the pointer and the epochs.
+// A new launch restarts the pointer; the epochs go on, so that a multicast of the
+// last launch finds no gang.
 bool t_new_launch(const ref::Cfg& cfg) {
   // a gang smaller than the cluster leaves the pointer off core 0
   uint32_t K = (cfg.max_cluster == cfg.ncc && cfg.max_cluster > 1) ? cfg.max_cluster - 1 : cfg.max_cluster;
@@ -1328,18 +1328,19 @@ bool t_new_launch(const ref::Cfg& cfg) {
         ok = false;
       }
     }
-    if (K > 1 && (g.gang_id != 0 || g.epoch != 1)) {
-      std::printf("FAIL new-launch: id %u epoch %u, want id 0 epoch 1\n", g.gang_id, g.epoch);
+    if (K > 1 && (g.gang_id != 0 || g.epoch != ref::next_epoch(b.gangs[0].epoch))) {
+      std::printf("FAIL new-launch: id %u epoch %u after epoch %u, want id 0 and the next epoch\n", g.gang_id, g.epoch,
+                  b.gangs[0].epoch);
       ok = false;
     }
   }
-  return report("new launch resets pointer and epochs", ok);
+  return report("new launch resets the pointer and keeps the epochs", ok);
 }
 
-// An id handed out again flips its epoch.
+// An id handed out again takes the next epoch.
 bool t_epoch(const ref::Cfg& cfg) {
   if (cfg.max_cluster < 2) {
-    std::printf("epoch flip: needs MAX_CLUSTER >= 2, skipped\n");
+    std::printf("epoch count: needs MAX_CLUSTER >= 2, skipped\n");
     return true;
   }
   Bench b(cfg, 61);
@@ -1348,7 +1349,7 @@ bool t_epoch(const ref::Cfg& cfg) {
   uint32_t reused = 0;
   for (const auto& g : b.gangs) {
     auto it = last.find(g.gang_id);
-    uint32_t want = (it == last.end()) ? 1 : (it->second ^ 1);
+    uint32_t want = (it == last.end()) ? 1 : ref::next_epoch(it->second);
     if (g.epoch != want) {
       std::printf("FAIL epoch: gang %d got id %u epoch %u, want %u\n", g.gang_seq, g.gang_id, g.epoch, want);
       ok = false;
@@ -1361,7 +1362,7 @@ bool t_epoch(const ref::Cfg& cfg) {
     std::printf("FAIL epoch: no gang id was reused\n");
     ok = false;
   }
-  return report("epoch flip on id reuse", ok);
+  return report("next epoch on id reuse", ok);
 }
 
 // Every id is live although slots are free: the next gang waits for an id.

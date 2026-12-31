@@ -499,7 +499,7 @@ private:
     }
     c.forced = free[rng_() % free.size()];
     c.gang  = rng_() % GANGS;
-    c.epoch = rng_() & 1;
+    c.epoch = rng_() & 15;
     std::vector<std::pair<uint32_t, uint32_t>> peers;
     uint32_t k = std::min(c.k, MAXC);
     for (uint32_t r = 0; r < k; ++r) {

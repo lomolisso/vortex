@@ -251,7 +251,7 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
     wire [NGPC-1:0][DLMEM_NUM_GANGS-1:0] gpc_rel_pend, admit_rel_pend;
     wire [NGPC-1:0]                      admit_alloc_valid, gpc_alloc_valid;
     wire [GANG_ID_W-1:0]                 admit_alloc_gang, gpc_alloc_gang;
-    wire                                 admit_alloc_epoch, gpc_alloc_epoch;
+    wire [GANG_EPOCH_W-1:0]              admit_alloc_epoch, gpc_alloc_epoch;
     wire [DLMEM_K_W-1:0]                 admit_alloc_k, gpc_alloc_k;
     wire                                 admit_gang_mode, gpc_gang_mode;
 

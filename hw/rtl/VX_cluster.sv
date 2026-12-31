@@ -46,7 +46,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     input  wire                 gang_mode,
     input  wire                 alloc_valid,
     input  wire [GANG_ID_W-1:0] alloc_gang,
-    input  wire                 alloc_epoch,
+    input  wire [GANG_EPOCH_W-1:0] alloc_epoch,
     input  wire [DLMEM_K_W-1:0] alloc_k,
     output wire                 done_valid,
     output dlmem_cta_done_t     done_data,
@@ -164,7 +164,7 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     wire [NC_WIDTH-1:0] gang_evt_size_m1;
     wire             gang_rel_valid;
     wire [GANG_ID_W-1:0] gang_rel_gang;
-    wire             gang_rel_epoch;
+    wire [GANG_EPOCH_W-1:0] gang_rel_epoch;
     wire             gang_rel_ready;
 
     VX_cta_gang #(

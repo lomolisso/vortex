@@ -47,7 +47,7 @@ module VX_cta_gang_top import VX_gpu_pkg::*; (
     // the beat as delivered, with its dlmem field cleared
     output wire [KMU_DATAW-1:0]             out_word,
     output wire                             out_policy,
-    output wire                             out_epoch,
+    output wire [GANG_EPOCH_W-1:0]          out_epoch,
     output wire [GANG_ID_W-1:0]             out_gang_id,
     output wire [NW_WIDTH-1:0]              out_forced_slot,
     output wire [$bits(dlmem_row_t)-1:0]    out_row,
@@ -58,7 +58,7 @@ module VX_cta_gang_top import VX_gpu_pkg::*; (
     input  wire [DLMEM_CORE_W-1:0]          evt_core,
     input  wire [NW_WIDTH-1:0]              evt_slot,
     input  wire [GANG_ID_W-1:0]             evt_gang_id,
-    input  wire                             evt_epoch,
+    input  wire [GANG_EPOCH_W-1:0]          evt_epoch,
     // CTA_DONE: the block's arrival is still pending at its core
     input  wire                             evt_arrived,
     input  wire [NC_WIDTH-1:0]              evt_size_m1,
@@ -66,7 +66,7 @@ module VX_cta_gang_top import VX_gpu_pkg::*; (
     output wire                             rel_valid,
     input  wire                             rel_ready,
     output wire [GANG_ID_W-1:0]             rel_gang,
-    output wire                             rel_epoch,
+    output wire [GANG_EPOCH_W-1:0]          rel_epoch,
 
     output wire                             busy,
 
@@ -142,8 +142,9 @@ module VX_cta_gang_top import VX_gpu_pkg::*; (
     wire                        admit_done_valid;
     dlmem_cta_done_t            admit_done_data;
     wire [DLMEM_NUM_GANGS-1:0]  gpc_rel_pend, admit_rel_pend;
-    wire                        admit_alloc_valid, admit_alloc_epoch, admit_gang_mode;
-    wire                        gpc_alloc_valid, gpc_alloc_epoch, gpc_gang_mode;
+    wire                        admit_alloc_valid, admit_gang_mode;
+    wire [GANG_EPOCH_W-1:0]     admit_alloc_epoch, gpc_alloc_epoch;
+    wire                        gpc_alloc_valid, gpc_gang_mode;
     wire [GANG_ID_W-1:0]        admit_alloc_gang, gpc_alloc_gang;
     wire [DLMEM_K_W-1:0]        admit_alloc_k, gpc_alloc_k;
     wire                        admit_busy, gang_busy;

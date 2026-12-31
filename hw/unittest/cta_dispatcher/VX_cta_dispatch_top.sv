@@ -52,7 +52,7 @@ module VX_cta_dispatch_top import VX_gpu_pkg::*;
     input  wire                         in_pin,
     input  wire [NW_WIDTH-1:0]          in_forced_slot,
     input  wire [GANG_ID_W-1:0]         in_gang_id,
-    input  wire                         in_epoch,
+    input  wire [GANG_EPOCH_W-1:0]      in_epoch,
     input  wire [$bits(dlmem_row_t)-1:0] in_row,
 
     input  wire [`VX_CFG_NUM_WARPS-1:0]        active_warps,
@@ -81,7 +81,7 @@ module VX_cta_dispatch_top import VX_gpu_pkg::*;
     output wire [DLMEM_CORE_W-1:0]      cta_done_core,
     output wire [NW_WIDTH-1:0]          cta_done_slot,
     output wire [GANG_ID_W-1:0]         cta_done_gang,
-    output wire                         cta_done_epoch,
+    output wire [GANG_EPOCH_W-1:0]      cta_done_epoch,
 
     // peer-row writes
     output wire                         peer_wr_valid,
@@ -94,7 +94,7 @@ module VX_cta_dispatch_top import VX_gpu_pkg::*;
     output wire [NW_WIDTH-1:0]          cbar_wr_slot,
     output wire                         cbar_wr_gang,
     output wire [GANG_ID_W-1:0]         cbar_wr_gang_id,
-    output wire                         cbar_wr_epoch,
+    output wire [GANG_EPOCH_W-1:0]      cbar_wr_epoch,
     output wire [NW_WIDTH-1:0]          cbar_wr_base,
     output wire [7:0]                   cbar_wr_k,
     output wire [NW_WIDTH:0]            cbar_wr_warps,

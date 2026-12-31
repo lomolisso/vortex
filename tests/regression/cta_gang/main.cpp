@@ -806,7 +806,7 @@ int main(int argc, char** argv) {
       launches.push_back({req_k, req_g, req_w, req_lmem, policy, Submit::Launch, "launch", 0});
     } else {
       // A cluster of the largest K, then the K = 1 and K = 2 launches after it,
-      // so the round-robin and epoch resets at each new launch are exercised.
+      // so the round-robin restart at each new launch is exercised.
       const uint32_t k2 = std::min<uint32_t>(2, (uint32_t)caps.max_cluster);
       const uint32_t singles = caps.ncc() * (uint32_t)caps.num_warps + 3;
       if (caps.dlmem()) {

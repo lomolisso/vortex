@@ -41,7 +41,7 @@ module VX_cluster_dispatch_top import VX_gpu_pkg::*; #(
     output wire [KMU_DEST_W-1:0]            out_dest,
     output wire [7:0]                       out_ctx_id,
     output wire [RANK_W-1:0]                out_cluster_rank,
-    output wire                             out_epoch,
+    output wire [GANG_EPOCH_W-1:0]          out_epoch,
     output wire [GANG_ID_W-1:0]             out_gang_id,
     output wire [NW_WIDTH-1:0]              out_forced_slot,
 
@@ -49,11 +49,11 @@ module VX_cluster_dispatch_top import VX_gpu_pkg::*; #(
     input  wire [G-1:0][DLMEM_CORE_W-1:0]   done_core,
     input  wire [G-1:0][NW_WIDTH-1:0]       done_slot,
     input  wire [G-1:0][GANG_ID_W-1:0]      done_gang_id,
-    input  wire [G-1:0]                     done_epoch,
+    input  wire [G-1:0][GANG_EPOCH_W-1:0]   done_epoch,
 
     output wire [G-1:0]                     alloc_valid,
     output wire [GANG_ID_W-1:0]             alloc_gang,
-    output wire                             alloc_epoch,
+    output wire [GANG_EPOCH_W-1:0]          alloc_epoch,
     output wire [DLMEM_K_W-1:0]             alloc_k,
     output wire                             gang_mode,
 

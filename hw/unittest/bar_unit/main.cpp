@@ -106,7 +106,8 @@ constexpr uint32_t GANGS     = std::max<uint32_t>(2, NCC * NW / 2);
 constexpr uint32_t GANG_W    = c_clog2(GANGS);
 constexpr uint32_t BAR_SIZE_W = std::max(std::max(NW_W, NC_W), c_clog2(VX_CFG_MAX_BAR_EVENTS));
 constexpr uint32_t BAR_ADDR_W = c_up(c_clog2(NW) + c_clog2(NB));
-constexpr uint32_t EVT_BITS  = NW_W + GANG_W + 1;
+constexpr uint32_t EPOCH_W   = 4;
+constexpr uint32_t EVT_BITS  = NW_W + GANG_W + EPOCH_W;
 constexpr uint32_t NB_BITS   = c_clog2(NB);
 constexpr uint32_t MAXC      = VX_CFG_DLMEM_MAX_CLUSTER;
 constexpr uint64_t NEVER     = ~0ull;
@@ -410,7 +411,7 @@ private:
       if (GANG_W > 0) {
         put(sim_->done_in_gang, c, GANG_W, (code >> NW_W) & ((1u << GANG_W) - 1));
       }
-      put(sim_->done_in_epoch, c, 1, (code >> (NW_W + GANG_W)) & 1);
+      put(sim_->done_in_epoch, c, EPOCH_W, (code >> (NW_W + GANG_W)) & ((1u << EPOCH_W) - 1));
     }
   }
 
@@ -637,7 +638,7 @@ public:
       put(sim_->cbar_wr_slot, c, NW_W, slot);
       put(sim_->cbar_wr_gang, c, 1, info.gang);
       put(sim_->cbar_wr_gang_id, c, GANG_W, info.gang_id);
-      put(sim_->cbar_wr_epoch, c, 1, info.epoch);
+      put(sim_->cbar_wr_epoch, c, EPOCH_W, info.epoch);
       put(sim_->cbar_wr_base, c, NW_W, info.base);
       put(sim_->cbar_wr_k, c, 8, info.k);
       put(sim_->cbar_wr_warps, c, 8, sc.clusters[cl].W);
@@ -694,7 +695,9 @@ public:
       // releases that must match nothing go first, well ahead of the real one
       uint64_t at = 0;
       if (x.bogus) {
-        rels.push_back({x.gang_id, x.epoch ^ 1u, -1, 0, 0});
+        for (uint32_t b = 0; b < EPOCH_W; ++b) {
+          rels.push_back({x.gang_id, x.epoch ^ (1u << b), -1, 0, 0});
+        }
         rels.push_back({idle_gang % GANGS, x.epoch, -1, 0, 0});
         at = st.cycles + 24;
       }
@@ -814,7 +817,7 @@ public:
             if (--s.live == 0) {
               ++x.exits;
               if (x.gang) {
-                uint64_t code = o.slot | (uint64_t(x.gang_id) << NW_W) | (uint64_t(x.epoch & 1) << (NW_W + GANG_W));
+                uint64_t code = o.slot | (uint64_t(x.gang_id) << NW_W) | (uint64_t(x.epoch) << (NW_W + GANG_W));
                 todo[c].push_back(code | (1ull << 32) | (uint64_t(s.cl) << 40));
               } else {
                 --x.lblocks;
@@ -896,7 +899,7 @@ public:
         put(sim_->done_in_valid, c, 1, v);
         put(sim_->done_in_slot, c, NW_W, code & ((1u << NW_W) - 1));
         put(sim_->done_in_gang, c, GANG_W, (code >> NW_W) & ((1u << GANG_W) - 1));
-        put(sim_->done_in_epoch, c, 1, (code >> (NW_W + GANG_W)) & 1);
+        put(sim_->done_in_epoch, c, EPOCH_W, (code >> (NW_W + GANG_W)) & ((1u << EPOCH_W) - 1));
       }
       if (sc.collide) {
         // no global round left to meet: let the releases go
@@ -963,7 +966,7 @@ public:
           uint32_t code = uint32_t(t);
           todo[c].pop_front();
           Exp e{KIND_DONE, code & ((1u << NW_W) - 1), (code >> NW_W) & ((1u << GANG_W) - 1),
-                (code >> (NW_W + GANG_W)) & 1, 0, st.cycles};
+                (code >> (NW_W + GANG_W)) & ((1u << EPOCH_W) - 1), 0, st.cycles};
           // the barrier unit's view of the slot: arrived, its release not taken
           const Slot& sl = slots[c][e.slot];
           e.arrived = (sl.pend && sl.cl >= 0 && sc.clusters[sl.cl].gang) ? 1 : 0;
@@ -1121,10 +1124,10 @@ public:
         }
         if (get(sim_->cbar_rsp_fire, c, 1)) {
           uint32_t g = get(sim_->cbar_rsp_gang, c, GANG_W);
-          uint32_t ep = get(sim_->cbar_rsp_epoch, c, 1);
+          uint32_t ep = get(sim_->cbar_rsp_epoch, c, EPOCH_W);
           for (auto& sl : slots[c]) {
             if (sl.pend && sl.cl >= 0 && sc.clusters[sl.cl].gang && sc.clusters[sl.cl].gang_id == g
-             && (sc.clusters[sl.cl].epoch & 1) == ep) {
+             && sc.clusters[sl.cl].epoch == ep) {
               sl.pend = false;
             }
           }
@@ -1481,7 +1484,7 @@ static bool c_mix(Sim& sim, uint64_t& tick, uint32_t seed) {
       for (uint32_t c = 0; c < NCC; ++c) {
         m.push_back({c, s});
       }
-      cls[s] = sc.add(true, s % GANGS, s & 1, 1, m, (s % 3) == 0);
+      cls[s] = sc.add(true, s % GANGS, (5 * s) & ((1u << EPOCH_W) - 1), 1, m, (s % 3) == 0);
     } else if (s + 1 < NW && (s % 2) == 1) {
       cls[s] = cls[s + 1] = sc.add(true, (s / 2) % GANGS, 1, 1, {{0, s}, {0, s + 1}}, true);
     } else if (cls[s] < 0) {
@@ -1702,7 +1705,7 @@ static bool c_exit_mix(Sim& sim, uint64_t& tick, uint32_t seed) {
       for (uint32_t c = 0; c < NCC; ++c) {
         m.push_back({c, slot});
       }
-      sc.add(true, (5 + g) % GANGS, g & 1, W, m);
+      sc.add(true, (5 + g) % GANGS, (5 * g) & ((1u << EPOCH_W) - 1), W, m);
       mems.push_back(m);
       slot += W;   // slot s holds warps s..s+W-1
     } else {

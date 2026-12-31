@@ -29,7 +29,7 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     // the gang unit's cluster-barrier releases, broadcast to the cores
     , input  wire                  rel_valid
     , input  wire [GANG_ID_W-1:0]  rel_gang
-    , input  wire                  rel_epoch
+    , input  wire [GANG_EPOCH_W-1:0] rel_epoch
     , output wire                  rel_ready
 );
     `UNUSED_SPARAM (INSTANCE_ID)
@@ -85,7 +85,7 @@ module VX_gbar_unit import VX_gpu_pkg::*; #(
     assign gbar_bus_if.rsp_data.id = rsp_bar_id;
     reg                 rsp_kind_r;
     reg [GANG_ID_W-1:0] rsp_gang_r;
-    reg                 rsp_epoch_r;
+    reg [GANG_EPOCH_W-1:0] rsp_epoch_r;
 
     always @(posedge clk) begin
         if (rel_fire) begin

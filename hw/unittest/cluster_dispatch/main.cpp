@@ -89,7 +89,7 @@ public:
       set_field(sim_->done_slot, g, nw_w, d.slot);
       if (gang_w)
         set_field(sim_->done_gang_id, g, gang_w, d.gang);
-      set_field(sim_->done_epoch, g, 1, d.epoch);
+      set_field(sim_->done_epoch, g, vortex::dlmem_ref::EPOCH_BITS, d.epoch);
     }
     sim_->done_valid = valid;
     sim_->eval();

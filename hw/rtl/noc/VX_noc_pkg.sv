@@ -47,6 +47,7 @@ package VX_noc_pkg;
     // A line of one SM's shared memory.
     localparam NOC_SMLINE_WIDTH = `UP(`VX_CFG_LMEM_LOG_SIZE - `CLOG2(NOC_LINE_SIZE));
     localparam NOC_BAR_WIDTH    = 15;
+    localparam NOC_GEN_WIDTH    = VX_gpu_pkg::GANG_EPOCH_W;
     localparam NOC_GROUP_SIZE   = VX_gpu_pkg::SMS_PER_GPC;  // SMs one reply can reach
     localparam NOC_WARP_WIDTH   = 6;
     localparam NOC_THREAD_WIDTH = 5;
@@ -133,19 +134,24 @@ package VX_noc_pkg;
     } noc_aux_t;
 
     // Where the receivers of a push put it, and how a multicast changes it.
+    // The shared-memory line and shift give the place of byte 0 of the global
+    // line, which may lie before the row, modulo the block's address range: a
+    // tensor row starts at any element. With fill, smask, first and last name
+    // the bytes to fill and the data are not valid.
     typedef struct packed {
-        logic [2:0]                layer;
-        logic [1:0]                swizzle;
-        logic [2:0]                shift16;
-        logic [4:0]                first;
-        logic [4:0]                last;
-        logic                      fill;
-        logic                      fill_nan;
-        logic [1:0]                esize;
+        logic [2:0]                        layer;
+        logic [1:0]                        swizzle;
+        logic [`CLOG2(NOC_LINE_SIZE)-1:0]  shift;   // bytes
+        logic [4:0]                        first;
+        logic [4:0]                        last;
+        logic                              fill;
+        logic                              fill_nan;
+        logic [1:0]                        esize;
     } noc_xform_t;
 
     typedef struct packed {
         logic [7:0]                  cluster;
+        logic [NOC_GEN_WIDTH-1:0]    gen;     // of the cluster number, so that a late push misses its next owner
         logic [NOC_SMLINE_WIDTH-1:0] smline;
         logic [NOC_BAR_WIDTH-1:0]    bar;
         logic                        phase;

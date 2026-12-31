@@ -191,6 +191,9 @@ package VX_gpu_pkg;
     // Only a gang of two or more blocks holds an id, so NCC*CTAS/2 ids never stall placement.
     localparam DLMEM_NUM_GANGS    = `VX_CFG_DLMEM_NUM_GANGS;
     localparam GANG_ID_W          = `CLOG2(DLMEM_NUM_GANGS);
+    // Uses of a gang id, counted from the reset over all launches: a multicast
+    // may still be on its way when its cluster, or its launch, has ended.
+    localparam GANG_EPOCH_W       = 4;
     localparam KMU_POLICY_DEFAULT = 1'b0;
     localparam KMU_POLICY_SPREAD  = 1'b1;
     localparam [1:0] GBAR_KIND_BAR      = 2'd0;
@@ -934,7 +937,7 @@ package VX_gpu_pkg;
     typedef struct packed {
         logic                    policy;       // KMU_POLICY_*
         logic                    explicit_cluster; // the launch named a cluster shape (cluster dispatch, even K = 1)
-        logic                    epoch;        // gang-id generation
+        logic [GANG_EPOCH_W-1:0] epoch;        // gang-id generation
         logic [GANG_ID_W-1:0]    gang_id;      // gang_id and epoch: valid only for a SPREAD gang of K > 1
         logic [NW_WIDTH-1:0]     forced_slot;  // SPREAD: the slot the gang reserved on its core
         dlmem_row_t              row;          // SPREAD: the gang's peer row, the same in all K beats
@@ -944,7 +947,7 @@ package VX_gpu_pkg;
         logic [DLMEM_CORE_W-1:0] core;
         logic [NW_WIDTH-1:0]     slot;
         logic [GANG_ID_W-1:0]    gang_id;
-        logic                    epoch;
+        logic [GANG_EPOCH_W-1:0] epoch;
         logic                    arrived;  // the block's arrival is counted in its gang's open barrier phase
     } dlmem_cta_done_t;
 
@@ -952,7 +955,7 @@ package VX_gpu_pkg;
     typedef struct packed {
         logic                    gang;     // completes through the gang unit, else locally
         logic [GANG_ID_W-1:0]    gang_id;
-        logic                    epoch;
+        logic [GANG_EPOCH_W-1:0] epoch;
         logic [NW_WIDTH-1:0]     base;     // the cluster's base slot, for local completion
         logic [`MAX(NW_WIDTH+1, DLMEM_K_W)-1:0] k;
     } cbar_slot_t;
@@ -960,7 +963,7 @@ package VX_gpu_pkg;
     typedef struct packed {
         logic [1:0]           kind;     // GBAR_KIND_*
         logic [GANG_ID_W-1:0] gang_id;  // gang_id and epoch: valid only for a SPREAD gang of K > 1
-        logic                 epoch;
+        logic [GANG_EPOCH_W-1:0] epoch;
         logic [NW_WIDTH-1:0]  slot;     // CTA_DONE: the freed CTA slot
         logic [NB_WIDTH-1:0] id;
         logic [NC_WIDTH-1:0] size_m1;
@@ -970,7 +973,7 @@ package VX_gpu_pkg;
     typedef struct packed {
         logic                 kind;     // 0: barrier release, 1: cluster-barrier release
         logic [GANG_ID_W-1:0] gang_id;
-        logic                 epoch;
+        logic [GANG_EPOCH_W-1:0] epoch;
         logic [NB_WIDTH-1:0] id;
     } gbar_rsp_t;
 

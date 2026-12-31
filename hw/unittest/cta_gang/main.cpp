@@ -396,7 +396,6 @@ public:
               return false;
             }
           }
-          g_.epoch.assign(g_.epoch.size(), 0);
           failed_ = false;
         }
         if (!head->spread) {
@@ -1217,7 +1216,8 @@ static bool t_share(Sim& sim, uint64_t& tick) {
   return report("no core sharing: a gang waits for K cores", ok);
 }
 
-// A new launch restarts the pointer and the epochs.
+// A new launch restarts the pointer; the epochs go on, so that a multicast of the
+// last launch finds no gang.
 static bool t_new_launch(Sim& sim, uint64_t& tick) {
   // a gang smaller than the cluster leaves the pointer off core 0
   uint32_t K = (MAXC == NCC && MAXC > 1) ? MAXC - 1 : MAXC;
@@ -1233,18 +1233,19 @@ static bool t_new_launch(Sim& sim, uint64_t& tick) {
         ok = false;
       }
     }
-    if (K > 1 && (g.gang_id != 0 || g.epoch != 1)) {
-      std::printf("FAIL new-launch: id %u epoch %u, want id 0 epoch 1\n", g.gang_id, g.epoch);
+    if (K > 1 && (g.gang_id != 0 || g.epoch != vortex::dlmem_ref::next_epoch(b.gangs[0].epoch))) {
+      std::printf("FAIL new-launch: id %u epoch %u after epoch %u, want id 0 and the next epoch\n", g.gang_id, g.epoch,
+                  b.gangs[0].epoch);
       ok = false;
     }
   }
-  return report("new launch resets pointer and epochs", ok);
+  return report("new launch resets the pointer and keeps the epochs", ok);
 }
 
-// An id handed out again flips its epoch.
+// An id handed out again takes the next epoch.
 static bool t_epoch(Sim& sim, uint64_t& tick) {
   if (MAXC < 2) {
-    std::printf("epoch flip: needs MAX_CLUSTER >= 2, skipped\n");
+    std::printf("epoch count: needs MAX_CLUSTER >= 2, skipped\n");
     return true;
   }
   Bench b(sim, tick, 61);
@@ -1254,7 +1255,7 @@ static bool t_epoch(Sim& sim, uint64_t& tick) {
   uint32_t reused = 0;
   for (const auto& g : b.gangs) {
     auto it = last.find(g.gang_id);
-    uint32_t want = (it == last.end()) ? 1 : (it->second ^ 1);
+    uint32_t want = (it == last.end()) ? 1 : vortex::dlmem_ref::next_epoch(it->second);
     if (g.epoch != want) {
       std::printf("FAIL epoch: gang %d got id %u epoch %u, want %u\n", g.gang_seq, g.gang_id, g.epoch, want);
       ok = false;
@@ -1267,7 +1268,7 @@ static bool t_epoch(Sim& sim, uint64_t& tick) {
     std::printf("FAIL epoch: no gang id was reused\n");
     ok = false;
   }
-  return report("epoch flip on id reuse", ok);
+  return report("next epoch on id reuse", ok);
 }
 
 // Every id is live although slots are free: the next gang waits for an id.
@@ -1447,7 +1448,7 @@ static bool t_cbar_hold(Sim& sim, uint64_t& tick) {
     for (uint32_t j = G; ok && j < G + 3; ++j) {
       const GangRec& g = b.gangs[j];
       auto le = last_epoch.find(g.gang_id);
-      uint32_t want = (le == last_epoch.end()) ? 1 : (le->second ^ 1);
+      uint32_t want = (le == last_epoch.end()) ? 1 : vortex::dlmem_ref::next_epoch(le->second);
       last_epoch[g.gang_id] = g.epoch;
       if (g.gang_id >= G) {
         continue;   // a spare id, never held

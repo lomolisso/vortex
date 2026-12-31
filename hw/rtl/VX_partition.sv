@@ -40,7 +40,7 @@ module VX_partition import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     input  wire                 gang_mode,
     input  wire [GPCS_PER_PARTITION-1:0] alloc_valid,
     input  wire [GANG_ID_W-1:0] alloc_gang,
-    input  wire                 alloc_epoch,
+    input  wire [GANG_EPOCH_W-1:0] alloc_epoch,
     input  wire [DLMEM_K_W-1:0] alloc_k,
     output wire [GPCS_PER_PARTITION-1:0] done_valid,
     output dlmem_cta_done_t [GPCS_PER_PARTITION-1:0] done_data,

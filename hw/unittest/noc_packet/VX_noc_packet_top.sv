@@ -76,8 +76,8 @@ module VX_noc_packet_top import VX_noc_pkg::*; #(
     `define FIELD_NODE(x) `FIELD(x.part) `FIELD(x.kind) `FIELD(x.index)
     `define FIELD_AUX(x) `FIELD(x.aop) `FIELD(x.esize) `FIELD(x.ekind) `FIELD(x.warp) `FIELD(x.thread) \
         `FIELD(x.first) `FIELD(x.last)
-    `define FIELD_UX(x) `FIELD(x.cluster) `FIELD(x.smline) `FIELD(x.bar) `FIELD(x.phase) \
-        `FIELD(x.xform.layer) `FIELD(x.xform.swizzle) `FIELD(x.xform.shift16) `FIELD(x.xform.first) \
+    `define FIELD_UX(x) `FIELD(x.cluster) `FIELD(x.gen) `FIELD(x.smline) `FIELD(x.bar) `FIELD(x.phase) \
+        `FIELD(x.xform.layer) `FIELD(x.xform.swizzle) `FIELD(x.xform.shift) `FIELD(x.xform.first) \
         `FIELD(x.xform.last) `FIELD(x.xform.fill) `FIELD(x.xform.fill_nan) `FIELD(x.xform.esize)
 
     function automatic fields_t req_fields(input noc_req_hdr_t h);

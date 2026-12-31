@@ -63,7 +63,7 @@ module VX_core_top import VX_gpu_pkg::*;
     // CTA_DONE events ride the same request bus
     output wire [1:0]                       gbar_req_kind,
     output wire [GANG_ID_W-1:0]             gbar_req_gang_id,
-    output wire                             gbar_req_epoch,
+    output wire [GANG_EPOCH_W-1:0]          gbar_req_epoch,
     output wire [NW_WIDTH-1:0]              gbar_req_slot,
     input wire                              gbar_req_ready,
     input wire                              gbar_rsp_valid,
@@ -96,7 +96,7 @@ module VX_core_top import VX_gpu_pkg::*;
     assign gbar_bus_if.rsp_data.id  = gbar_rsp_id;
     assign gbar_bus_if.rsp_data.kind    = 1'b0;
     assign gbar_bus_if.rsp_data.gang_id = '0;
-    assign gbar_bus_if.rsp_data.epoch   = 1'b0;
+    assign gbar_bus_if.rsp_data.epoch   = '0;
     assign gbar_rsp_ready = gbar_bus_if.rsp_ready;
 
 `ifdef VX_CFG_EXT_DXA_ENABLE

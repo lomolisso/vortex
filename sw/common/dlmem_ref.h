@@ -166,6 +166,10 @@ inline void release(Mirror& m, uint32_t core, uint32_t slot, uint32_t W) {
   m.used[core] -= W;
 }
 
+// Uses of an id, counted from the reset; hw/rtl/VX_gpu_pkg.sv GANG_EPOCH_W.
+constexpr uint32_t EPOCH_BITS = 4;
+inline uint32_t next_epoch(uint32_t epoch) { return (epoch + 1) & ((1u << EPOCH_BITS) - 1); }
+
 struct GangIds {
   std::vector<bool>     live;
   std::vector<uint32_t> cnt;      // done events still expected
@@ -189,7 +193,7 @@ inline int alloc(GangIds& g, uint32_t K) {
     if (!g.live[i] && !g.rel_pend[i]) {
       g.live[i] = true;
       g.cnt[i] = K;
-      g.epoch[i] ^= 1;
+      g.epoch[i] = next_epoch(g.epoch[i]);
       g.arrived[i] = 0;
       return int(i);
     }
@@ -232,7 +236,8 @@ inline int cbar_pop(GangIds& g) {
   return -1;
 }
 
-// A launch starts with nothing in flight, so the epochs restart.
+// A launch starts with every id free. The epochs go on counting: a multicast of
+// the last launch may still be on its way.
 inline void new_launch(const Cfg& cfg, Mirror& m, GangIds& g) {
   for (uint32_t c = 0; c < cfg.ncc; ++c) {
     check(m.free.at(c) == low_mask(slots(cfg)) && m.used.at(c) == 0, "new_launch: mirror not empty");
@@ -243,7 +248,6 @@ inline void new_launch(const Cfg& cfg, Mirror& m, GangIds& g) {
   for (bool r : g.rel_pend) {
     check(!r, "new_launch: cluster-barrier release still pending");
   }
-  g.epoch.assign(g.epoch.size(), 0);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
