@@ -191,6 +191,14 @@ public:
 		}
 	}
 
+	void host_cycles(uint32_t cycles) {
+		for (auto& d : dram_sims_) {
+			for (uint32_t i = 0; i < cycles; ++i) {
+				d->tick();
+			}
+		}
+	}
+
 	void attach_ram(RAM* ram) {
 		ram_ = ram;
 	}
@@ -223,6 +231,10 @@ void Memory::on_tick() {
 
 void Memory::attach_ram(RAM* ram) {
   impl_->attach_ram(ram);
+}
+
+void Memory::host_cycles(uint32_t cycles) {
+  impl_->host_cycles(cycles);
 }
 
 void Memory::set_pre_send_hook(PreSendHook hook) {

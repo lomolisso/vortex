@@ -153,7 +153,6 @@ public:
       ch.unanswered.clear();
       ch.next_order = 0;
     }
-    clock_acc_ = 0;
   }
 
   void tick() {

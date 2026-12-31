@@ -59,6 +59,10 @@ public:
 
 	const PerfStats& perf_stats() const;
 
+	// The host talks to the idle GPU for `cycles` SM cycles: only the DRAM's
+	// clock matters there, its refresh goes on between launches.
+	void host_cycles(uint32_t cycles);
+
 protected:
 	void on_reset();
 	void on_tick();

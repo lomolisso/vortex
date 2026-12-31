@@ -441,7 +441,11 @@ bool ProcessorImpl::cycle() {
   return this->any_running();
 }
 
+// A register access of the host holds the bus for a cycle and leaves it for one.
+static constexpr uint32_t DCR_ACCESS_CYCLES = 2;
+
 int ProcessorImpl::dcr_write(uint32_t addr, uint32_t value) {
+  memsim_->host_cycles(DCR_ACCESS_CYCLES);
   // The carve-out sits past the KMU state range; the KMU stamps it on every
   // CTA message and every core latches it.
   if (addr == VX_DCR_KMU_SMEM_CONFIG) {
@@ -491,6 +495,7 @@ int ProcessorImpl::dcr_write(uint32_t addr, uint32_t value) {
 }
 
 int ProcessorImpl::dcr_read(uint32_t addr, uint32_t tag, uint32_t* value) {
+  memsim_->host_cycles(DCR_ACCESS_CYCLES);
   if (addr == VX_DCR_BASE_CACHE_FLUSH) {
     // Drain dirty cache lines to DRAM before the host reads back results.
     // After flush_caches() returns every dirty line has reached memsim_'s

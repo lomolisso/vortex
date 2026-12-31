@@ -237,12 +237,14 @@ bool launch(vx_device_h dev, vx_queue_h q, vx_module_h mod, const char* kname, c
   run.comps.assign((size_t)run.blocks * run.k * arg.rounds, 0);
   run.words.assign((size_t)run.blocks * NUM_OBJS, ~uint64_t(0));
   std::vector<uint64_t> glob(stride ? (size_t)run.blocks * 2 * stride : 1, 0);
+  std::vector<uint32_t> meet(2 * MEET_STRIDE, 0);
 
   vx_buffer_h rec_buf  = upload(dev, q, run.recs, &arg.rec_addr);
   vx_buffer_h err_buf  = upload(dev, q, run.errs, &arg.err_addr);
   vx_buffer_h comp_buf = upload(dev, q, run.comps, &arg.comp_addr);
   vx_buffer_h word_buf = upload(dev, q, run.words, &arg.word_addr);
   vx_buffer_h glob_buf = upload(dev, q, glob, &arg.glob_addr);
+  vx_buffer_h meet_buf = upload(dev, q, meet, &arg.meet_addr);
   arg.k = run.k;
   arg.stride = stride;
 
@@ -271,6 +273,9 @@ bool launch(vx_device_h dev, vx_queue_h q, vx_module_h mod, const char* kname, c
                 (unsigned long)caps.lmem_size);
     return false;
   }
+  // The warps can only meet if every block of the launch runs at once.
+  const uint64_t per_core = std::min(caps.num_warps / run.w, caps.lmem_size / li.lmem_size);
+  arg.warps = run.blocks <= per_core * caps.num_cores ? run.blocks * run.w : 0;
   vx_event_h launch_ev = nullptr;
   const vx_result_t r = vx_enqueue_launch(q, &li, 0, nullptr, &launch_ev);
   if (r != VX_SUCCESS) {
@@ -287,6 +292,7 @@ bool launch(vx_device_h dev, vx_queue_h q, vx_module_h mod, const char* kname, c
   }
   vx_event_release(launch_ev);
   vx_kernel_release(kernel);
+  vx_buffer_release(meet_buf);
   vx_buffer_release(glob_buf);
   vx_buffer_release(word_buf);
   vx_buffer_release(comp_buf);

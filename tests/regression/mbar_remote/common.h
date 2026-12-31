@@ -17,6 +17,7 @@ typedef struct {
   uint64_t comp_addr;   // uint32 per block, rank and phase: the block's ops that completed that rank's FULL phase
   uint64_t word_addr;   // uint64: the NUM_OBJS final object words of each block
   uint64_t glob_addr;   // global: per block two buffers of `stride` doublewords
+  uint64_t meet_addr;   // two uint32 counts, MEET_STRIDE apart: warps that reached the first and the end of the last phase
   uint32_t mode;
   uint32_t k;
   uint32_t rounds;      // phases
@@ -29,6 +30,7 @@ typedef struct {
   uint32_t parity;      // data: a fixed schedule with an exact instruction count
   uint32_t iters;       // cost: measurements of each kind
   uint32_t stores;      // cost: window stores in front of each arrive
+  uint32_t warps;       // all, data, tx, self: warps of the launch, 0 if they do not all run at once
 } rem_arg_t;
 
 #define REC_BLOCK  0   // blockIdx.x
@@ -79,6 +81,8 @@ typedef struct {
 
 #define TX_CHUNK   8          // tx: rank q's thread i completes TX_CHUNK * (1 + q * N + i) bytes
 #define TX_EXTRA   24         // tx: bytes the peer expects and the owner completes on odd phases
+
+#define MEET_STRIDE 64        // uint32: the two counts of meet_all lie in different cache lines
 
 // Polls before a thread gives a wait up.
 #define TRY_LIMIT  (1u << 12)

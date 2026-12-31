@@ -188,6 +188,26 @@ INL void meet(const Ctx& x, bool fenced) {
   }
 }
 
+// Every warp of the launch meets, by a count in global memory. A memory fence
+// holds the loads and stores of its whole core until every miss of the core is
+// answered, and the wake-up check counts that against a warp that has just been
+// woken. So no block runs a phase while another still has the fences of its
+// start ahead or already those of its end.
+INL void meet_all(Ctx& x, const rem_arg_t* arg, uint32_t which) {
+  if (x.lane != 0 || arg->warps == 0)
+    return;
+  auto count = reinterpret_cast<uint32_t*>(arg->meet_addr) + which * MEET_STRIDE;
+  uint32_t n = __atomic_fetch_add(count, 1u, __ATOMIC_RELAXED) + 1;
+  for (uint32_t i = 0; n < arg->warps; ++i) {
+    if (i >= POLL_LIMIT) {
+      x.fail(0, CHK_WAIT);
+      return;
+    }
+    idle(64);
+    n = __atomic_fetch_add(count, 0u, __ATOMIC_RELAXED);
+  }
+}
+
 // Every block meets, then thread 0 copies the objects out.
 INL void finish(Ctx& x, const rem_arg_t* arg, bool fenced = true) {
   meet(x, fenced);
@@ -233,6 +253,7 @@ __kernel void all_k(rem_arg_t* __UNIFORM__ arg) {
   const uint32_t count = x.k * x.nthreads;
   init_objs(x, OBJ_FULL, 2, count);
   x.cl.sync();
+  meet_all(x, arg, 0);
   for (uint32_t p = 0; p < x.R; ++p) {
     const uint32_t s = p & 1, n = p >> 1;
     const uint32_t L = p % x.k;
@@ -255,6 +276,7 @@ __kernel void all_k(rem_arg_t* __UNIFORM__ arg) {
     }
     wait_own(x, x.lm + OBJ_FULL + s, n, p);
   }
+  meet_all(x, arg, 1);
   finish(x, arg);
 }
 
@@ -274,6 +296,7 @@ __kernel void data_k(rem_arg_t* __UNIFORM__ arg) {
   const uint32_t E = arg->elems;
   init_objs(x, OBJ_FULL, 4, count);
   x.cl.sync();
+  meet_all(x, arg, 0);
   const uint32_t next = (x.rank + 1) % x.k;
   const uint32_t prev = (x.rank + x.k - 1) % x.k;
   for (uint32_t p = 0; p < x.R; ++p) {
@@ -309,6 +332,7 @@ __kernel void data_k(rem_arg_t* __UNIFORM__ arg) {
     old = vx_mbar_arrive(x.peer(x.lm + OBJ_EMPTY + s, prev), 1);
     x.check_word(old, n, count, 0, 0, p);
   }
+  meet_all(x, arg, 1);
   finish(x, arg);
 }
 
@@ -526,6 +550,7 @@ __kernel void tx_k(rem_arg_t* __UNIFORM__ arg) {
   t.all_bytes = TX_CHUNK * t.count * (t.count + 1) / 2;
   init_objs(x, OBJ_FULL, 2, t.count);
   x.cl.sync();
+  meet_all(x, arg, 0);
   const uint32_t mine = TX_CHUNK * (1 + x.rank * x.nthreads + x.tid);
   auto done = reinterpret_cast<uint32_t*>(x.lm + LM_DONE);
   for (uint32_t p = 0; p < x.R; ++p) {
@@ -561,6 +586,7 @@ __kernel void tx_k(rem_arg_t* __UNIFORM__ arg) {
       *x.vpeer(x.lm + LM_FLAG, (x.rank + 1) % x.k) = p + 1;
     wait_own(x, x.lm + OBJ_FULL + t.s, t.n, p);
   }
+  meet_all(x, arg, 1);
   finish(x, arg);
 }
 
