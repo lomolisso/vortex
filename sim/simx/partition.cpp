@@ -85,8 +85,15 @@ const Ltc::Ptr& Partition::ltc_of(uint32_t s) const {
 SimChannel<MemReq>& Partition::mem_req_out(uint32_t s) { return slices_.at(s)->MemReqOut; }
 SimChannel<MemRsp>& Partition::mem_rsp_in(uint32_t s) { return slices_.at(s)->MemRspIn; }
 
-SimChannel<l2_ports::MemReq>& Partition::hub_req_out(uint32_t s) { return this->ltc_of(s)->hub_req_out.at(s % VX_CFG_SLICES_PER_LTC); }
-SimChannel<l2_ports::MemRsp>& Partition::hub_rsp_in(uint32_t s) { return this->ltc_of(s)->hub_rsp_in.at(s % VX_CFG_SLICES_PER_LTC); }
+Mp::HubTx& Partition::hub_req_end(uint32_t s) const {
+  constexpr uint32_t n = VX_CFG_LTCS_PER_MP * VX_CFG_SLICES_PER_LTC;
+  return this->mp(s / n).hub_req_end(s % n);
+}
+
+Mp::HubRx& Partition::hub_rsp_end(uint32_t s) const {
+  constexpr uint32_t n = VX_CFG_LTCS_PER_MP * VX_CFG_SLICES_PER_LTC;
+  return this->mp(s / n).hub_rsp_end(s % n);
+}
 
 SimChannel<PartPort::Beat>& Partition::link_out(uint32_t s, uint32_t k) { return slices_.at(s)->LinkOut.at(k); }
 SimChannel<PartPort::Beat>& Partition::link_in(uint32_t s, uint32_t k) { return slices_.at(s)->LinkIn.at(k); }

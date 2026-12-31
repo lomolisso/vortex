@@ -2357,7 +2357,11 @@ package VX_gpu_pkg;
     localparam L3_MEM_PORTS         = `VX_CFG_L3_MEM_PORTS;
 
     // Core request tag bits
+`ifdef VX_CFG_NOC_XBAR_ENABLE
+    localparam L3_TAG_WIDTH	        = L2_MEM_TAG_WIDTH + 1;  // the hub shares a port with a slice
+`else
     localparam L3_TAG_WIDTH	        = L2_MEM_TAG_WIDTH;
+`endif
 
     // Memory request data bits (mem transacts in sectors)
     localparam L3_MEM_DATA_WIDTH	= (L3_SECTOR_SIZE * 8);

@@ -24,6 +24,7 @@
 #include <vx_hash.h>
 #include "cache.h"
 #include "ltc_lane.h"
+#include "mem_packet.h"
 #include "noc_adapter.h"
 
 namespace vortex {
@@ -156,8 +157,12 @@ protected:
         RspOut.send(LinkFlit<NocRspPkt>{pkt, 0, 1}, 0);
       }
     }
-    if (out.dram_req_valid && in.dram_req_ready)
-      MemReqOut.send(this->mem_req(out.dram_req), 0);
+    if (out.dram_req_valid && in.dram_req_ready) {
+      // The memory below the L2 works on places, the slice and the hub on addresses.
+      MemReq req = to_mem_req(out.dram_req);
+      req.addr = vx_hash_place(req.addr);
+      MemReqOut.send(req, 0);
+    }
     if (out.dram_rsp_ready)
       MemRspIn.pop();
     if (out.hub_req_valid && in.hub_req_ready)
@@ -233,21 +238,6 @@ private:
     f.head = f.tail = true;
     f.trace = FLUSH_TRACE;
     return f;
-  }
-
-  // The memory below the L2 works on places, the slice and the hub on addresses.
-  static MemReq mem_req(const MemBusReq& r) {
-    MemReq req(r.write ? MemOp::ST : MemOp::LD, vx_hash_place(r.addr));
-    req.tag      = r.tag;
-    req.uuid     = r.trace;
-    req.flags.io = r.io;
-    if (r.write) {
-      req.data = make_mem_block();
-      std::copy_n(r.data.begin(), VX_CFG_MEM_BLOCK_SIZE, req.data->begin());
-      for (uint32_t b = 0; b < VX_CFG_MEM_BLOCK_SIZE; ++b)
-        req.byteen |= uint64_t(r.bytes[b]) << b;
-    }
-    return req;
   }
 
   packet_ref::Shape shape_;

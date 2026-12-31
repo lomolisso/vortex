@@ -749,6 +749,11 @@ VX_CFG_NOC_STAGES_LANE  = 3
 VX_CFG_NOC_STAGES_SLICE = 0
 # Fences and flushes of one SM that may wait for their slices at a time (VX_noc_fence_join).
 VX_CFG_NOC_FENCES = 4
+# The lanes between a slice and the hub (VX_hub), for system memory and I/O: phits per flit, flops each way. The hub starts a
+# request only if it has room for all its answers, of VX_CFG_NOC_HUB_ROOM memory blocks or write acknowledgements.
+VX_CFG_NOC_HUB_SER    = 4
+VX_CFG_NOC_HUB_STAGES = 3
+VX_CFG_NOC_HUB_ROOM   = 16
 
 [[check]]
 NOC_XBAR_L2 = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or ($VX_CFG_L2_ENABLED == 1 and $VX_CFG_L3_ENABLED == 0)", "the crossbars lead to an L2 that is the last level (VX_CFG_L2_ENABLE, no VX_CFG_L3_ENABLE)"]
@@ -761,6 +766,7 @@ NOC_XBAR_REPLY_PLACES = ["expr: $VX_CFG_NOC_REPLY_PLACES == 0 or $VX_CFG_NOC_REP
 NOC_XBAR_MULTICAST = ["expr: $VX_CFG_NOC_MULTICAST == 0 or $VX_CFG_NOC_REPLY_PLACES != 0", "pushes to several SMs (VX_CFG_NOC_MULTICAST) need counted places for replies (VX_CFG_NOC_REPLY_PLACES)"]
 NOC_XBAR_EGRESS = ["expr: is_pow2($VX_CFG_NOC_EGRESS_BLOCKS) and $VX_CFG_NOC_EGRESS_BLOCKS <= $VX_CFG_SMS_PER_CPC", "VX_CFG_NOC_EGRESS_BLOCKS must be a power of two of at most the SMs of a CPC"]
 NOC_XBAR_STAGES = ["expr: $VX_CFG_NOC_STAGES_LANE % $VX_CFG_NOC_LINK_CLK_MUL == 0", "the flops of a lane (VX_CFG_NOC_STAGES_LANE) must take whole core cycles: a multiple of VX_CFG_NOC_LINK_CLK_MUL"]
+NOC_HUB_ROOM = ["expr: is_pow2($VX_CFG_NOC_HUB_ROOM) and $VX_CFG_NOC_HUB_ROOM * $VX_CFG_L2_SLICE_MEM_BYTES >= 128", "VX_CFG_NOC_HUB_ROOM must be a power of two and hold the answers for one line"]
 NOC_XBAR_FENCES = ["expr: $VX_CFG_NOC_FENCES >= 2 and is_pow2($VX_CFG_NOC_FENCES)", "VX_CFG_NOC_FENCES must be a power of two >= 2"]
 
 [partlink]

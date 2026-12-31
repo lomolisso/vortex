@@ -26,8 +26,8 @@
 //                                          // bytes dropped because ring full)
 //
 // On a full ring (wr - rd == RING) the byte is DROPPED and lost[slot] is
-// atomically incremented; vx_putchar NEVER blocks. The host drains the ring
-// in its CP launch-wait poll (and post-launch), and surfaces lost[] as
+// incremented; vx_putchar NEVER blocks. The host drains the ring
+// after the launch, and surfaces lost[] as
 // "[#N: lost K bytes]" alongside the drained text. Matches CUDA / HIP
 // printf semantics — bounded buffer, lossy, with an overflow indicator;
 // fixes the producer/consumer deadlock that bit the legacy spin-on-full
@@ -65,12 +65,15 @@ vx_putchar:                                     // a0 = character
     sw    t5, 0(t3)                             // publish wr+1
     ret
 .Lvx_putchar_drop:
-    // Ring full: drop the byte, atomically bump lost[slot] so the host
-    // can surface "[#N: lost K bytes]" on the next drain. Atomic because
-    // multiple harts can share a slot when total_harts > SLOTS.
+    // Ring full: drop the byte and count it in lost[slot], which the host
+    // shows as "[#N: lost K bytes]". The console lies in uncached I/O memory,
+    // which takes only reads and writes: an amoadd.w would never be done.
+    // So harts that share a slot (total_harts > SLOTS) may lose counts, as
+    // they may already overwrite each other's characters.
     li    a1, (VX_MEM_IO_COUT_SLOTS*8 + VX_MEM_IO_COUT_SLOTS*VX_MEM_IO_COUT_RING)
     add   a1, a1, t1                            // a1 = &lost[0]
     add   a1, a1, t2                            // + slot*4 = &lost[slot]
-    li    a2, 1
-    amoadd.w zero, a2, (a1)                     // lost[slot] += 1
+    lw    a2, 0(a1)
+    addi  a2, a2, 1
+    sw    a2, 0(a1)                             // lost[slot] += 1
     ret

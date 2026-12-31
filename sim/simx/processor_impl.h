@@ -110,6 +110,9 @@ private:
   std::vector<Partition::Ptr> partitions_;
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   Hub::Ptr hub_;
+  // The first slice's memory port, which the hub uses too.
+  TxArbiter<MemReq>::Ptr port0_arb_;
+  MemRspSplit::Ptr port0_split_;
 #endif
   std::vector<Cluster::Ptr> clusters_;
   mutable uint32_t last_running_ = 0;

@@ -17,6 +17,7 @@
 #ifdef VX_CFG_NOC_XBAR_ENABLE
 #include "l2_slice_unit.h"
 #include "noc_lanes.h"
+#include "hub.h"
 #endif
 
 using namespace vortex;
@@ -40,12 +41,30 @@ Mp::Mp(const SimContext& ctx, const char* name, uint32_t partition_id, uint32_t 
     noc_join_dest(*requests_, s, *rx.back());
   }
 
+  const uint32_t slices = VX_CFG_LTCS_PER_MP * VX_CFG_SLICES_PER_LTC;
+  for (uint32_t s = 0; s < slices; ++s)
+    hub_rx_.push_back(HubRx::Create((prefix + "hub-rx" + std::to_string(s)).c_str(), HubLane::rsp()));
+
   // The slices tick between the two directions.
   char sname[100];
   for (uint32_t i = 0; i < VX_CFG_LTCS_PER_MP; ++i) {
     const uint32_t id = mp_id * VX_CFG_LTCS_PER_MP + i;
     snprintf(sname, 100, "partition%d-ltc%d", partition_id, id);
     ltcs_.push_back(Ltc::Create(sname, partition_id, id, req.link(2).credits[0]));
+  }
+
+  // To the hub, a packet's flits are numbered as they leave.
+  hub_seq_.resize(slices);
+  for (uint32_t s = 0; s < slices; ++s) {
+    auto& ltc = ltcs_.at(s / VX_CFG_SLICES_PER_LTC);
+    const uint32_t i = s % VX_CFG_SLICES_PER_LTC;
+    hub_tx_.push_back(HubTx::Create((prefix + "hub-tx" + std::to_string(s)).c_str(), HubLane::req()));
+    ltc->hub_req_out.at(i).bind(&hub_tx_.back()->In.at(0), [this, s](const l2_ports::MemReq& f) {
+      auto& seq = hub_seq_.at(s);
+      seq = f.head ? 0 : seq + 1;
+      return HubReqFlit{std::make_shared<l2_ports::MemReq>(f), seq, f.tail ? seq + 1 : HubLane::BLOCKS};
+    });
+    hub_rx_.at(s)->Out.at(0).bind(&ltc->hub_rsp_in.at(i), [](const HubRspFlit& f) { return *f.pkt; });
   }
 
   std::vector<LinkTx<NocRspPkt>::Ptr> tx;

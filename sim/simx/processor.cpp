@@ -80,6 +80,11 @@ ProcessorImpl::ProcessorImpl()
   // Created ahead of the clusters so it ticks before their launch lanes, as the gang unit it replaces did.
   admit_ = AdmitUnit::Create("cta-admit", dlmem_cfg());
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  // It ticks ahead of both sides, so that an answer loses no cycle.
+  port0_split_ = MemRspSplit::Create("port0-rsp");
+#endif
+
   // create the partitions, each with its clusters (GPCs)
   for (uint32_t p = 0; p < VX_CFG_NUM_PARTITIONS; ++p) {
     snprintf(sname, 100, "partition%d", p);
@@ -91,6 +96,7 @@ ProcessorImpl::ProcessorImpl()
 
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   hub_ = Hub::Create("hub", VX_CFG_NUM_SLICES);
+  port0_arb_ = TxArbiter<MemReq>::Create("port0-req", ArbiterType::RoundRobin, 2, 1);
 #endif
 
   // Launch bus: a registered, credit-gated lane from the KMU to the chip's
@@ -200,10 +206,27 @@ ProcessorImpl::ProcessorImpl()
   // The slices are outside of the GPCs: the crossbars' links are the crossing.
   for (uint32_t s = 0; s < VX_CFG_NUM_SLICES; ++s) {
     const uint32_t n = VX_CFG_NUM_SLICES / VX_CFG_NUM_PARTITIONS;
-    partitions_.at(s / n)->mem_req_out(s % n).bind(&l3cache_->core_req_in.at(s));
-    l3cache_->core_rsp_out.at(s).bind(&partitions_.at(s / n)->mem_rsp_in(s % n));
-    partitions_.at(s / n)->hub_req_out(s % n).bind(&hub_->req_in.at(s));
-    hub_->rsp_out.at(s).bind(&partitions_.at(s / n)->hub_rsp_in(s % n));
+    auto& partition = *partitions_.at(s / n);
+    // The hub's requests leave the chip on the first slice's memory port.
+    if (s == 0) {
+      partition.mem_req_out(0).bind(&port0_arb_->Inputs.at(0));
+      bind_placed(hub_->mem_req_out(), &port0_arb_->Inputs.at(1));
+      port0_arb_->Outputs.at(0).bind(&l3cache_->core_req_in.at(0), [](const TxArbiter<MemReq>::RspType& r) {
+        MemReq req(r.data);
+        req.tag = (req.tag << 1) | r.input;
+        return req;
+      });
+      l3cache_->core_rsp_out.at(0).bind(&port0_split_->In);
+      port0_split_->Out.at(0).bind(&partition.mem_rsp_in(0));
+      port0_split_->Out.at(1).bind(&hub_->mem_rsp_in());
+    } else {
+      partition.mem_req_out(s % n).bind(&l3cache_->core_req_in.at(s));
+      l3cache_->core_rsp_out.at(s).bind(&partition.mem_rsp_in(s % n));
+    }
+    partition.hub_req_end(s % n).WireOut.bind(&hub_->req_end(s).WireIn);
+    hub_->req_end(s).CreditOut.bind(&partition.hub_req_end(s % n).CreditIn);
+    hub_->rsp_end(s).WireOut.bind(&partition.hub_rsp_end(s % n).WireIn);
+    partition.hub_rsp_end(s % n).CreditOut.bind(&hub_->rsp_end(s).CreditIn);
     for (uint32_t k = 0; k < Partition::topology().links(); ++k) {
       auto far = Partition::topology().far(s / n, k);
       partitions_.at(s / n)->link_out(s % n, k).bind(&partitions_.at(far.part)->link_in(s % n, far.link));
@@ -566,6 +589,7 @@ bool ProcessorImpl::fabric_idle() const {
   for (auto& partition : partitions_) {
     if (partition->busy()) return false;
   }
+  if (hub_->busy()) return false;
 #endif
   return SimPlatform::instance().idle();
 }

@@ -425,6 +425,91 @@ tests:
     shape: {l2cache: true}
     args: "-n8 -l2"
     touches: *xbar4_touches
+  # I/O addresses over the hub, from all SMs: every size and offset, byte for byte.
+  - id: xbar-4sm-io_addr
+    app: io_addr
+    drivers: [simx, rtlsim]
+    configs+: *xbar4
+    shape: {l2cache: true}
+    args: "-b"
+    touches: *xbar4_touches
+  # The console drops and counts what a full ring cannot take. Every hart has a
+  # ring of its own here and fills it, so LOST is exact: the bytes of all lines
+  # (22 and the digits of the task, no byte for a value of 0) less 512 per hart.
+  - id: console-full
+    via: script
+    driver: rtlsim
+    tier: nightly
+    configs+: "-DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16"
+    env: {LOST: "2703"}
+    touches: &console_touches [sw/kernel/src, sw/runtime/common/device.cpp, tests/regression/printf]
+    run: &console_full_run |
+      set -u
+      tmp=$(mktemp -d); fail=0
+      for drv in simx rtlsim; do
+        ./ci/blackbox.sh --driver=$drv --app=printf --l2cache --args="-n24" > "$tmp/run.log" 2>&1 \
+          || { echo "FAIL: printf on $drv"; tail -n 20 "$tmp/run.log"; fail=1; }
+        lost=$(grep -a -o 'lost [0-9]* bytes' "$tmp/run.log" | awk '{n += $2} END {print n + 0}')
+        echo "$drv: $lost bytes lost"
+        [ "$lost" -eq "$LOST" ] || { echo "FAIL: not $LOST bytes lost on $drv"; fail=1; }
+      done
+      rm -rf "$tmp"
+      exit $fail
+  # 256 harts share the 64 rings and fill them.
+  - id: console-16sm
+    app: printf
+    drivers: [simx]
+    tier: nightly
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4"
+    shape: {l2cache: true}
+    args: "-n4"
+    touches: *console_touches
+  # The same over the crossbars, where the console's requests go through the hub.
+  - id: console-full-xbar
+    via: script
+    driver: rtlsim
+    tier: nightly
+    configs+: "-DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16"
+    env: {LOST: "2703"}
+    touches: &console_xbar_touches [sw/kernel/src, sw/runtime/common/device.cpp, tests/regression/printf, hw/rtl/VX_hub.sv,
+              hw/rtl/Vortex.sv, hw/rtl/noc, hw/rtl/l2, hw/rtl/hash, sw/common/vx_hash.h, sim/simx/hub.cpp, sim/simx/mp.cpp,
+              sim/simx/ltc.cpp, sim/simx/processor.cpp, sim/simx/mem]
+    run: *console_full_run
+  # 64 harts of two SMs, a ring each, none full: every byte must be there, in its
+  # place, when the launch ends.
+  - id: console-lines-xbar
+    via: script
+    driver: rtlsim
+    tier: nightly
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16"
+    touches: *console_xbar_touches
+    run: &console_lines_run |
+      set -u
+      vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
+      tmp=$(mktemp -d); fail=0
+      for drv in simx rtlsim; do
+        ./ci/blackbox.sh --driver=$drv --app=printf --l2cache --args="-n8" > "$tmp/run.log" 2>&1 \
+          || { echo "FAIL: printf on $drv"; tail -n 20 "$tmp/run.log"; fail=1; }
+        python3 "$vh/tests/regression/printf/check_lines.py" "$tmp/run.log" 512 || { echo "FAIL: console on $drv"; fail=1; }
+      done
+      rm -rf "$tmp"
+      exit $fail
+  # The same with the lines spread by a hash: the host reads each ring at its plain address.
+  - id: console-lines-xbar-hash
+    via: script
+    driver: rtlsim
+    tier: nightly
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16 -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2"
+    touches: *console_xbar_touches
+    run: *console_lines_run
+  - id: console-16sm-xbar
+    app: printf
+    drivers: [simx]
+    tier: nightly
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_TPCS_PER_CPC=4 -DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4 -DVX_CFG_NOC_XBAR_ENABLE"
+    shape: {l2cache: true}
+    args: "-n4"
+    touches: *console_xbar_touches
   # The same on slices of 16 lines, so that every line is evicted many times, and
   # three launches: the host clears the data in between, and nothing that the L2
   # holds from the launch before may come back.
@@ -451,6 +536,14 @@ tests:
     configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2"
     shape: {l2cache: true}
     args: "-n8"
+    touches: *xbar4_hash_touches
+  # The hub's requests join the memory path behind the slices: they need their place too.
+  - id: xbar-4sm-io_addr-hash
+    app: io_addr
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_HASH_HOME=2 -DVX_CFG_HASH_SLICE=2"
+    shape: {l2cache: true}
+    args: "-b"
     touches: *xbar4_hash_touches
   # Every level of the GPU is a module in the RTL and an object in SimX: both
   # print a line per instance (HIER_TABLE) with its index, its parent and its

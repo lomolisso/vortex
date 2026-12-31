@@ -14,13 +14,11 @@
 `include "VX_define.vh"
 
 // One memory partition (MP): the switches between the lanes of the CPCs and its
-// slices, and its LTCs (VX_ltc). The slices' lanes to the hub pass through.
+// slices, its LTCs (VX_ltc) and the slices' ends of the lanes to the hub.
 module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter PARTITION_ID  = 0,
     parameter MP_ID         = 0,     // in the partition
-    parameter HUB_REQ_DATAW = 1,
-    parameter HUB_RSP_DATAW = 1,
     parameter NUM_SLICES    = SLICES_PER_MP
 ) (
     input  wire                 clk,
@@ -36,15 +34,11 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     output VX_part_pkg::part_wires_t [NUM_SLICES-1:0][VX_part_pkg::PART_LINKS-1:0] link_out,
     input  VX_part_pkg::part_wires_t [NUM_SLICES-1:0][VX_part_pkg::PART_LINKS-1:0] link_in,
 
-    // System memory and I/O, one lane per slice in each direction.
-    output wire [NUM_SLICES-1:0] hub_req_valid,
-    output wire [NUM_SLICES-1:0] hub_req_head,
-    output wire [NUM_SLICES-1:0] hub_req_tail,
-    output wire [NUM_SLICES-1:0][HUB_REQ_DATAW-1:0] hub_req_data,
-    input  wire [NUM_SLICES-1:0] hub_req_ready,
-    input  wire [NUM_SLICES-1:0] hub_rsp_valid,
-    input  wire [NUM_SLICES-1:0][HUB_RSP_DATAW-1:0] hub_rsp_data,
-    output wire [NUM_SLICES-1:0] hub_rsp_ready,
+    // The lanes to the hub at chip level, for system memory and I/O.
+    output VX_hub_pkg::req_lane_t [NUM_SLICES-1:0] hub_req,
+    input  wire [NUM_SLICES-1:0]         hub_req_credit,
+    input  VX_hub_pkg::rsp_lane_t [NUM_SLICES-1:0] hub_rsp,
+    output wire [NUM_SLICES-1:0]         hub_rsp_credit,
 
 `ifdef PERF_ENABLE
     output cache_perf_t [NUM_SLICES-1:0] slice_perf,
@@ -185,6 +179,32 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
         .busy            (busy)
     );
 
+    wire [NUM_SLICES-1:0] hub_req_valid, hub_req_head, hub_req_tail, hub_req_ready;
+    VX_l2_pkg::l2_mem_req_t [NUM_SLICES-1:0] hub_req_data;
+    wire [NUM_SLICES-1:0] hub_rsp_valid, hub_rsp_ready;
+    VX_l2_pkg::l2_mem_rsp_t [NUM_SLICES-1:0] hub_rsp_data;
+
+    for (genvar s = 0; s < NUM_SLICES; ++s) begin : g_hub_ports
+        VX_hub_port #(
+            .INSTANCE_ID (`SFORMATF(("%s-l2s%0d", INSTANCE_ID, MP_ID * NUM_SLICES + s)))
+        ) hub_port (
+            .clk             (clk),
+            .reset           (reset),
+            .req_valid       (hub_req_valid[s]),
+            .req_head        (hub_req_head[s]),
+            .req_tail        (hub_req_tail[s]),
+            .req_data        (hub_req_data[s]),
+            .req_ready       (hub_req_ready[s]),
+            .rsp_valid       (hub_rsp_valid[s]),
+            .rsp_data        (hub_rsp_data[s]),
+            .rsp_ready       (hub_rsp_ready[s]),
+            .lane_req        (hub_req[s]),
+            .lane_req_credit (hub_req_credit[s]),
+            .lane_rsp        (hub_rsp[s]),
+            .lane_rsp_credit (hub_rsp_credit[s])
+        );
+    end
+
     for (genvar i = 0; i < LTCS_PER_MP; ++i) begin : g_ltcs
         // sv2v cannot resolve a slice of a port array as a modport binding.
         VX_mem_bus_if #(
@@ -199,9 +219,7 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
         VX_ltc #(
             .INSTANCE_ID   (INSTANCE_ID),
             .PARTITION_ID  (PARTITION_ID),
-            .LTC_ID        (MP_ID * LTCS_PER_MP + i),
-            .HUB_REQ_DATAW (HUB_REQ_DATAW),
-            .HUB_RSP_DATAW (HUB_RSP_DATAW)
+            .LTC_ID        (MP_ID * LTCS_PER_MP + i)
         ) ltc (
             .clk              (clk),
             .reset            (reset),

@@ -51,9 +51,9 @@ public:
   SimChannel<MemReq>& mem_req_out(uint32_t s);
   SimChannel<MemRsp>& mem_rsp_in(uint32_t s);
 
-  // The lanes of slice s to the hub.
-  SimChannel<l2_ports::MemReq>& hub_req_out(uint32_t s);
-  SimChannel<l2_ports::MemRsp>& hub_rsp_in(uint32_t s);
+  // The ends of slice s's lanes to the hub.
+  Mp::HubTx& hub_req_end(uint32_t s) const;
+  Mp::HubRx& hub_rsp_end(uint32_t s) const;
 
   // The ends of link k of slice s; the far one is topology().far()'s.
   SimChannel<PartPort::Beat>& link_out(uint32_t s, uint32_t k);

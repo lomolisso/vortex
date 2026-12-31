@@ -421,30 +421,78 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
     );
 
 `ifdef VX_CFG_NOC_XBAR_ENABLE
-    // A slice's request to system memory or I/O is its packet to memory.
-    localparam HUB_REQ_DATAW = $bits(VX_l2_pkg::l2_mem_req_t);
-    localparam HUB_RSP_DATAW = $bits(VX_l2_pkg::l2_mem_rsp_t);
+    VX_mem_bus_if #(
+        .DATA_SIZE (L2_SECTOR_SIZE),
+        .TAG_WIDTH (L2_MEM_TAG_WIDTH)
+    ) slice_mem_bus_if[L3_NUM_REQS]();
 
-    wire [`VX_CFG_NUM_SLICES-1:0] hub_req_valid, hub_req_head, hub_req_tail, hub_req_ready;
-    wire [`VX_CFG_NUM_SLICES-1:0][HUB_REQ_DATAW-1:0] hub_req_data;
-    wire [`VX_CFG_NUM_SLICES-1:0] hub_rsp_valid, hub_rsp_ready;
-    wire [`VX_CFG_NUM_SLICES-1:0][HUB_RSP_DATAW-1:0] hub_rsp_data;
+    for (genvar i = 1; i < L3_NUM_REQS; ++i) begin : g_slice_mem_bus
+        `ASSIGN_VX_MEM_BUS_IF_EX (per_cluster_mem_bus_if[i], slice_mem_bus_if[i], L3_TAG_WIDTH, L2_MEM_TAG_WIDTH, UUID_WIDTH);
+    end
+
+    // System memory and I/O: the lanes of all slices end in the hub, and its
+    // requests leave the chip on the first slice's memory port.
+    VX_hub_pkg::req_lane_t [`VX_CFG_NUM_SLICES-1:0] hub_near_req, hub_far_req;
+    VX_hub_pkg::rsp_lane_t [`VX_CFG_NUM_SLICES-1:0] hub_near_rsp, hub_far_rsp;
+    wire [`VX_CFG_NUM_SLICES-1:0] hub_near_req_credit, hub_far_req_credit;
+    wire [`VX_CFG_NUM_SLICES-1:0] hub_near_rsp_credit, hub_far_rsp_credit;
+
+    VX_hub_lanes #(
+        .NUM_LANES (`VX_CFG_NUM_SLICES)
+    ) hub_lanes (
+        .clk             (clk),
+        .reset           (reset),
+        .near_req        (hub_near_req),
+        .near_req_credit (hub_near_req_credit),
+        .near_rsp        (hub_near_rsp),
+        .near_rsp_credit (hub_near_rsp_credit),
+        .far_req         (hub_far_req),
+        .far_req_credit  (hub_far_req_credit),
+        .far_rsp         (hub_far_rsp),
+        .far_rsp_credit  (hub_far_rsp_credit)
+    );
+
+    VX_mem_bus_if #(
+        .DATA_SIZE (L2_SECTOR_SIZE),
+        .TAG_WIDTH (L2_MEM_TAG_WIDTH)
+    ) port0_in_if[2]();
+
+    VX_mem_bus_if #(
+        .DATA_SIZE (L2_SECTOR_SIZE),
+        .TAG_WIDTH (L3_TAG_WIDTH)
+    ) port0_out_if[1]();
+
+    VX_mem_bus_if #(
+        .DATA_SIZE (L2_SECTOR_SIZE),
+        .TAG_WIDTH (L2_MEM_TAG_WIDTH)
+    ) hub_mem_bus_if();
+
+    `ASSIGN_VX_MEM_BUS_IF (port0_in_if[0], slice_mem_bus_if[0]);
+    `ASSIGN_VX_MEM_BUS_HASH_IF (port0_in_if[1], hub_mem_bus_if, L2_SECTOR_SIZE);
+    `ASSIGN_VX_MEM_BUS_IF (per_cluster_mem_bus_if[0], port0_out_if[0]);
 
     VX_hub #(
         .NUM_LANES (`VX_CFG_NUM_SLICES),
-        .REQ_DATAW (HUB_REQ_DATAW),
-        .RSP_DATAW (HUB_RSP_DATAW)
+        .TAG_WIDTH (L2_MEM_TAG_WIDTH)
     ) hub (
-        .clk       (clk),
-        .reset     (reset),
-        .req_valid (hub_req_valid),
-        .req_head  (hub_req_head),
-        .req_tail  (hub_req_tail),
-        .req_data  (hub_req_data),
-        .req_ready (hub_req_ready),
-        .rsp_valid (hub_rsp_valid),
-        .rsp_data  (hub_rsp_data),
-        .rsp_ready (hub_rsp_ready)
+        .clk             (clk),
+        .reset           (reset),
+        .lane_req        (hub_far_req),
+        .lane_req_credit (hub_far_req_credit),
+        .lane_rsp        (hub_far_rsp),
+        .lane_rsp_credit (hub_far_rsp_credit),
+        .mem_bus_if      (hub_mem_bus_if)
+    );
+
+    VX_mem_bus_arb #(
+        .NUM_INPUTS (2),
+        .DATA_SIZE  (L2_SECTOR_SIZE),
+        .TAG_WIDTH  (L2_MEM_TAG_WIDTH)
+    ) port0_arb (
+        .clk        (clk),
+        .reset      (reset),
+        .bus_in_if  (port0_in_if),
+        .bus_out_if (port0_out_if)
     );
 
     VX_part_pkg::part_wires_t [NUM_PARTITIONS-1:0][SLICES_PER_PARTITION-1:0][VX_part_pkg::PART_LINKS-1:0] link_out, link_in;
@@ -463,10 +511,6 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         localparam G0 = p * GPCS_PER_PARTITION;
 
         VX_partition #(
-        `ifdef VX_CFG_NOC_XBAR_ENABLE
-            .HUB_REQ_DATAW (HUB_REQ_DATAW),
-            .HUB_RSP_DATAW (HUB_RSP_DATAW),
-        `endif
             .PARTITION_ID (p)
         ) partition (
             `SCOPE_IO_BIND (scope_partition + p)
@@ -481,17 +525,13 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
             .dcr_bus_if         (per_cluster_dcr_bus_if[G0 +: GPCS_PER_PARTITION]),
 
         `ifdef VX_CFG_NOC_XBAR_ENABLE
-            .mem_bus_if         (per_cluster_mem_bus_if[p * (L3_NUM_REQS / NUM_PARTITIONS) +: L3_NUM_REQS / NUM_PARTITIONS]),
+            .mem_bus_if         (slice_mem_bus_if[p * (L3_NUM_REQS / NUM_PARTITIONS) +: L3_NUM_REQS / NUM_PARTITIONS]),
             .link_out           (link_out[p]),
             .link_in            (link_in[p]),
-            .hub_req_valid      (hub_req_valid[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_req_head       (hub_req_head[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_req_tail       (hub_req_tail[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_req_data       (hub_req_data[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_req_ready      (hub_req_ready[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_rsp_valid      (hub_rsp_valid[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_rsp_data       (hub_rsp_data[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
-            .hub_rsp_ready      (hub_rsp_ready[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_req             (hub_near_req[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_req_credit      (hub_near_req_credit[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_rsp             (hub_near_rsp[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
+            .hub_rsp_credit      (hub_near_rsp_credit[p * SLICES_PER_PARTITION +: SLICES_PER_PARTITION]),
         `else
             .mem_bus_if         (per_cluster_mem_bus_if[G0 * L2_MEM_PORTS +: GPCS_PER_PARTITION * L2_MEM_PORTS]),
         `endif

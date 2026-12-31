@@ -385,3 +385,16 @@ tests:
     configs+: "-DVX_CFG_L2_ENABLE"
     env: {DRIVER: rtlsim, APP: io_addr, ARGS: "-a", EXPECT: "an atomic reached the memory, which has no atomic unit"}
     run: *expect_fail_run
+  # Behind the crossbars an L2 slice refuses it, before it goes to the hub.
+  - id: x-io-address-xbar
+    via: script
+    driver: simx
+    configs+: "-DVX_CFG_L2_ENABLE -DVX_CFG_NOC_XBAR_ENABLE"
+    env: {DRIVER: simx, APP: io_addr, ARGS: "-a", EXPECT: "I/O takes reads and writes only"}
+    run: *expect_fail_run
+  - id: x-io-address-xbar
+    via: script
+    driver: rtlsim
+    configs+: "-DVX_CFG_L2_ENABLE -DVX_CFG_NOC_XBAR_ENABLE"
+    env: {DRIVER: rtlsim, APP: io_addr, ARGS: "-a", EXPECT: "I/O takes reads and writes only"}
+    run: *expect_fail_run

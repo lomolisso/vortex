@@ -19,8 +19,6 @@ module VX_l2_block import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter PARTITION_ID  = 0,
     parameter L2_BLOCK_ID   = 0,     // in the partition
-    parameter HUB_REQ_DATAW = 1,
-    parameter HUB_RSP_DATAW = 1,
     parameter NUM_SLICES    = SLICES_PER_L2_BLOCK
 ) (
     input  wire                 clk,
@@ -36,15 +34,11 @@ module VX_l2_block import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
     output VX_part_pkg::part_wires_t [NUM_SLICES-1:0][VX_part_pkg::PART_LINKS-1:0] link_out,
     input  VX_part_pkg::part_wires_t [NUM_SLICES-1:0][VX_part_pkg::PART_LINKS-1:0] link_in,
 
-    // System memory and I/O, one lane per slice in each direction.
-    output wire [NUM_SLICES-1:0] hub_req_valid,
-    output wire [NUM_SLICES-1:0] hub_req_head,
-    output wire [NUM_SLICES-1:0] hub_req_tail,
-    output wire [NUM_SLICES-1:0][HUB_REQ_DATAW-1:0] hub_req_data,
-    input  wire [NUM_SLICES-1:0] hub_req_ready,
-    input  wire [NUM_SLICES-1:0] hub_rsp_valid,
-    input  wire [NUM_SLICES-1:0][HUB_RSP_DATAW-1:0] hub_rsp_data,
-    output wire [NUM_SLICES-1:0] hub_rsp_ready,
+    // The lanes to the hub at chip level, for system memory and I/O.
+    output VX_hub_pkg::req_lane_t [NUM_SLICES-1:0] hub_req,
+    input  wire [NUM_SLICES-1:0]         hub_req_credit,
+    input  VX_hub_pkg::rsp_lane_t [NUM_SLICES-1:0] hub_rsp,
+    output wire [NUM_SLICES-1:0]         hub_rsp_credit,
 
 `ifdef PERF_ENABLE
     output cache_perf_t [NUM_SLICES-1:0] slice_perf,
@@ -75,9 +69,7 @@ module VX_l2_block import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
         VX_mp #(
             .INSTANCE_ID   (INSTANCE_ID),
             .PARTITION_ID  (PARTITION_ID),
-            .MP_ID         (L2_BLOCK_ID * MPS_PER_L2_BLOCK + i),
-            .HUB_REQ_DATAW (HUB_REQ_DATAW),
-            .HUB_RSP_DATAW (HUB_RSP_DATAW)
+            .MP_ID         (L2_BLOCK_ID * MPS_PER_L2_BLOCK + i)
         ) mp (
             .clk              (clk),
             .reset            (reset),
@@ -87,14 +79,10 @@ module VX_l2_block import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
             .lane_rsp_credit  (lane_rsp_credit[i]),
             .link_out         (link_out[i * SLICES_PER_MP +: SLICES_PER_MP]),
             .link_in          (link_in[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_req_valid    (hub_req_valid[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_req_head     (hub_req_head[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_req_tail     (hub_req_tail[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_req_data     (hub_req_data[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_req_ready    (hub_req_ready[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_rsp_valid    (hub_rsp_valid[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_rsp_data     (hub_rsp_data[i * SLICES_PER_MP +: SLICES_PER_MP]),
-            .hub_rsp_ready    (hub_rsp_ready[i * SLICES_PER_MP +: SLICES_PER_MP]),
+            .hub_req          (hub_req[i * SLICES_PER_MP +: SLICES_PER_MP]),
+            .hub_req_credit   (hub_req_credit[i * SLICES_PER_MP +: SLICES_PER_MP]),
+            .hub_rsp          (hub_rsp[i * SLICES_PER_MP +: SLICES_PER_MP]),
+            .hub_rsp_credit   (hub_rsp_credit[i * SLICES_PER_MP +: SLICES_PER_MP]),
         `ifdef PERF_ENABLE
             .slice_perf       (slice_perf[i * SLICES_PER_MP +: SLICES_PER_MP]),
         `endif

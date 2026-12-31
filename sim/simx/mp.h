@@ -24,10 +24,12 @@ namespace vortex {
 struct NocReqPkt;
 struct NocRspPkt;
 template <typename Pkt> class NocSwitch;
+template <typename Pkt> class LinkTx;
+template <typename Pkt> class LinkRx;
 #endif
 
 // One memory partition (MP): the switches between the lanes of the CPCs and its
-// slices, and its LTCs (hw/rtl/l2/VX_mp.sv).
+// slices, its LTCs and the slices' ends of the lanes to the hub (hw/rtl/l2/VX_mp.sv).
 class Mp : public SimObject<Mp> {
 public:
   // `mp_id` counts in the partition.
@@ -43,6 +45,13 @@ public:
   const std::shared_ptr<NocSwitch<NocReqPkt>>& requests() const { return requests_; }
   const std::shared_ptr<NocSwitch<NocRspPkt>>& replies() const { return replies_; }
 
+  using HubTx = LinkTx<l2_ports::MemReq>;
+  using HubRx = LinkRx<l2_ports::MemRsp>;
+
+  // The ends of slice s's lanes to the hub.
+  HubTx& hub_req_end(uint32_t s) const { return *hub_tx_.at(s); }
+  HubRx& hub_rsp_end(uint32_t s) const { return *hub_rx_.at(s); }
+
   // Flits inside a switch are in no channel.
   bool busy() const;
 #endif
@@ -53,6 +62,9 @@ private:
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   std::shared_ptr<NocSwitch<NocReqPkt>> requests_;
   std::shared_ptr<NocSwitch<NocRspPkt>> replies_;
+  std::vector<std::shared_ptr<HubTx>> hub_tx_;
+  std::vector<std::shared_ptr<HubRx>> hub_rx_;
+  std::vector<uint32_t> hub_seq_;
 #endif
 
   friend class SimObject<Mp>;

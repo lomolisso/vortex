@@ -10,7 +10,7 @@ H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port tcu_fetch
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
 # The shared L2's slice, and slices of several partitions with the links between
 # them: their benches build the machine shape of the H100 path.
-L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link ltc)
+L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link ltc hub)
 NOC_UNITS := noc_link noc_packet noc_adapter noc_switch noc_xbar noc_xbar_chk noc_fence noc_mem_bus
 
 all:
@@ -1265,6 +1265,22 @@ run-noc-mem-bus:
 	$(MAKE) -C noc_mem_bus clean
 	$(MAKE) -C noc_mem_bus run MEM_BYTES=128
 	$(MAKE) -C noc_mem_bus clean
+
+# The hub: random reads and writes of every slice with stalls on all sides, each
+# request answered once at its own slice; the serialised links, links of whole
+# packets with the least room for answers, and 32 slices at 7 stages.
+run-hub:
+ifeq ($(XLEN),64)
+	$(MAKE) -C hub clean
+	$(MAKE) -C hub run
+	$(MAKE) -C hub clean
+	$(MAKE) -C hub run CONFIGS="-DVX_CFG_NOC_HUB_SER=1 -DVX_CFG_NOC_HUB_STAGES=0 -DVX_CFG_NOC_HUB_ROOM=2"
+	$(MAKE) -C hub clean
+	$(MAKE) -C hub run SHAPE="-DVX_CFG_MPS_PER_L2_BLOCK=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=4" CONFIGS="-DVX_CFG_NOC_HUB_STAGES=7"
+	$(MAKE) -C hub clean
+else
+	@echo "run-hub: the H100 path is RV64 only (skipped at XLEN $(XLEN))"
+endif
 
 # The front end's PEs. Each bench's
 # CSV must equal its twin's row for row (the twins check themselves against the goldens):

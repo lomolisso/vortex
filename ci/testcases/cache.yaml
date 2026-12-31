@@ -52,6 +52,15 @@ tests:
   - simx
   - rtlsim
   app: io_addr
+# Stores of 1 to 8 bytes from different harts into one word, and messages of
+# four words between harts behind a fence; the host compares every byte.
+- id: io_addr-bytes
+  via: blackbox
+  drivers:
+  - simx
+  - rtlsim
+  app: io_addr
+  args: "-b"
 - id: sgemm-14
   via: blackbox
   drivers:

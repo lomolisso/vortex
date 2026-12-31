@@ -5,7 +5,9 @@ include $(ROOT_DIR)/config.mk
 CONFIGS := $(or $(CONFIGS),-DVX_CFG_L2_ENABLE)
 # The device's global barrier unit takes part only with several cores, so default
 # to 2 cores unless the caller pinned a core count already.
-CONFIGS := $(if $(findstring -DVX_CFG_NUM_CORES,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_NUM_CORES=2)
+# The level counts set the cores too, and do not go together with VX_CFG_NUM_CORES.
+SHAPE_SET := $(filter -DVX_CFG_NUM_CORES=% -DVX_CFG_GPCS_PER_PARTITION=% -DVX_CFG_NUM_PARTITIONS=% -DVX_CFG_CPCS_PER_GPC=% -DVX_CFG_TPCS_PER_CPC=% -DVX_CFG_SMS_PER_TPC=%,$(CONFIGS))
+CONFIGS := $(CONFIGS) $(if $(SHAPE_SET),,-DVX_CFG_NUM_CORES=2)
 
 PROJECT := gbar_retire
 

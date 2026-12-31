@@ -639,7 +639,7 @@ vx_result_t Device::cp_submit_cl_(const void* cl) {
     // serial — a COUT CMD_MEM_READ posted here would queue behind the very
     // command being waited on; mid-launch draining is not possible on a
     // single-queue CP. A kernel that overruns its COUT ring within one launch
-    // back-pressures until the launch ends.
+    // loses the bytes that do not fit; vx_putchar counts them in lost[].
     return cp_poll_seqnum_(target);
 }
 
@@ -1262,13 +1262,14 @@ vx_result_t Device::drain_cout() {
     bool advanced = false;
     for (uint32_t s = 0; s < SLOTS; ++s) {
         const uint32_t rd = cout_rd_[s];
-        // Surface a per-slot overflow delta: kernel atomically bumps
+        // Surface a per-slot overflow delta: the kernel bumps
         // lost[slot] on a full-ring drop, host reports the delta and
         // remembers the latest value so each byte is counted exactly once.
         if (lost[s] != cout_lost_seen_[s]) {
             uint32_t delta = lost[s] - cout_lost_seen_[s];   // wrap-safe (32-bit)
-            std::cout << "[#" << s << ": lost " << delta << " bytes]"
-                      << std::endl;
+            // to_string: the program may have left std::cout in hex.
+            std::cout << "[#" << std::to_string(s) << ": lost "
+                      << std::to_string(delta) << " bytes]" << std::endl;
             cout_lost_seen_[s] = lost[s];
         }
         if (wr[s] == rd) continue;
@@ -1285,7 +1286,7 @@ vx_result_t Device::drain_cout() {
             const char c = data[(rd + i) & (RING - 1)];
             cout_line_[s].push_back(c);
             if (c == '\n') {
-                std::cout << "#" << s << ": " << cout_line_[s] << std::flush;
+                std::cout << "#" << std::to_string(s) << ": " << cout_line_[s] << std::flush;
                 cout_line_[s].clear();
             }
         }

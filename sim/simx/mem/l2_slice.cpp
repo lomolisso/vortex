@@ -13,8 +13,8 @@
 
 #include "l2_slice.h"
 
-#include <algorithm>
 #include <util.h>
+#include <algorithm>
 
 using namespace vortex;
 using namespace l2_ports;
@@ -347,7 +347,7 @@ bool L2Slice::to_io(uint32_t i) {
   const auto& f = p.flits.front();
   const auto& h = f.hdr;
   __assert(h.op == packet_ref::RD || h.op == packet_ref::WR,
-           "L2 slice: only loads and stores go to I/O, not operation " << uint32_t(h.op) << " to line 0x" << std::hex << h.addr << std::dec);
+           "I/O takes reads and writes only, not operation " << uint32_t(h.op) << " to line 0x" << std::hex << h.addr << std::dec);
   if (p.io < 0) {
     if (!io_open_)
       return false;

@@ -1,5 +1,6 @@
 #include <VX_types.h>
 #include <iostream>
+#include <algorithm>
 #include <unistd.h>
 #include <string.h>
 #include <vortex2.h>
@@ -38,12 +39,12 @@ kernel_arg_t kernel_arg = {};
 
 static void show_usage() {
    std::cout << "Vortex Test." << std::endl;
-   std::cout << "Usage: [-k: kernel] [-n words] [-a: atomics] [-h: help]" << std::endl;
+   std::cout << "Usage: [-k: kernel] [-n words] [-a: atomics] [-b: stores of all sizes and messages] [-h: help]" << std::endl;
 }
 
 static void parse_args(int argc, char **argv) {
   int c;
-  while ((c = getopt(argc, argv, "n:k:ah")) != -1) {
+  while ((c = getopt(argc, argv, "n:k:abh")) != -1) {
     switch (c) {
     case 'n':
       count = atoi(optarg);
@@ -53,6 +54,9 @@ static void parse_args(int argc, char **argv) {
       break;
     case 'a':   // an atomic on an I/O address has no unit to execute it: the run must stop
       kernel_arg.atomic = 1;
+      break;
+    case 'b':
+      kernel_arg.bytes = 1;
       break;
     case 'h':
       show_usage();
@@ -102,6 +106,32 @@ void gen_ref_data(std::vector<int32_t>& ref_data, uint32_t size) {
   }
 }
 
+// The words the console's rings leave to a run that prints nothing.
+static uint32_t area_size(uint32_t points) {
+  return points * (15 * BYTES_TURNS + MSG_FIELDS * sizeof(uint32_t));
+}
+
+// The area as the host reads it after the run.
+static int check_area(const std::vector<uint8_t>& area, uint32_t points) {
+  int errors = 0;
+  auto expect = [&](uint32_t at, uint64_t value, uint32_t size) {
+    uint64_t got = 0;
+    memcpy(&got, &area.at(at), size);
+    if (got != value && ++errors <= 20)
+      std::cout << std::hex << "error at I/O offset 0x" << at << ": 0x" << got << ", expected 0x" << value << std::dec << std::endl;
+  };
+  uint32_t at = 0;
+  for (uint32_t size = 1; size <= 8; size *= 2) {
+    for (uint32_t i = 0; i < points * BYTES_TURNS; ++i, at += size)
+      expect(at, bytes_value(size, i / points, i % points), size);
+  }
+  for (uint32_t w = 0; w < MSG_FIELDS; ++w) {
+    for (uint32_t g = 0; g < points; ++g, at += 4)
+      expect(at, (w < MSG_WORDS) ? msg_value(MSG_ROUNDS, g, w) : uint32_t(MSG_ROUNDS), 4);
+  }
+  return errors;
+}
+
 int main(int argc, char *argv[]) {
   // parse command arguments
   parse_args(argc, argv);
@@ -128,6 +158,13 @@ int main(int argc, char *argv[]) {
   uint32_t num_points = count * total_threads;
 
   uint32_t addr_buf_size = NUM_ADDRS * sizeof(int32_t);
+  if (kernel_arg.bytes) {
+    // At most one point per thread, so that both ends of a message run at once.
+    num_points = std::min<uint32_t>(total_threads, (VX_MEM_IO_COUT_SLOTS * VX_MEM_IO_COUT_RING / area_size(1)) & ~127u);
+    io_base_addr = VX_MEM_IO_COUT_ADDR + 2 * VX_MEM_IO_COUT_SLOTS * sizeof(uint32_t);
+  }
+  uint32_t io_buf_size = kernel_arg.bytes ? area_size(num_points) : addr_buf_size;
+  kernel_arg.io_addr = io_base_addr;
   uint32_t src_buf_size = num_points * sizeof(uint64_t);
   uint32_t dst_buf_size = num_points * sizeof(int32_t);
 
@@ -142,7 +179,7 @@ int main(int argc, char *argv[]) {
   std::cout << "allocate device memory" << std::endl;
   RT_CHECK(vx_buffer_create(device, addr_buf_size, VX_MEM_READ, &usr_test_buffer));
   RT_CHECK(vx_buffer_address(usr_test_buffer, &usr_test_addr));
-  RT_CHECK(vx_buffer_reserve(device, io_base_addr, addr_buf_size, VX_MEM_READ_WRITE, &io_test_buffer));
+  RT_CHECK(vx_buffer_reserve(device, io_base_addr, io_buf_size, VX_MEM_READ_WRITE, &io_test_buffer));
   RT_CHECK(vx_buffer_create(device, src_buf_size, VX_MEM_READ, &src_buffer));
   RT_CHECK(vx_buffer_address(src_buffer, &kernel_arg.src_addr));
   RT_CHECK(vx_buffer_create(device, dst_buf_size, VX_MEM_WRITE, &dst_buffer));
@@ -166,7 +203,10 @@ int main(int argc, char *argv[]) {
   // upload user address data
   std::cout << "upload source buffer" << std::endl;
   RT_CHECK(vx_enqueue_write(queue, usr_test_buffer, 0, h_addr.data(), addr_buf_size, 0, nullptr, nullptr));
-  RT_CHECK(vx_enqueue_write(queue, io_test_buffer, 0, h_addr.data(), addr_buf_size, 0, nullptr, nullptr));
+  std::vector<uint8_t> h_area(io_buf_size, 0);
+  if (!kernel_arg.bytes)
+    memcpy(h_area.data(), h_addr.data(), addr_buf_size);
+  RT_CHECK(vx_enqueue_write(queue, io_test_buffer, 0, h_area.data(), io_buf_size, 0, nullptr, nullptr));
 
   // upload source buffer
   std::cout << "upload address buffer" << std::endl;
@@ -201,6 +241,12 @@ int main(int argc, char *argv[]) {
   // wait for completion
   std::cout << "wait for completion" << std::endl;
   RT_CHECK(vx_event_wait_value(read_ev, 1, VX_TIMEOUT_INFINITE));
+  if (kernel_arg.bytes) {
+    vx_event_h area_ev = nullptr;
+    RT_CHECK(vx_enqueue_read(queue, h_area.data(), io_test_buffer, 0, io_buf_size, 0, nullptr, &area_ev));
+    RT_CHECK(vx_event_wait_value(area_ev, 1, VX_TIMEOUT_INFINITE));
+    vx_event_release(area_ev);
+  }
   vx_event_release(read_ev);
   vx_event_release(launch_ev);
 
@@ -210,6 +256,10 @@ int main(int argc, char *argv[]) {
   {
     std::vector<int32_t> h_ref;
     gen_ref_data(h_ref, num_points);
+    if (kernel_arg.bytes) {
+      h_ref.assign(num_points, 0);
+      errors = check_area(h_area, num_points);
+    }
 
     for (uint32_t i = 0; i < num_points; ++i) {
       int ref = h_ref[i];
