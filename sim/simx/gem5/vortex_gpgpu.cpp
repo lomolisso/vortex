@@ -133,8 +133,7 @@ public:
     bool cp_has_work() const { return cp_.enabled() && cp_.busy(); }
 
     // ---------------- Vortex tick / introspection -----------------------
-    // Advances ProcessorImpl::cycle() one step. cycle() does lazy init
-    // (resets SimPlatform + calls kmu_->start()) on first call.
+    // Advances ProcessorImpl::cycle() one step. The first call starts the KMU.
     // For back-to-back launches, the CP's vortex_start hook calls
     // start_kmu() explicitly to re-arm the KMU (kmu_->start is idempotent).
     bool vortex_tick() {

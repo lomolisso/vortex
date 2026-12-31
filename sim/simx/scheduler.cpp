@@ -43,10 +43,9 @@ warp_t::warp_t(uint32_t num_threads)
 
 void warp_t::reset() {
   this->tmask.reset();
-  // PC is excluded: a slot that has already run the startup resumes at its
+  // PC has no reset: a slot that has already run the startup resumes at its
   // dispatch window, which is derived from where the previous CTA left this
-  // register, and a launch is not a device reset. It is zero-initialized at
-  // construction, and every activation path assigns the PC before it is read.
+  // register, and every activation path assigns the PC before it is read.
   this->uuid = 0;
   this->fcsr = 0;
   this->mstatus = 0;

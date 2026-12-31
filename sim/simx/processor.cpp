@@ -324,7 +324,6 @@ void ProcessorImpl::flush_caches() {
   // tick until all surfaces report flush_done().
 
   // L1 surfaces: dcache + icache + graphics caches.
-  // Write-through surfaces early-exit in Cache::flush_begin().
   for (auto& cluster : clusters_) {
     cluster->dcache_flush_begin();
     cluster->icache_flush_begin();
@@ -392,7 +391,6 @@ void ProcessorImpl::flush_caches() {
 }
 
 int ProcessorImpl::run() {
-  this->reset();
   kmu_->start();
   this->forward_delegated_launch();
 
@@ -448,19 +446,15 @@ void ProcessorImpl::forward_delegated_launch() {
 }
 
 void ProcessorImpl::reset() {
-  RamStats::launch();
+  RamStats::clock_restarts();
   SimPlatform::instance().reset();
   perf_mem_pending_reads_ = 0;
   is_cycle_initialized_ = false;
 }
 
 bool ProcessorImpl::cycle() {
-  // Lazy first-call init mirrors run()'s top-of-loop sequence so the
-  // external driver doesn't need to choreograph reset + kmu start
-  // separately. reset() clears is_cycle_initialized_ so a back-to-back
-  // kernel launch re-dispatches.
+  // The first call starts the launch, as run() does.
   if (!is_cycle_initialized_) {
-    this->reset();
     kmu_->start();
     this->forward_delegated_launch();
     is_cycle_initialized_ = true;
@@ -501,8 +495,7 @@ int ProcessorImpl::dcr_write(uint32_t addr, uint32_t value) {
     return 0;
   }
   if (addr == VX_DCR_MMU_FAULT_INFO) {
-    // Write-to-clear: the host drops the report once it has read it, so a
-    // fault raised by one launch stays readable across the next one's reset.
+    // Write-to-clear: the host drops the report once it has read it.
     dev_ptw_->clear_fault();
     return 0;
   }
@@ -537,8 +530,7 @@ int ProcessorImpl::dcr_read(uint32_t addr, uint32_t tag, uint32_t* value) {
   if (addr == VX_DCR_MMU_FAULT_VA
    || addr == VX_DCR_MMU_FAULT_VA_HI
    || addr == VX_DCR_MMU_FAULT_INFO) {
-    // The device walker owns the (single) fault latch; it clears on
-    // reset, so each launch starts with a clean report.
+    // The device walker owns the (single) fault latch, until the host clears it.
     *value = 0;
     const auto& f = dev_ptw_->fault_info();
     if (f.valid) {

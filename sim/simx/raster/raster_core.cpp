@@ -155,9 +155,6 @@ public:
     perf_stats_ = RasterCore::PerfStats();
     reset_load_state();
     state_ = State::IDLE;
-    // The per-launch reset precedes the delegated launch's frame kick, so both
-    // arm states start clean; the frag descriptor persists (DCR state, re-
-    // supplied by each draw's config sequence).
     frag_armed_  = false;
     arm_pending_ = false;
     fwd_live_    = 0;
@@ -1000,15 +997,14 @@ private:
   uint32_t                   depth_func_  = VX_OM_DEPTH_FUNC_ALWAYS;
 #endif
 
-  // Fragment-shader dispatch descriptor (RASTER_FRAG_* DCRs). Persists across
-  // the per-launch reset (re-supplied by each draw's DCR sequence); used to arm
+  // Fragment-shader dispatch descriptor (RASTER_FRAG_* DCRs), supplied by each
+  // draw's DCR sequence; used to arm
   // each owned core's scheduler for the draw.
   uint64_t                   frag_entry_ = 0;
   uint64_t                   frag_param_ = 0;
   // Per-draw fragment-phase arm, triggered by the KMU's delegated launch:
   //   arm_pending_ : one-shot request set by frame_kick (the draw's grid-less
-  //                  launch, delivered after the per-launch reset and the whole
-  //                  DCR sequence); consumed on the next tick.
+  //                  launch, delivered after the whole DCR sequence); consumed on the next tick.
   //   frag_armed_  : the owned distributors are armed for this draw; cleared by
   //                  the last done-link report, releasing the next draw's kick.
   // Triggered by the real per-draw launch — NOT level-triggered on persistent

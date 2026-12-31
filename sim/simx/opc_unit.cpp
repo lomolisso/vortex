@@ -49,10 +49,8 @@ void OpcUnit::on_reset() {
   passes_done_ = 0;
   acc_reads_.clear();
   acc_writes_.clear();
-  // The register files are excluded: they are storage, not pipeline state, and
-  // a launch is not a device reset. A slot that skips its startup relies on the
-  // stack pointer that startup left behind, so clearing them here would strand
-  // it at zero. They are zero-initialized at construction.
+  // The register files are storage without a reset; they are zero-initialized
+  // at construction.
 }
 
 static bool packet_active(const instr_trace_t* trace, uint32_t p) {

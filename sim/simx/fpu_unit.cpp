@@ -396,8 +396,6 @@ void FpuUnit::execute(instr_trace_t* trace) {
 }
 
 void FpuUnit::on_reset() {
-  // The clock restarts with every launch: an exit cycle of the previous one
-  // would hold its tag slot until the new clock passes it.
   for (auto& inflight : inflight_)
     inflight.clear();
   beats_done_.fill(0);

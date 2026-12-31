@@ -411,8 +411,6 @@ AdmitUnit::AdmitUnit(const SimContext& ctx, const char* name, const dlmem_ref::C
 {}
 
 void AdmitUnit::on_reset() {
-  // A launch is not a device reset: the per-launch latches persist, as in the
-  // RTL; nothing is in flight here (busy() held the last launch).
   out_.reset();
 }
 

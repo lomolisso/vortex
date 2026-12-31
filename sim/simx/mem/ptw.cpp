@@ -35,9 +35,6 @@ void Ptw::on_reset() {
   for (auto& e : walk_cache_) {
     e = WcEntry();
   }
-  // fault_ deliberately survives: a launch is reset per dispatch, and a
-  // fault raised by one launch of a batch must still be readable after the
-  // next one starts. It clears when the host reads the report.
 }
 
 void Ptw::set_satp(uint64_t satp) {

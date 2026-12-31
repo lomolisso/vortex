@@ -848,7 +848,7 @@ void case_clock() {
   check(t == DRAM_MHZ * n, "CLK", fmt("%lu SM ticks -> %lu DRAM ticks, expected %lu", SM_MHZ * n, t, DRAM_MHZ * n));
 }
 
-// A reset separates two launches of one run; the totals cover both.
+// The totals run on across a reset.
 void case_launches() {
   Harness h;
   for (uint32_t launch = 0; launch < 2; ++launch) {

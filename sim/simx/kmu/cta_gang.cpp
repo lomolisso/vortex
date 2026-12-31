@@ -69,8 +69,6 @@ CtaGang::CtaGang(const SimContext& ctx, const char* name, const dlmem_ref::Cfg& 
 }
 
 void CtaGang::on_reset() {
-  // A launch is not a device reset; nothing is in flight here (busy() held
-  // the last launch), so the state is the one the next launch would find.
   dlmem_ref::reset(cfg_, gids_);
   evt_q_.clear();
   gph_.assign(cfg_.num_gangs, false);

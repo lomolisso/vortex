@@ -46,9 +46,8 @@ public:
 
   int run();
 
-  // Single-cycle step; see Processor::cycle() doc. Lazily initializes
-  // (resets + starts KMU) on the first call after construction or
-  // after reset() has been invoked.
+  // Single-cycle step; see Processor::cycle() doc. The first call after
+  // construction or after reset() starts the KMU.
   bool cycle();
 
   int dcr_write(uint32_t addr, uint32_t value);
@@ -130,9 +129,7 @@ private:
   uint64_t perf_mem_writes_ = 0;
   uint64_t perf_mem_latency_ = 0;
   uint64_t perf_mem_pending_reads_;
-  // Tracks whether cycle() has done its first-call init (reset +
-  // kmu_->start()). reset() clears it so a back-to-back kernel launch
-  // via cycle() re-dispatches the KMU.
+  // cycle() has started its launch; a new one needs Kmu::start() or a reset().
   bool is_cycle_initialized_;
   uint64_t flush_cycles_ = 0;   // spent writing back the caches after launches
 };

@@ -78,12 +78,11 @@ public:
   void om_dcr_snoop(uint32_t addr, uint32_t value);
 
   // Fragment-shader dispatch descriptor (RASTER_FRAG_* DCRs). Stored here
-  // because it must persist across the per-launch SimPlatform reset (like the
-  // KMU descriptor); consumed when the delegated launch arms the frame.
+  // like the KMU descriptor; consumed when the delegated launch arms the frame.
   void set_frag_descriptor(uint64_t frag_entry, uint64_t frag_param);
 
   // Frame kick — the KMU's delegated draw launch (grid-less kernel launch).
-  // Arrives after the draw's DCR sequence and after the per-launch reset;
+  // Arrives after the draw's DCR sequence;
   // arms the owned cores' fragment work distributors on the next tick.
   void frame_kick();
 

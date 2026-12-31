@@ -684,30 +684,6 @@ public:
     return perf_stats_;
   }
 
-  // Flush API.
-  // flush_begin() arms the bank; subsequent ticks scan all sets/ways and emit
-  // a writeback request for every dirty line via mem_req_out (write-back only;
-  // write-through caches have nothing to evict). flush_done() reports when the
-  // walk finishes AND the cache is otherwise idle.
-  void flush_begin() {
-    if (!config_.write_back) {
-      flushing_ = false;
-      flush_set_idx_ = 0;
-      flush_way_idx_ = 0;
-      flush_sector_idx_ = 0;
-      return;
-    }
-    flushing_ = true;
-    flush_set_idx_ = 0;
-    flush_way_idx_ = 0;
-    flush_sector_idx_ = 0;
-    this->tick_wake();
-  }
-
-  bool flush_done() const {
-    return !flushing_;
-  }
-
   // Fence walk, run while the cache holds every input: once the bank has
   // drained, invalidate one set per cycle (one set and way on a write-back
   // bank, which writes the way's dirty sectors back), as the hardware flush
@@ -762,8 +738,6 @@ public:
 
 protected:
   void on_reset() {
-    // perf_stats_ survives: a launch re-enters reset(), a counter does not restart
-    // there (core.cpp keeps its own the same way). A launch is a difference of two reads.
     pending_mshr_size_ = 0;
     pending_amo_probes_ = 0;
     pipe_core_lines_.clear();
@@ -784,10 +758,6 @@ protected:
     fwd_sector_ = 0;
     fwd_data_.reset();
     crsp_sent_  = false;
-    flushing_ = false;
-    flush_set_idx_ = 0;
-    flush_way_idx_ = 0;
-    flush_sector_idx_ = 0;
     fw_state_ = FenceWalk::Idle;
     fw_ctr_ = 0;
     fw_settle_ = 0;
@@ -841,11 +811,6 @@ protected:
         this->processInputs(fwd_consumed);
     }
 
-    // flush walk: emit writebacks for dirty lines.
-    if (flushing_) {
-      this->processFlush();
-    }
-
     if (fw_state_ != FenceWalk::Idle && fw_state_ != FenceWalk::Done) {
       this->processFenceWalk();
     }
@@ -868,12 +833,12 @@ protected:
 
     // sleep when fully drained: no queued or in-flight input, an empty pipe,
     // and no replay/forward/flush work. pending_fill_reqs_ == 0 also keeps
-    // the mem_latency accumulation exact. flush_begin() and the fence walk
+    // the mem_latency accumulation exact. The fence walk
     // and drain begins re-arm explicitly; any packet reserved toward
     // core_req_in/mem_rsp_in re-arms on arrival.
     if (this->core_req_in.size() == 0 && this->mem_rsp_in.size() == 0
      && pipe_req_->size() == 0 && !mshr_.has_ready_reqs()
-     && !fwd_active_ && !flushing_ && pending_fill_reqs_ == 0
+     && !fwd_active_ && pending_fill_reqs_ == 0
      && (fw_state_ == FenceWalk::Idle || fw_state_ == FenceWalk::Done)
      && (fd_state_ == FenceDrain::Idle || fd_state_ == FenceDrain::Done)
      && amo_hold_ == 0) {
@@ -890,8 +855,7 @@ private:
   //   2) fill     — memory response; wakes its MSHR chain and installs the
   //                 line at pipe exit (gated on no pending replay so a fill
   //                 never preempts an in-flight replay's line)
-  //   3) flush    — handled by processFlush() (separate state machine)
-  //   4) core_req — new core request (may miss and allocate an MSHR slot)
+  //   3) core_req — new core request (may miss and allocate an MSHR slot)
   //
   // At most one input fires per tick. All inputs flow through pipe_req_.
   void processInputs(bool fwd_consumed) {
@@ -1929,52 +1893,6 @@ private:
     }
   }
 
-  void processFlush() {
-    // Wait for in-flight requests to drain before walking lines, otherwise an
-    // outstanding fill could install a fresh line behind our scan and leave
-    // a dirty victim un-evicted. The pipeline test must use occupancy, not
-    // queue emptiness: an entry sent into the pipe this cycle is in flight
-    // and invisible to empty(), and a replay in that window still carries a
-    // store that must merge before its line is walked.
-    if (pending_fill_reqs_ != 0
-     || pipe_req_->size() != 0
-     || !mshr_.empty()) {
-      return;
-    }
-    while (flush_set_idx_ < params_.sets_per_bank) {
-      auto &set = sets_.at(flush_set_idx_);
-      while (flush_way_idx_ < set.lines.size()) {
-        auto &line = set.lines.at(flush_way_idx_);
-        // Emit one writeback per dirty sector (resumable across stalls).
-        while (flush_sector_idx_ < line.sectors.size()) {
-          auto &sec = line.sectors.at(flush_sector_idx_);
-          if (sec.valid && sec.dirty) {
-            if (this->mem_req_out.full())
-              return; // stall — resume at this sector next cycle
-            MemReq mem_req;
-            mem_req.addr = params_.mem_addr_sector(bank_id_, flush_set_idx_, line.tag, flush_sector_idx_);
-            mem_req.op   = MemOp::ST;
-            mem_req.data = sec.data;
-            mem_req.byteen = writeback_byteen(config_, sec, mem_req.addr);
-            this->memReqSend(mem_req);
-            DT(3, this->name() << " flush-wb: " << mem_req);
-            ++perf_stats_.evictions;
-            this->count_sector_read(flush_sector_idx_);
-            sec.dirty = false;
-            sec.dirty_mask = 0;
-          }
-          ++flush_sector_idx_;
-        }
-        flush_sector_idx_ = 0;
-        ++flush_way_idx_;
-      }
-      ++flush_set_idx_;
-      flush_way_idx_ = 0;
-    }
-    flushing_ = false;
-    DT(3, this->name() << " flush-done");
-  }
-
   bool sectorResident(uint64_t addr) const {
     const auto &set = sets_.at(params_.addr_set_id(addr));
     int id = set.find_resident(params_.addr_tag(addr));
@@ -2245,12 +2163,6 @@ private:
   std::shared_ptr<mem_block_t> fwd_data_;
   bool     crsp_sent_;  // core-response port used this tick (pipeline priority)
 
-  // Flush walk state.
-  bool     flushing_;
-  uint32_t flush_set_idx_;
-  uint32_t flush_way_idx_;
-  uint32_t flush_sector_idx_;
-
   // Fence walk state.
   enum class FenceWalk { Idle, Drain, Walk, Settle, End, Done };
   FenceWalk fw_state_;
@@ -2435,12 +2347,7 @@ public:
   void reset() {
     if (config_.bypass)
       return;
-    // The tag walk runs once from power-on and goes on across launches; a
-    // launch's reset finds tags the previous launch's flush invalidated.
-    if (!powered_on_) {
-      powered_on_ = true;
-      init_cycles_ = params_.sets_per_bank;
-    }
+    init_cycles_ = params_.sets_per_bank;
     fence_state_ = FenceLock::Idle;
     drain_phase_ = DrainPhase::Transit;
     for (uint32_t i = 0; i < config_.num_inputs; ++i) {
@@ -2553,14 +2460,14 @@ public:
   void flush_begin() {
     if (config_.bypass) return;
     for (auto &bank : banks_) {
-      bank->flush_begin();
+      bank->fence_walk_begin();
     }
   }
 
   bool flush_done() const {
     if (config_.bypass) return true;
     for (const auto &bank : banks_) {
-      if (!bank->flush_done()) return false;
+      if (!bank->fence_walk_done()) return false;
     }
     return true;
   }
@@ -2822,7 +2729,6 @@ private:
   std::vector<uint32_t> fp_bank_ = std::vector<uint32_t>(config_.num_inputs, 0); // per input: bank of the last one
   std::vector<bool>     fp_waited_ = std::vector<bool>(config_.num_inputs, false); // per input: it waited on a hold
 #endif
-  bool powered_on_ = false;  // the power-on tag walk has started
 };
 
 ///////////////////////////////////////////////////////////////////////////////

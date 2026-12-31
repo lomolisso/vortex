@@ -62,15 +62,10 @@ bool Kmu::running() const {
 }
 
 void Kmu::on_reset() {
-  // Reset only the per-run progression state. The kernel descriptor (PC,
-  // param, dims, block_size, lmem_size, warp_step, cluster_dim) is set
-  // by dcr_write() before run() and must persist across
-  // SimPlatform::on_reset().
-  // ctx_id_ is excluded: it is what distinguishes one launch from the next, so
-  // re-zeroing it here would pin it to the same value on every launch and
-  // destroy the distinction. It is free-running from device reset, and
-  // zero-initialized at construction.
+  // The kernel descriptor (PC, param, dims, block_size, lmem_size, warp_step,
+  // cluster_dim) keeps what dcr_write() set.
   running_         = false;
+  ctx_id_          = 0;
   cta_id_          = 0;
   group_origin_[0] = group_origin_[1] = group_origin_[2] = 0;
   intra_offset_[0] = intra_offset_[1] = intra_offset_[2] = 0;

@@ -85,9 +85,9 @@ public:
 
 	PerfStats perf_stats() const;
 
-	// Flush API: arm a write-back walk that emits dirty lines via mem_req_out.
-	// flush_done() returns true once the walk completes; the caller is expected
-	// to tick the simulator until then. Write-through caches no-op.
+	// Flush of an idle cache: a walk over the tags writes the dirty lines back and
+	// drops every line, as a fence does. The caller ticks the simulator until
+	// flush_done().
 	void flush_begin();
 	bool flush_done() const;
 

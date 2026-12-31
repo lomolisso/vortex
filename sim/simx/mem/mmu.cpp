@@ -49,9 +49,6 @@ void Mmu::on_reset() {
     q = {};
   }
   reports_ = {};
-  // Physical pages move under a virtual address between launches, so
-  // cached translations cannot outlive one — the shared levels clear here
-  // too and would otherwise disagree with this one.
   tlb_.flush();
 }
 

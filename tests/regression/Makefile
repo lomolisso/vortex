@@ -13,7 +13,7 @@ TESTS := \
     dxa_copy dxa_copy_mcast dxa_kmajor_check lmem_amo_dma lmem_lrsc_dma \
     lmem_fairness warp_fair                                           \
     async_barrier async_gbarrier gbar_phase gbar_retire bar_slot_phase packld wgather wsync quad_lod \
-    occupancy multikernel reopen module_reload single_cta warp_lanes cache_ways \
+    occupancy multikernel reopen module_reload single_cta warp_lanes cache_ways relaunch_dirty \
     vm_test vm_fault vm_stress
 
 # Distributed local memory tests: the feature is RV64 only. cta_gang builds

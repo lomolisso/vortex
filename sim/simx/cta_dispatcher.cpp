@@ -99,12 +99,10 @@ void CtaDispatcher::on_reset() {
 #ifdef VX_CFG_EXT_DXA_ENABLE
   std::fill(dxa_gen_.begin(), dxa_gen_.end(), 0);
 #endif
-  // warp_init_lanes_ and cur_ctx_id_ are excluded: which lanes of a slot have
-  // already run the startup is keyed on the context, and a launch is not a
-  // device reset. Clearing them here would make the context check dead and
-  // re-run the startup on every launch, including one that dispatches no CTAs
-  // of its own. A context change in step() remains the only invalidator, and
-  // both are zero-initialized at construction.
+  cur_ctx_id_ = 0;
+  for (auto& lanes : warp_init_lanes_) {
+    lanes.reset();
+  }
 }
 
 uint32_t CtaDispatcher::usable_slots(uint32_t stride) const {
@@ -208,12 +206,11 @@ void CtaDispatcher::admit(uint64_t now) {
   lmem_capacity_ = next.smem_bytes;
   uint32_t max_slots = usable_slots(stride);
 
-  // Round-robin slot allocation over the usable range. Normalize the tail in
-  // case a kernel transition shrank the usable count.
-  if (tail_slot_ >= max_slots) {
-    tail_slot_ = 0;
-  }
-  uint32_t base = tail_slot_;
+  // Round-robin slot allocation over the usable range, which a kernel
+  // transition may have shrunk. A launch starts at slot 0 so its cluster
+  // windows align to the cluster size.
+  bool new_launch = (next.ctx_id != cur_ctx_id_);
+  uint32_t base = (new_launch || tail_slot_ >= max_slots) ? 0 : tail_slot_;
 
   // A SPREAD block takes the slot its gang reserved, past the window and tail.
   bool is_pinned = (next.policy == KMU_POLICY_SPREAD);
@@ -262,7 +259,7 @@ void CtaDispatcher::admit(uint64_t now) {
 
   // A new launch (by id, not PC) is a new context: every slot owes the startup again.
   cur_kernel_pc_ = next.PC;
-  if (next.ctx_id != cur_ctx_id_) {
+  if (new_launch) {
     cur_ctx_id_ = next.ctx_id;
     for (uint32_t i = 0; i < num_warps_; ++i) {
       warp_init_lanes_[i].reset();

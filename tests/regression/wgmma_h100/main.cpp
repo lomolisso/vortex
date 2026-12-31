@@ -669,8 +669,6 @@ int main(int argc, char** argv) {
   int failed = 0;
   uint64_t span[kNumChains] = {}, rows[kNumChains] = {};
   int64_t start[kNumChains][4] = {};  // rate mode: each warp's start after warp 0's, per chain
-  const char* driver = std::getenv("VORTEX_DRIVER");
-  const bool simx = driver && !std::strcmp(driver, "simx");
   auto row_reads = [&]() {
     uint64_t v = 0;
     CHECK(vx_device_mpm_query(dev, VX_DCR_MPM_CLASS_TCU, VX_CSR_MPM_TCU_LMEM_READS, 0xffffffffu, &v));
@@ -757,8 +755,7 @@ int main(int argc, char** argv) {
     d_desc.write(guarded(descs * 8, kNaNFill).data());
     d_place.write(guarded(M * sizeof(place_t), kNaNFill).data());
 
-    // SimX clears its counters at each launch, the RTL only at reset.
-    const uint64_t reads0 = (o.count_reads && !simx) ? row_reads() : 0;
+    const uint64_t reads0 = o.count_reads ? row_reads() : 0;
     vx_event_h ev = nullptr;
     if (o.cluster)
       CHECK(vc::launch_kernel_ex<wgmma_h100_c2_cluster_dims>(q, k, cfg, arg, &ev));

@@ -91,8 +91,8 @@ public:
     return name.substr(0, name.rfind('-'));
   }
 
-  // Before the platform's clock returns to 0 for a launch.
-  static void launch() {
+  // Before the platform's clock returns to 0.
+  static void clock_restarts() {
     before() += SimPlatform::instance().cycles();
   }
 
@@ -107,7 +107,7 @@ public:
       std::exit(1);
     }
     started = true;
-    launch();
+    clock_restarts();
     for (auto& d : all()) {
       auto& s = d->shape;
       for (uint32_t i = 0; i < s.banks; ++i) {

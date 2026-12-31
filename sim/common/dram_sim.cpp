@@ -134,9 +134,9 @@ public:
     delete memsys_;
   }
 
-  // The DRAM keeps its state across a reset (a new launch): what Ramulator
-  // still holds (a launch's last writes) completes there unreported.
-  // The statistics and the clocks they relate to run on over all launches.
+  // The DRAM keeps its state across a reset: what Ramulator still holds
+  // completes there unreported.
+  // The statistics and the clocks they relate to run on.
   void reset() {
     for (auto& e : inflight_) {
       e.second.reported = false;

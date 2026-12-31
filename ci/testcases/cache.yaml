@@ -724,6 +724,15 @@ tests:
   app: cache_ways
   flags: --perf=7
   shape: {l2cache: true}
+# Launches in one process that each leave the write-back L2 dirty in every way of every set; the host changes
+# their input in between. Memory is right after each, and no repeat of a launch takes twice as long as another.
+- id: relaunch-dirty
+  via: blackbox
+  drivers: [simx]
+  app: relaunch_dirty
+  configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_L2_SIZE=65536"
+  shape: {cores: 1, warps: 4, threads: 32}
+  touches: [VX_config.toml, sim/simx, sw/runtime/common, tests/regression/relaunch_dirty]
 # A v1 image's local memory beyond the smallest carve-out: 4 groups per core x 4 KiB each.
 - id: sgemm2_v1-h100sm-lmem
   via: blackbox
