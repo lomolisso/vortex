@@ -262,13 +262,25 @@ tests:
   # and no uop sequence is split at its unit, also when another warp's
   # instruction meets it at every offset; a stalled unit or a paused sequence
   # does not block another unit; a warp that holds the slice issues one uop per
-  # cycle.
+  # cycle, and independent instructions keep the ALU, the FPU and the LSU busy.
   - id: hw-issue-credit
     via: script
     run: "make -C hw/unittest run-issue-credit"
     touches: [hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_opc_unit.sv,
               hw/rtl/core/VX_dispatcher.sv, hw/rtl/VX_gpu_pkg.sv, VX_config.toml, hw/unittest/issue_credit,
               hw/unittest/common.mk, hw/unittest/Makefile]
+  # The issue stage of the RTL and of SimX under the same instructions: single ones
+  # and each unit at its full rate in the same cycles, stopped units and random mixes
+  # with sequences, dependences and slow units within 5 %. Units of half the width:
+  # order, places and packets only, the two models' cycles differ there (known gap).
+  - id: hw-issue-model
+    via: script
+    run: "make -C hw/unittest run-issue-model"
+    touches: [hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_operands.sv, hw/rtl/core/VX_opc_unit.sv,
+              hw/rtl/core/VX_dispatcher.sv, hw/rtl/core/VX_lane_dispatch.sv, hw/rtl/VX_gpu_pkg.sv,
+              sim/simx/core.cpp, sim/simx/dispatcher.h, sim/simx/dispatcher.cpp, sim/simx/operands.h,
+              sim/simx/operands.cpp, sim/simx/opc_unit.h, sim/simx/opc_unit.cpp, sim/simx/types.h,
+              VX_config.toml, hw/unittest/issue_model, hw/unittest/common.mk, hw/unittest/Makefile]
   # The operand stage against a plain register file while the tensor unit reads
   # and writes accumulators at every rate: a result waits exactly when a tensor
   # write takes its bank, and no operand, result or accumulator is lost, changed

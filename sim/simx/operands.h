@@ -61,7 +61,7 @@ private:
   std::vector<OpcUnit::Ptr> opc_units_;
 
   // Merge of the collectors.
-  uint32_t collecting_ = 0;  // instructions in the collectors
+  uint32_t collecting_ = 0;  // instructions in the merged collectors, 0 without a merge
   Arbiter merge_arb_;
   std::vector<int> seq_opc_; // [fu] collector whose uop sequence is on its way to the unit, -1 if none
 

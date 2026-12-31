@@ -254,7 +254,12 @@ VX_CFG_NUM_BARRIERS = 8
 VX_CFG_MAX_BAR_EVENTS = 32
 
 VX_CFG_IBUF_SIZE = 4
-VX_CFG_DISPATCH_QUEUE_SIZE = 4
+# Instructions a slice holds in front of each unit, also its limit on the way there, a power of 2:
+# one per cycle needs 8, the cycles of the way and of the credit's return. The SFU serves all slices.
+# Price of 8 instead of 4 for ALU, FPU and LSU: 302 k flip-flops per SM (32 threads, 4 slices).
+VX_CFG_DISPATCH_QUEUE_SIZE = 8
+VX_CFG_SFU_DISPATCH_QUEUE_SIZE = 4
+VX_CFG_TCU_DISPATCH_QUEUE_SIZE = 4
 VX_CFG_ISSUE_WIDTH = "expr: up($VX_CFG_NUM_WARPS / 16)"
 VX_CFG_SIMD_WIDTH = "expr: $VX_CFG_NUM_THREADS"
 VX_CFG_NUM_OPCS = "expr: up($VX_CFG_NUM_WARPS / (4 * $VX_CFG_ISSUE_WIDTH))"

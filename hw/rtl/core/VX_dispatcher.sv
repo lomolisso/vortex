@@ -49,7 +49,7 @@ module VX_dispatcher import VX_gpu_pkg::*; #(
     for (genvar i = 0; i < NUM_EX_UNITS; ++i) begin : g_buffers
         VX_elastic_buffer #(
             .DATAW   (OUT_DATAW),
-            .SIZE    (DISPATCH_QSIZE * SIMD_COUNT), // the credits count whole instructions
+            .SIZE    (dispatch_qsize(i) * SIMD_COUNT), // the credits count whole instructions
             .OUT_REG (1)
         ) buffer (
             .clk        (clk),

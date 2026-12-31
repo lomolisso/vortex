@@ -1168,62 +1168,48 @@ private:
   std::vector<std::vector<bool>> priority_matrix_;
 };
 
+// The arbiter of VX_scoreboard. The last one granted wins whenever it asks. Else it
+// is round robin among up to 8 and the least recently granted among more; a win of
+// the last one granted does not move that order.
 class GTOArbiter : public IArbiterImpl {
 public:
-  GTOArbiter(uint32_t size)
-    : size_(size)
-    , age_(size, 0)
-    , last_grant_(-1u) {
+  GTOArbiter(uint32_t size) : size_(size) {
     this->reset();
   }
 
   uint32_t grant(const BitVector<>& requests) override {
-    BitVector<> no_suppress(size_);
-    return this->grant(requests, no_suppress);
-  }
-
-  uint32_t grant(const BitVector<>& requests, const BitVector<>& suppress) override {
     assert(requests.size() == size_);
-    assert(suppress.size() == size_);
-    // greedy: keep granting same requester if still active and unsuppressed
-    if (last_grant_ < size_ && requests.test(last_grant_) && !suppress.test(last_grant_)) {
-      this->update_ages(requests, last_grant_);
+    if (last_grant_ < size_ && requests.test(last_grant_))
       return last_grant_;
-    }
-    // Then-Oldest: find the unsuppressed requester with the highest age
-    uint32_t best = -1u;
-    uint32_t best_age = 0;
     for (uint32_t i = 0; i < size_; ++i) {
-      if (requests.test(i) && !suppress.test(i) && (best == -1u || age_[i] > best_age)) {
-        best = i;
-        best_age = age_[i];
+      uint32_t g = order_.at(i);
+      if (!requests.test(g))
+        continue;
+      if (size_ > 8) {
+        order_.erase(order_.begin() + i);
+        order_.push_back(g);
+      } else {
+        for (uint32_t j = 0; j < size_; ++j) {
+          order_.at(j) = (g + 1 + j) % size_;
+        }
       }
+      last_grant_ = g;
+      return g;
     }
-    if (best != -1u) {
-      last_grant_ = best;
-      this->update_ages(requests, best);
-    }
-    return best;
+    return -1;
   }
 
   void reset() override {
-    std::fill(age_.begin(), age_.end(), 0);
+    order_.resize(size_);
+    for (uint32_t i = 0; i < size_; ++i) {
+      order_.at(i) = (size_ > 8) ? (size_ - 1 - i) : i;
+    }
     last_grant_ = -1u;
   }
 
 private:
-  void update_ages(const BitVector<>& requests, uint32_t granted) {
-    for (uint32_t i = 0; i < size_; ++i) {
-      if (i == granted || !requests.test(i)) {
-        age_[i] = 0;
-      } else {
-        ++age_[i];
-      }
-    }
-  }
-
   uint32_t size_;
-  std::vector<uint32_t> age_;
+  std::vector<uint32_t> order_; // who wins next, first to last
   uint32_t last_grant_;
 };
 

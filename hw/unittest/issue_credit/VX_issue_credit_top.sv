@@ -50,13 +50,15 @@ module VX_issue_credit_top import VX_gpu_pkg::*; #(
     output wire [31:0]          num_units,
     output wire [31:0]          num_opcs,
     output wire [31:0]          num_packets,    // per instruction
-    output wire [31:0]          queue_size
+    output wire [NU-1:0][31:0]  queue_size      // instructions a unit's queue holds
 );
     assign num_warps  = 32'(NW);
     assign num_units  = 32'(NU);
     assign num_opcs   = 32'(`VX_CFG_NUM_OPCS);
     assign num_packets = 32'(SIMD_COUNT);
-    assign queue_size = 32'(DISPATCH_QSIZE);
+    for (genvar e = 0; e < NU; ++e) begin : g_queue_size
+        assign queue_size[e] = 32'(dispatch_qsize(e));
+    end
 
     VX_ibuffer_if    ibuffer_if [NW]();
     VX_writeback_if  writeback_if();

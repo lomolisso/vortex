@@ -109,9 +109,8 @@ Operands::Operands(const SimContext &ctx, const char* name, Core* core)
     opc_units_.at(i) = SimPlatform::instance().create_object<OpcUnit>(sname, per_opc_warps, num_threads);
   }
 
+  // one collector: no merge, hence no output register
   if (VX_CFG_NUM_OPCS < 2) {
-    // pass-thru
-    this->Input.bind(&opc_units_.at(0)->Input);
     opc_units_.at(0)->Output.bind(&this->Output);
   }
 }
@@ -127,8 +126,7 @@ void Operands::on_reset() {
 }
 
 void Operands::on_tick() {
-  // pass-thru with a single collector: the input is bound to it
-  if (VX_CFG_NUM_OPCS < 2 || (collecting_ == 0 && Input.size() == 0)) {
+  if (collecting_ == 0 && Input.size() == 0) {
     this->tick_sleep();
     return;
   }
@@ -137,7 +135,7 @@ void Operands::on_tick() {
   // a unit takes a uop sequence from one collector until its last uop has
   // passed. The other units stay open to the other collectors.
   BitVector<> requests(1u << log2ceil(VX_CFG_NUM_OPCS));
-  for (uint32_t i = 0; i < VX_CFG_NUM_OPCS; ++i) {
+  for (uint32_t i = 0; collecting_ != 0 && i < VX_CFG_NUM_OPCS; ++i) {
     auto& collected = opc_units_.at(i)->Output;
     if (collected.empty())
       continue;
@@ -148,7 +146,7 @@ void Operands::on_tick() {
     uint32_t i = merge_arb_.grant(requests);
     auto& collected = opc_units_.at(i)->Output;
     auto trace = collected.peek();
-    if (this->Output.try_send(trace, (VX_CFG_NUM_OPCS > 2) ? 1 : 0)) {
+    if (this->Output.try_send(trace)) {
       bool first = trace->instr_ptr->get_fu_lock();
       bool last = trace->instr_ptr->get_fu_unlock();
       if (first != last) {
@@ -165,7 +163,9 @@ void Operands::on_tick() {
   auto trace = this->Input.peek();
   if (opc_units_.at(wid_to_opc_idx(trace->wid))->Input.try_send(trace)) {
     Input.pop();
-    ++collecting_;
+    if (VX_CFG_NUM_OPCS > 1) {
+      ++collecting_;
+    }
   }
 }
 

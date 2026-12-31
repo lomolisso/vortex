@@ -657,7 +657,10 @@ static void run_mode(int mode, const SmPortCfg& cfg) {
     double l2  = measured_rate(out, r, r.arg.iters * per_instr, [](uint32_t b, uint32_t w) { return b == 0 && (w & 1) == 1; });
     printf("  DSMEM %.3f + global %.3f B/cycle (golden: %.3f + %.3f)\n", dsm, l2, g[0], g[1]);
     // Flits per cycle: a DSMEM message is one flit for 8 B, a global line one flit per 32-B sector.
-    double fl = dsm / 8.0 + l2 * flits_of(l2_items) / payload_of(l2_items);
+    // Both streams count over one window: one can end long before the other, and the sum of
+    // two rates over different windows can exceed the link without a flit too many.
+    double fl = measured_rate(out, r, r.arg.iters * (flits_of(dsm_items) + flits_of(l2_items)) / 2.0,
+                              [](uint32_t b, uint32_t) { return b == 0; });
     report("DSMEM + global flits/cycle", fl, g[0] / 8.0 + g[1] * flits_of(l2_items) / payload_of(l2_items),
            "sm_port_mix_flits_pc", 1.0);
     within("DSMEM + global flits within the link", fl, (double)cfg.egress_bytes / cfg.flit_bytes);

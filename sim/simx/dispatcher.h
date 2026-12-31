@@ -23,12 +23,26 @@ class Core;
 
 class Dispatcher : public SimObject<Dispatcher> {
 public:
+	// Per issue slice, the unit's dispatch queue.
 	std::vector<SimChannel<instr_trace_t*>> Inputs;
+	// Per block, what the unit accepts this cycle, or its input buffer.
 	std::vector<SimChannel<instr_trace_t*>> Outputs;
 
-	Dispatcher(const SimContext& ctx, const char* name, Core* core, uint32_t buf_size, uint32_t block_size, uint32_t num_lanes);
+	// queue_size: instructions a slice's queue holds, the limit of its dispatch credits.
+	// out_buf: the unit has an input buffer; else the queues' outputs are its inputs.
+	Dispatcher(const SimContext& ctx, const char* name, Core* core, uint32_t queue_size, bool out_buf, uint32_t block_size, uint32_t num_lanes);
 
 	virtual ~Dispatcher();
+
+	uint32_t queue_size() const { return queue_size_; }
+
+	// Whether the slice's queue handed over an instruction's last packet in the
+	// last tick; reading clears it.
+	bool take_release(uint32_t iw) {
+		bool released = released_.at(iw);
+		released_.at(iw) = 0;
+		return released;
+	}
 
 protected:
 	virtual void on_reset();
@@ -38,14 +52,15 @@ private:
 	bool is_issued(const instr_trace_t* trace, uint32_t pid) const;
 
 	Core*    core_;
+	uint32_t queue_size_;
+	bool     out_buf_;
 	uint32_t block_size_;
 	uint32_t num_lanes_;
 	uint32_t num_blocks_;
-	uint64_t slept_at_ = 0;
-	bool asleep_ = false;
 	uint32_t num_packets_;
 	uint32_t batch_idx_;
 	std::vector<int> block_pids_;
+	std::vector<uint8_t> released_;
 
 	friend class SimObject<Dispatcher>;
 };

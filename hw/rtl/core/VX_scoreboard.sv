@@ -66,17 +66,18 @@ module VX_scoreboard import VX_gpu_pkg::*; #(
     // going-full (not full): a 1-slot guard band keeps outstanding <= queue
     // depth despite the registered suppress lag, so an issued op never stalls
     // in the shared operand-collection path and HoL-blocks another FU.
-    // A warp that holds the slice for its uop sequence is exempt: the queue is
+    // A warp that holds the slice for its uop sequence is exempt: a queue can be
     // shorter than the way from issue to the unit, so the limit would cap the
-    // sequence at half a uop per cycle, and no other warp may issue meanwhile.
-    // Its uops then fill the pipeline up to the unit, which the count covers.
-    localparam FU_PENDING_MAX = 32;
+    // sequence below one uop per cycle, and no other warp may issue meanwhile.
+    // Its uops then fill the pipeline up to the unit, which the count covers:
+    // four places per collector, five in the buffers around them and the queue's.
+    localparam FU_PATH_PLACES = 4 * `VX_CFG_NUM_OPCS + 5;
     wire fu_held;
     for (genvar e = 0; e < NUM_EX_UNITS; ++e) begin : g_fu_goingfull
         wire fu_overflow;
         VX_pending_size #(
-            .SIZE     (FU_PENDING_MAX),
-            .ALM_FULL (DISPATCH_QSIZE - 1)
+            .SIZE     (FU_PATH_PLACES + dispatch_qsize(e) + 1),
+            .ALM_FULL (dispatch_qsize(e) - 1)
         ) fu_pending (
             .clk        (clk),
             .reset      (reset),

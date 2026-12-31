@@ -13,8 +13,10 @@
 
 // One issue slice between the hazard check and the units: nothing lost, order
 // kept per warp and unit, a sequence never interleaved at its unit, a stalled
-// unit does not block another one, a warp that holds the slice issues one uop
-// per cycle, and everything finishes with dependencies, slow memory and barriers.
+// unit does not block another one, independent instructions of many warps keep
+// the ALU, the FPU and the load/store unit busy, a warp that holds the slice
+// issues one uop per cycle, and everything finishes with dependencies, slow
+// memory and barriers.
 
 #include "VVX_issue_credit_top.h"
 #include <verilated.h>
@@ -101,7 +103,7 @@ public:
   uint32_t warps() const { return top_.num_warps; }
   uint32_t units() const { return top_.num_units; }
   uint32_t opcs() const { return top_.num_opcs; }
-  uint32_t queue() const { return top_.queue_size; }
+  uint32_t queue(uint32_t unit) { return get(top_.queue_size, 32, unit); }
   uint32_t packets() const { return top_.num_packets; }
 
   // Feeds every warp's stream; ends when all is accepted, or after `limit` cycles.
@@ -269,6 +271,33 @@ static void test_isolation(uint64_t stop) {
     printf("beside a stalled unit: %.3f per cycle\n", rate(a));
 }
 
+// Independent instructions of all warps for one unit that accepts every cycle, alone
+// and beside a unit that never does. The way to the unit has as many stages as in
+// SimX (tests/unittest/issue_order).
+static void test_rate() {
+  constexpr uint32_t ALU = 0, LSU = 1, FPU = 3, COUNT = 4096;
+  for (uint32_t unit : {ALU, LSU, FPU}) {
+    for (int stalled : {-1, unit == ALU ? int(LSU) : int(ALU)}) {
+      Bench b;
+      std::vector<std::vector<Op>> s(b.warps());
+      if (stalled >= 0)
+        for (uint32_t i = 0; i < 64; ++i) sequence(s[0], stalled, 1);
+      const uint32_t first = (stalled >= 0) ? 1 : 0, busy = b.warps() - first;
+      for (uint32_t i = 0; i < COUNT; ++i) sequence(s[first + i % busy], unit, 1);
+      auto a = b.run(s, [=](uint32_t e, uint64_t) { return int(e) != stalled; }, 20 * COUNT);
+      check(a.size() == COUNT, "independent instructions incomplete", a.size(), COUNT);
+      if (a.size() != COUNT) continue;
+      const double r = rate(a) * b.packets();
+      printf("independent instructions, unit %u with a queue of %u%s: %.3f packets per cycle\n", unit, b.queue(unit),
+             (stalled >= 0) ? ", beside a stalled unit" : "", r);
+      check(r >= 0.95, "an execution unit waits for the issue", unit, uint64_t(1000 * r));
+      uint64_t least = UINT64_MAX;
+      for (auto& x : a) least = std::min(least, x.cycle - x.collected);
+      check(least == (b.opcs() > 1 ? 5 : 4), "stages between scoreboard and unit", least);
+    }
+  }
+}
+
 // Sequences that accumulate into registers, loads the next instructions wait for,
 // barriers between the warps, and units that stall.
 static void test_dependent(uint32_t seed) {
@@ -347,9 +376,10 @@ int main(int argc, char** argv) {
     if (!strncmp(argv[i], "--rounds=", 9)) rounds = atoi(argv[i] + 9);
   {
     Bench b;
-    printf("%u warps, %u units, %u collectors, queue of %u, %u packets\n", b.warps(), b.units(), b.opcs(), b.queue(), b.packets());
+    printf("%u warps, %u units, %u collectors, %u packets\n", b.warps(), b.units(), b.opcs(), b.packets());
   }
   test_single_warp();
+  test_rate();
   for (uint64_t stop : {0, 50, 101, 202, 303})
     test_isolation(stop);
   uint32_t warps = Bench().warps();

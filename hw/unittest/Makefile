@@ -897,6 +897,20 @@ run-issue-credit:
 	  $(MAKE) -C issue_credit run CONFIGS="$$c" || rc=1; \
 	done; exit $$rc
 
+# The issue stage up to the units' inputs, the RTL's and SimX's under the same
+# instructions, cycle by cycle: 8 warps have one collector per slice, the last shape an FPU and an SFU of
+# half the width (two packets): there SimX's cycles are printed, not checked (known gap), and
+# the RTL's rate is the one with VX_nz_iterator's empty cycle per instruction.
+# 32 threads cost the RTL compile time only.
+ISSUE_MODEL_HALF := -DVX_CFG_NUM_FPU_LANES=16 -DVX_CFG_NUM_SFU_LANES=16
+run-issue-model:
+	rc=0; for s in "8 4" "32 4" "64 4" "32 32 $(ISSUE_MODEL_HALF)"; do \
+	  set -- $$s; w=$$1; t=$$2; shift 2; \
+	  $(MAKE) -C issue_model clean && \
+	  $(MAKE) -C issue_model compare SHAPE="-DVX_CFG_NUM_WARPS=$$w -DVX_CFG_NUM_THREADS=32 $$*" \
+	    RTL_SHAPE="-DVX_CFG_NUM_WARPS=$$w -DVX_CFG_NUM_THREADS=$$t $$*" || rc=1; \
+	done; exit $$rc
+
 # The operand stage with the tensor unit's own accesses to the accumulators, with
 # one collector per slice, with two and with four (RV64 only).
 run-operands:

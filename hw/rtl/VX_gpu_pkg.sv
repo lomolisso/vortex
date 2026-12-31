@@ -850,7 +850,18 @@ package VX_gpu_pkg;
     // Machine-mode trap CSRs stored per warp in the scheduler: mstatus, mtvec, mepc, mcause, mtval.
     localparam NUM_TRAP_CSRS = 5;
 
-    localparam DISPATCH_QSIZE = `VX_CFG_DISPATCH_QUEUE_SIZE;
+    // Instructions a slice's dispatch queue holds for an execution unit.
+    function automatic integer dispatch_qsize(input integer ex);
+        if (ex == EX_SFU) begin
+            return `VX_CFG_SFU_DISPATCH_QUEUE_SIZE;
+        end
+    `ifdef VX_CFG_EXT_TCU_ENABLE
+        if (ex == EX_TCU) begin
+            return `VX_CFG_TCU_DISPATCH_QUEUE_SIZE;
+        end
+    `endif
+        return `VX_CFG_DISPATCH_QUEUE_SIZE;
+    endfunction
 
     localparam PER_OPC_WARPS = PER_ISSUE_WARPS / `VX_CFG_NUM_OPCS;
     localparam PER_OPC_NW_BITS = `CLOG2(PER_OPC_WARPS);

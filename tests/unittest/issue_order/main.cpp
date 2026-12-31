@@ -31,7 +31,15 @@ using namespace vortex;
 
 constexpr uint32_t UNITS = (uint32_t)FUType::Count;
 constexpr uint32_t WARPS = PER_ISSUE_WARPS;
-constexpr uint32_t QUEUE = VX_CFG_DISPATCH_QUEUE_SIZE;
+
+// Instructions a unit's dispatch queue holds.
+static uint32_t queue_of(uint32_t unit) {
+  if (unit == (uint32_t)FUType::SFU) return VX_CFG_SFU_DISPATCH_QUEUE_SIZE;
+#ifdef VX_CFG_EXT_TCU_ENABLE
+  if (unit == (uint32_t)FUType::TCU) return VX_CFG_TCU_DISPATCH_QUEUE_SIZE;
+#endif
+  return VX_CFG_DISPATCH_QUEUE_SIZE;
+}
 
 struct Op {
   uint32_t unit;
@@ -72,7 +80,7 @@ public:
   Bench() : operands_(Operands::Create("operands", nullptr)) {}
 
   // Issues one instruction per cycle from ready warps in turn, a started sequence
-  // alone until its last uop. At most QUEUE instructions are on the way to a unit,
+  // alone until its last uop. At most a queue of instructions is on the way to a unit,
   // a started sequence apart: those counted may wait for the sequence to end.
   std::vector<Accept> run(const Streams& streams, const std::function<bool(uint32_t, uint64_t)>& ready, uint64_t limit) {
     auto& platform = SimPlatform::instance();
@@ -108,7 +116,7 @@ public:
         if (w >= streams.size() || next[w] == streams[w].size() || cycle < resume[w]) continue;
         if (holder >= 0 && holder != (int)w) continue;
         auto& op = streams[w][next[w]];
-        if (holder < 0 && pending[op.unit] >= QUEUE) continue;
+        if (holder < 0 && pending[op.unit] >= queue_of(op.unit)) continue;
         auto trace = make(w, op);
         if (!operands_->Input.try_send(trace.get())) break;
         sent[w].push_back({std::move(trace), op, cycle});
@@ -182,10 +190,24 @@ static void test_random(Bench& b, uint32_t seed, bool singles) {
   check(a.size() == size_of(s), "instructions lost", a.size(), size_of(s));
 }
 
+// The operands of an instruction take as many cycles as in the RTL
+// (hw/unittest/issue_credit).
+static void test_stages(Bench& b) {
+  Streams s(WARPS);
+  for (uint32_t w = 0; w < WARPS; ++w)
+    for (uint32_t i = 0; i < 64; ++i) sequence(s[w], 0, 1);
+  auto a = b.run(s, always, 4000);
+  check(a.size() == size_of(s), "instructions lost", a.size(), size_of(s));
+  uint64_t least = UINT64_MAX;
+  for (auto& x : a) least = std::min(least, x.cycle - x.issued);
+  check(least == (VX_CFG_NUM_OPCS > 1 ? 5 : 4), "cycles from the issue to the merged operands", least);
+}
+
 int main(int argc, char** argv) {
   uint32_t rounds = (argc > 1) ? atoi(argv[1]) : 20;
   std::printf("%u warps, %u units, %u collectors\n", WARPS, UNITS, (uint32_t)VX_CFG_NUM_OPCS);
   Bench b;
+  test_stages(b);
   for (uint32_t other = 1; other < WARPS; ++other)
     for (uint32_t offset = 0; offset < 16; ++offset)
       test_meeting(b, other, offset);

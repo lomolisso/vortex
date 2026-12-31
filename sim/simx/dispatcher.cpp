@@ -16,30 +16,32 @@
 
 using namespace vortex;
 
-Dispatcher::Dispatcher(const SimContext& ctx, const char* name, Core* core, uint32_t buf_size, uint32_t block_size, uint32_t num_lanes)
+Dispatcher::Dispatcher(const SimContext& ctx, const char* name, Core* core, uint32_t queue_size, bool out_buf, uint32_t block_size, uint32_t num_lanes)
   : SimObject<Dispatcher>(ctx, name)
-  , Inputs(VX_CFG_ISSUE_WIDTH, this)
-  // physical block count, matches downstream FU; each output is the per-FU
-  // dispatch queue, depth = VX_CFG_DISPATCH_QUEUE_SIZE.
-  , Outputs(block_size, SimChannel<instr_trace_t*>(this, buf_size))
+  // the queue's output register holds one instruction more
+  , Inputs(VX_CFG_ISSUE_WIDTH, SimChannel<instr_trace_t*>(this, queue_size + 1))
+  , Outputs(block_size, SimChannel<instr_trace_t*>(this, out_buf ? 2 : 1))
   , core_(core)
+  , queue_size_(queue_size)
+  , out_buf_(out_buf)
   , block_size_(block_size)
   , num_lanes_(num_lanes)
   , num_blocks_(VX_CFG_ISSUE_WIDTH / block_size)
   , num_packets_(VX_CFG_NUM_THREADS / num_lanes)
   , batch_idx_(0)
   , block_pids_(block_size, 0)
+  , released_(VX_CFG_ISSUE_WIDTH, 0)
 {}
 
 Dispatcher::~Dispatcher() {}
 
 void Dispatcher::on_reset() {
-  asleep_ = false;
   this->tick_wake();
   batch_idx_ = 0;
   for (auto& bp : block_pids_) {
     bp = 0;
   }
+  std::fill(released_.begin(), released_.end(), 0);
 }
 
 static bool has_active(const ThreadMask& tmask, uint32_t first, uint32_t count) {
@@ -72,11 +74,14 @@ bool Dispatcher::is_issued(const instr_trace_t* trace, uint32_t pid) const {
 }
 
 void Dispatcher::on_tick() {
-  const uint64_t now = SimPlatform::instance().cycles();
-  if (asleep_) {
-    // The batch selection rotates every cycle without input: catch up.
-    batch_idx_ = (batch_idx_ + (now - slept_at_ - 1)) % num_blocks_;
-    asleep_ = false;
+  // The next batch: the lowest one with an instruction, looked up before this
+  // cycle's pops as the RTL's arbiter does; without any it is the last batch.
+  uint32_t next_batch = num_blocks_ - 1;
+  for (uint32_t i = 0; i < Inputs.size(); ++i) {
+    if (!Inputs.at(i).empty()) {
+      next_batch = i / block_size_;
+      break;
+    }
   }
 
   // process inputs
@@ -158,13 +163,13 @@ void Dispatcher::on_tick() {
       ++block_sent;
     }
     DT(3, this->name() << "-pipeline dispatch: " << *new_trace);
-    output.send(new_trace, 1);
+    output.send(new_trace, out_buf_ ? 1 : 0);
+    released_.at(i) = new_trace->eop;
   }
 
   // advance to next batch once all blocks in the current batch have been processed
   if (block_sent == block_size_) {
-    // round-robin batch selection
-    batch_idx_ = (batch_idx_ + 1) % num_blocks_;
+    batch_idx_ = next_batch;
     for (auto& bp : block_pids_) {
       bp = 0;
     }
@@ -172,8 +177,7 @@ void Dispatcher::on_tick() {
       if (input.size() != 0)
         return;
     }
-    slept_at_ = now;
-    asleep_ = true;
-    this->tick_sleep();
+    if (batch_idx_ == num_blocks_ - 1) // where it rests without input
+      this->tick_sleep();
   }
 };

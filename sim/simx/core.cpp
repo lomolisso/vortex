@@ -79,7 +79,7 @@ public:
     , fetch_latch_(ctx, "fetch_latch", 2, 2)
     , decode_latch_(ctx, "decode_latch", 1, 2)
     , pending_icache_(VX_CFG_NUM_WARPS)
-    , ibuffer_arbs_(VX_CFG_ISSUE_WIDTH, {ArbiterType::GTO, PER_ISSUE_WARPS})
+    , ibuffer_arbs_(VX_CFG_ISSUE_WIDTH)
     , fu_credits_(VX_CFG_ISSUE_WIDTH, std::vector<uint32_t>((uint32_t)FUType::Count, 0))
     , fu_goingfull_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
     , fu_full_(VX_CFG_ISSUE_WIDTH, BitVector<>((uint32_t)FUType::Count, 0))
@@ -117,6 +117,7 @@ public:
 
     // create operands
     for (uint32_t iw = 0; iw < VX_CFG_ISSUE_WIDTH; ++iw) {
+      ibuffer_arbs_.at(iw) = Arbiter(ArbiterType::GTO, PER_ISSUE_WARPS); // copies would share one state
       snprintf(sname, 100, "%s-operand%d", name.c_str(), iw);
       operands_.at(iw) = Operands::Create(sname, simobject_);
     }
@@ -238,12 +239,20 @@ public:
 
 
     // initialize dispatchers
-    dispatchers_.at((int)FUType::ALU) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, VX_CFG_DISPATCH_QUEUE_SIZE, VX_CFG_NUM_ALU_BLOCKS, VX_CFG_NUM_ALU_LANES);
-    dispatchers_.at((int)FUType::FPU) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, VX_CFG_DISPATCH_QUEUE_SIZE, VX_CFG_NUM_FPU_BLOCKS, VX_CFG_NUM_FPU_LANES);
-    dispatchers_.at((int)FUType::LSU) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, VX_CFG_DISPATCH_QUEUE_SIZE, VX_CFG_NUM_LSU_BLOCKS, VX_CFG_NUM_LSU_LANES);
-    dispatchers_.at((int)FUType::SFU) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, VX_CFG_DISPATCH_QUEUE_SIZE, VX_CFG_NUM_SFU_BLOCKS, VX_CFG_NUM_SFU_LANES);
+    auto create_dispatcher = [&](FUType fu, uint32_t queue_size, bool out_buf, uint32_t blocks, uint32_t lanes) {
+      dispatchers_.at((int)fu) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, queue_size, out_buf, blocks, lanes);
+    };
+    // A unit as wide as the issue stage takes its instructions straight from the queues.
+    auto partial = [](uint32_t blocks, uint32_t lanes) {
+      return blocks != VX_CFG_ISSUE_WIDTH || lanes != VX_CFG_SIMD_WIDTH;
+    };
+    create_dispatcher(FUType::ALU, VX_CFG_DISPATCH_QUEUE_SIZE, partial(VX_CFG_NUM_ALU_BLOCKS, VX_CFG_NUM_ALU_LANES), VX_CFG_NUM_ALU_BLOCKS, VX_CFG_NUM_ALU_LANES);
+    create_dispatcher(FUType::FPU, VX_CFG_DISPATCH_QUEUE_SIZE, partial(VX_CFG_NUM_FPU_BLOCKS, VX_CFG_NUM_FPU_LANES), VX_CFG_NUM_FPU_BLOCKS, VX_CFG_NUM_FPU_LANES);
+    // The LSU model holds its input buffer itself (req_queue).
+    create_dispatcher(FUType::LSU, VX_CFG_DISPATCH_QUEUE_SIZE, false, VX_CFG_NUM_LSU_BLOCKS, VX_CFG_NUM_LSU_LANES);
+    create_dispatcher(FUType::SFU, VX_CFG_SFU_DISPATCH_QUEUE_SIZE, true, VX_CFG_NUM_SFU_BLOCKS, VX_CFG_NUM_SFU_LANES);
   #ifdef VX_CFG_EXT_TCU_ENABLE
-    dispatchers_.at((int)FUType::TCU) = SimPlatform::instance().create_object<Dispatcher>(name.c_str(), simobject_, VX_CFG_DISPATCH_QUEUE_SIZE, VX_CFG_NUM_TCU_BLOCKS, VX_CFG_NUM_TCU_LANES);
+    create_dispatcher(FUType::TCU, VX_CFG_TCU_DISPATCH_QUEUE_SIZE, true, VX_CFG_NUM_TCU_BLOCKS, VX_CFG_NUM_TCU_LANES);
   #endif
 
     // initialize execute units
@@ -798,7 +807,7 @@ public:
       // own going-full flag and each warp's copy of it (VX_scoreboard).
       fu_full_.at(iw) = fu_goingfull_.at(iw);
       for (uint32_t fu = 0; fu < (uint32_t)FUType::Count; ++fu) {
-        bool goingfull = fu_credits_.at(iw).at(fu) >= VX_CFG_DISPATCH_QUEUE_SIZE - 1;
+        bool goingfull = fu_credits_.at(iw).at(fu) >= dispatchers_.at(fu)->queue_size() - 1;
         fu_goingfull_.at(iw).set(fu, goingfull);
       }
 
@@ -816,16 +825,19 @@ public:
       auto& dispatch = dispatchers_.at(fu);
       auto& func_unit = func_units_.at(fu);
       uint32_t nb = func_unit->num_blocks();
+      // return the dispatch credit when the last packet leaves the queue
+      for (uint32_t iw = 0; iw < VX_CFG_ISSUE_WIDTH; ++iw) {
+        if (dispatch->take_release(iw)) {
+          assert(fu_credits_.at(iw).at(fu) != 0);
+          --fu_credits_.at(iw).at(fu);
+        }
+      }
       for (uint32_t b = 0; b < nb; ++b) {
         if (dispatch->Outputs.at(b).empty())
           continue;
         auto trace = dispatch->Outputs.at(b).peek();
         if (func_unit->input(b).try_send(trace)) {
           dispatch->Outputs.at(b).pop();
-          // return the dispatch credit when the FU accepts the last packet
-          uint32_t iw = trace->wid % VX_CFG_ISSUE_WIDTH;
-          if (trace->eop && fu_credits_.at(iw).at(fu) > 0)
-            --fu_credits_.at(iw).at(fu);
         } else {
           // track functional unit stalls
           switch ((FUType)fu) {
