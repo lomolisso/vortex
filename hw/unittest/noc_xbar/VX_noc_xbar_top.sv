@@ -18,7 +18,7 @@
 // The switches of a partition's CPCs and MPs and the lanes between them, with C++
 // generators in place of SMs and slices. A flit travels as a 64-bit tag spread over
 // its whole width: word 0 is the tag, every other word a pattern of it, and the
-// destination (the tag's low bits) overwrites its field. *_ok says that all of a
+// destination (the tag's low bits, for an SM its index) overwrites its field. *_ok says that all of a
 // flit arrived. XB_REQ_W/XB_RSP_W = 64 carry the tag alone, which is enough for
 // timing and order.
 module VX_noc_xbar_top #(
@@ -70,6 +70,25 @@ module VX_noc_xbar_top #(
     localparam RSP_LSB = `XB_DST_HIGH ? (`XB_RSP_W - 12) : 0;
     localparam REQ_BEATW = `CDIV(`XB_REQ_W, `XB_SER) * `XB_CLK_MUL;
     localparam RSP_BEATW = `CDIV(`XB_RSP_W, `XB_SER) * `XB_CLK_MUL;
+    localparam SMW = `LOG2UP(M);
+    localparam SPT = `XB_CPC_SMS / `XB_TPCS;
+    localparam CPG = C / `XB_GPCS;          // CPCs of a GPC
+    localparam GS  = CPG * `XB_CPC_SMS;     // its SMs
+
+    `STATIC_ASSERT((`XB_TPCS == 1) || `XB_DST_HIGH, ("the tag keeps the SM's place, so its index needs a field of its own"))
+    `STATIC_ASSERT((`XB_MULTICAST == 0) || (GS <= 16), ("the tag has room for 16 SMs of a GPC"))
+
+    // The index of the SM at a place in the order of the ports, and back within a GPC.
+    function automatic logic [SMW-1:0] index_of(input logic [SMW-1:0] at);
+        integer cpc, sm;
+        cpc = 32'(at) / `XB_CPC_SMS;
+        sm  = 32'(at) % `XB_CPC_SMS;
+        return SMW'(cpc / CPG * GS + (sm / SPT * CPG + cpc % CPG) * SPT + sm % SPT);
+    endfunction
+
+    function automatic integer place_of(input integer index);
+        return (index / SPT % CPG) * `XB_CPC_SMS + index / SPT / CPG * SPT + index % SPT;
+    endfunction
 
     wire [M-1:0][`XB_REQ_W-1:0] req_in_data;
     wire [L-1:0][`XB_REQ_W-1:0] req_out_data;
@@ -79,23 +98,23 @@ module VX_noc_xbar_top #(
     for (genvar i = 0; i < M; ++i) begin : g_sm
         VX_noc_xbar_spread #(
             .DATAW (`XB_REQ_W), .DST_LSB (REQ_LSB), .DSTW (`LOG2UP(L))
-        ) spread (.tag (req_in_tag[i]), .data (req_in_data[i]));
+        ) spread (.tag (req_in_tag[i]), .dst (req_in_tag[i][`LOG2UP(L)-1:0]), .data (req_in_data[i]));
         wire [`XB_RSP_W-1:0] again;
         assign rsp_out_tag[i] = rsp_out_data[i][63:0];
         VX_noc_xbar_spread #(
-            .DATAW (`XB_RSP_W), .DST_LSB (RSP_LSB), .DSTW (`LOG2UP(M))
-        ) check (.tag (rsp_out_tag[i]), .data (again));
+            .DATAW (`XB_RSP_W), .DST_LSB (RSP_LSB), .DSTW (SMW)
+        ) check (.tag (rsp_out_tag[i]), .dst (index_of(rsp_out_tag[i][SMW-1:0])), .data (again));
         assign rsp_out_ok[i] = (again == rsp_out_data[i]);
     end
     for (genvar i = 0; i < L; ++i) begin : g_slice
         VX_noc_xbar_spread #(
-            .DATAW (`XB_RSP_W), .DST_LSB (RSP_LSB), .DSTW (`LOG2UP(M))
-        ) spread (.tag (rsp_in_tag[i]), .data (rsp_in_data[i]));
+            .DATAW (`XB_RSP_W), .DST_LSB (RSP_LSB), .DSTW (SMW)
+        ) spread (.tag (rsp_in_tag[i]), .dst (index_of(rsp_in_tag[i][SMW-1:0])), .data (rsp_in_data[i]));
         wire [`XB_REQ_W-1:0] again;
         assign req_out_tag[i] = req_out_data[i][63:0];
         VX_noc_xbar_spread #(
             .DATAW (`XB_REQ_W), .DST_LSB (REQ_LSB), .DSTW (`LOG2UP(L))
-        ) check (.tag (req_out_tag[i]), .data (again));
+        ) check (.tag (req_out_tag[i]), .dst (req_out_tag[i][`LOG2UP(L)-1:0]), .data (again));
         assign req_out_ok[i] = (again == req_out_data[i]);
     end
 
@@ -115,7 +134,16 @@ module VX_noc_xbar_top #(
     wire [C-1:0] cpc_busy;
     wire [P-1:0] mp_busy;
 
+    // The tag says which SMs a reply goes to (bits 63:48), by their places.
     for (genvar c = 0; c < C; ++c) begin : g_cpc
+        wire [P*K-1:0][`XB_RSP_W-1:0] arr_data;
+        wire [P*K-1:0][GS-1:0]        arr_set;
+        for (genvar l = 0; l < P * K; ++l) begin : g_set
+            for (genvar k = 0; k < GS; ++k) begin : g_sm
+                assign arr_set[l][k] = `XB_MULTICAST ? arr_data[l][48 + place_of(k) % 16] : 1'b0;
+            end
+            `UNUSED_VAR (arr_data[l])
+        end
         VX_cpc_noc #(
             .INSTANCE_ID ($sformatf("cpc%0d", c)),
             .REQ_DATAW    (`XB_REQ_W),
@@ -126,17 +154,20 @@ module VX_noc_xbar_top #(
             .RSP_MAX_LEN  (`XB_RSP_LEN),
             .NUM_CPCS     (C),
             .CPCS_PER_GPC (C / `XB_GPCS),
-            .TPCS_PER_CPC (1),
-            .SMS_PER_TPC  (`XB_CPC_SMS),
+            .TPCS_PER_CPC (`XB_TPCS),
+            .SMS_PER_TPC  (SPT),
             .NUM_MPS      (P),
             .MP_SLICES    (`XB_MP_SLICES),
             .LANES        (K),
             .CPC_DEPTH    (`XB_CPC_DEPTH),
             .CPC_SRAM     (`XB_CPC_SRAM),
             .MP_DEPTH     (`XB_MP_DEPTH),
+            .RPL_SRAM     (`XB_RPL_SRAM),
             .SLICE_QUEUES (`XB_SLICE_QUEUES),
             .EGR_DEPTH    (`XB_EGR_DEPTH),
             .EGR_BLOCKS   (`XB_BLOCKS),
+            .MULTICAST    (`XB_MULTICAST),
+            .CPC_ID       (c % CPG),
             .STAGES_END   (`XB_STAGES_0),
             .STAGES_LANE  (`XB_STAGES_1),
             .SER          (`XB_SER),
@@ -168,6 +199,9 @@ module VX_noc_xbar_top #(
             .lane_rsp_tail    (cpc_rsp_tail[c]),
             .lane_rsp_data    (cpc_rsp_data[c]),
             .lane_rsp_credit  (cpc_rsp_credit[c]),
+            `UNUSED_PIN (arr_rsp_valid),
+            .arr_rsp_data     (arr_data),
+            .arr_rsp_set      (arr_set),
             .req_beat (req_sm_beat[c * `XB_CPC_SMS +: `XB_CPC_SMS]),
             .rsp_beat (rsp_sm_beat[c * `XB_CPC_SMS +: `XB_CPC_SMS]),
             .busy     (cpc_busy[c])
@@ -175,6 +209,26 @@ module VX_noc_xbar_top #(
     end
 
     for (genvar m = 0; m < P; ++m) begin : g_mp
+        // The tag says what a request needs (bits 23:22) and who asked for a reply (31:24).
+        wire [C*K-1:0][`XB_REQ_W-1:0] arr_data;
+        wire [C*K-1:0][1:0]           arr_need;
+        wire [`XB_MP_SLICES-1:0][`XB_RSP_W-1:0]    left_data;
+        wire [`XB_MP_SLICES-1:0][SMW-1:0]          left_sm;
+        wire [`XB_MP_SLICES-1:0]                   left_push;
+        wire [`XB_MP_SLICES-1:0][`XB_RSP_W-1:0]    arr_rsp;
+        wire [`XB_MP_SLICES-1:0][GS-1:0]           arr_set;
+        for (genvar l = 0; l < C * K; ++l) begin : g_need
+            assign arr_need[l] = arr_data[l][23:22];
+            `UNUSED_VAR (arr_data[l])
+        end
+        for (genvar i = 0; i < `XB_MP_SLICES; ++i) begin : g_left
+            assign left_sm[i]   = index_of(left_data[i][24 +: SMW]);
+            assign left_push[i] = left_data[i][23];
+            for (genvar k = 0; k < GS; ++k) begin : g_sm
+                assign arr_set[i][k] = `XB_MULTICAST ? arr_rsp[i][48 + place_of(k) % 16] : 1'b0;
+            end
+            `UNUSED_VAR ({left_data[i], arr_rsp[i]})
+        end
         VX_mp_noc #(
             .INSTANCE_ID ($sformatf("mp%0d", m)),
             .REQ_DATAW    (`XB_REQ_W),
@@ -185,8 +239,8 @@ module VX_noc_xbar_top #(
             .RSP_MAX_LEN  (`XB_RSP_LEN),
             .NUM_CPCS     (C),
             .CPCS_PER_GPC (C / `XB_GPCS),
-            .TPCS_PER_CPC (1),
-            .SMS_PER_TPC  (`XB_CPC_SMS),
+            .TPCS_PER_CPC (`XB_TPCS),
+            .SMS_PER_TPC  (SPT),
             .NUM_MPS      (P),
             .MP_SLICES    (`XB_MP_SLICES),
             .LANES        (K),
@@ -194,6 +248,9 @@ module VX_noc_xbar_top #(
             .MP_DEPTH     (`XB_MP_DEPTH),
             .MP_SRAM      (`XB_MP_SRAM),
             .RPL_DEPTH    (`XB_RPL_DEPTH),
+            .RPL_SRAM     (`XB_RPL_SRAM),
+            .RPL_PLACES   (`XB_PLACES),
+            .MULTICAST    (`XB_MULTICAST),
             .EGR_DEPTH    (`XB_EGR_DEPTH),
             .STAGES_END   (`XB_STAGES_2),
             .STAGES_LANE  (`XB_STAGES_1),
@@ -228,6 +285,16 @@ module VX_noc_xbar_top #(
             .slice_rsp_ready  (rsp_in_ready[m * `XB_MP_SLICES +: `XB_MP_SLICES]),
             .req_beat (req_slice_beat[m * `XB_MP_SLICES +: `XB_MP_SLICES]),
             .rsp_beat (rsp_slice_beat[m * `XB_MP_SLICES +: `XB_MP_SLICES]),
+            `UNUSED_PIN (arr_req_valid),
+            .arr_req_data   (arr_data),
+            .arr_req_need   (arr_need),
+            `UNUSED_PIN (left_rsp_valid),
+            .left_rsp_data  (left_data),
+            .left_rsp_sm    (left_sm),
+            .left_rsp_push  (left_push),
+            `UNUSED_PIN (arr_rsp_valid),
+            .arr_rsp_data   (arr_rsp),
+            .arr_rsp_set    (arr_set),
             .busy     (mp_busy[m])
         );
     end
@@ -297,6 +364,7 @@ module VX_noc_xbar_spread #(
     parameter DSTW    = 1
 ) (
     input  wire [63:0]      tag,
+    input  wire [DSTW-1:0]  dst,
     output wire [DATAW-1:0] data
 );
     localparam WORDS = `CDIV(DATAW, 64);
@@ -308,7 +376,7 @@ module VX_noc_xbar_spread #(
         end
         words[0] = tag;
         flit = DATAW'(words);
-        flit[DST_LSB +: DSTW] = tag[DSTW-1:0];
+        flit[DST_LSB +: DSTW] = dst;
     end
     assign data = flit;
     `UNUSED_VAR (words)

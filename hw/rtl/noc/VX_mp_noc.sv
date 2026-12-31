@@ -16,6 +16,15 @@
 
 // The switches of a memory partition (MP). Requests: the lanes of every CPC to the
 // MP's slices. Replies: the slices to the lanes of every CPC.
+//
+// With RPL_PLACES a request that will have a reply leaves for its slice only with a place
+// for it in the slice's reply store: a slice never waits for that store, and the CPCs
+// share its places (VX_noc_places). What a packet needs, and whose place a reply had, is
+// in fields that this module does not know: it shows the flits (`arr_req_data`,
+// `left_rsp_data`) and is told in the same cycle.
+//
+// With MULTICAST a reply can go to several SMs of a GPC. It is read from the slice's
+// store once for each of their CPCs, and the CPC's switch copies it to the SMs.
 module VX_mp_noc import VX_noc_sw_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter REQ_DATAW    = 1,
@@ -38,6 +47,9 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
     parameter MP_DEPTH     = 64,
     parameter MP_SRAM      = 1,
     parameter RPL_DEPTH    = 16,
+    parameter RPL_SRAM     = 0,
+    parameter RPL_PLACES   = 0,
+    parameter MULTICAST    = 0,
     parameter EGR_DEPTH    = 16,
 
     parameter STAGES_END   = 0,         // between a slice and the switches
@@ -51,7 +63,9 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
     parameter NUM_LANES    = NUM_CPCS * LANES,
     parameter REQ_BEATW    = `CDIV(REQ_DATAW, SER) * CLK_MUL,
     parameter RSP_BEATW    = `CDIV(RSP_DATAW, SER) * CLK_MUL,
-    parameter REQ_CREDITW  = 1 + `LOG2UP(MP_SLICES)
+    parameter REQ_CREDITW  = 1 + `LOG2UP(MP_SLICES),
+    parameter SMW          = `LOG2UP(NUM_CPCS * TPCS_PER_CPC * SMS_PER_TPC),
+    parameter SETW         = CPCS_PER_GPC * TPCS_PER_CPC * SMS_PER_TPC
 ) (
     input  wire                                clk,
     input  wire                                reset,
@@ -82,16 +96,34 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
     input  wire [MP_SLICES-1:0][RSP_DATAW-1:0] slice_rsp_data,
     output wire [MP_SLICES-1:0]                slice_rsp_ready,
 
+    // With RPL_PLACES. The flit that ends its way over a lane now, and what it needs if it
+    // is a head: bit 0 a place for an answer, bit 1 for a push.
+    output wire [NUM_LANES-1:0]                 arr_req_valid,
+    output wire [NUM_LANES-1:0][REQ_DATAW-1:0]  arr_req_data,
+    input  wire [NUM_LANES-1:0][1:0]            arr_req_need,
+    // The reply whose place is free again, the SM that asked and whether for a push.
+    output wire [MP_SLICES-1:0]                 left_rsp_valid,
+    output wire [MP_SLICES-1:0][RSP_DATAW-1:0]  left_rsp_data,
+    input  wire [MP_SLICES-1:0][SMW-1:0]        left_rsp_sm,
+    input  wire [MP_SLICES-1:0]                 left_rsp_push,
+
+    // With MULTICAST. The reply that arrives from a slice now, and the SMs it goes to: bit
+    // k is the SM with index dst + k, dst being the first of a GPC; 0 is dst alone.
+    output wire [MP_SLICES-1:0]                 arr_rsp_valid,
+    output wire [MP_SLICES-1:0][RSP_DATAW-1:0]  arr_rsp_data,
+    input  wire [MP_SLICES-1:0][SETW-1:0]       arr_rsp_set,
+
     // A beat on the wires to and from a slice, for counters.
     output wire [MP_SLICES-1:0]                req_beat,
     output wire [MP_SLICES-1:0]                rsp_beat,
     output wire                                busy        // a packet is on its way
 );
-    localparam SMW     = `LOG2UP(NUM_CPCS * TPCS_PER_CPC * SMS_PER_TPC);
     localparam CPCW    = `LOG2UP(NUM_CPCS);
     localparam INW     = `LOG2UP(TPCS_PER_CPC * SMS_PER_TPC);
     localparam SLICEW  = `LOG2UP(NUM_MPS * MP_SLICES);
     localparam LANEW   = `LOG2UP(NUM_LANES);
+    localparam COPIES  = MULTICAST ? CPCS_PER_GPC : 1;
+    localparam RSP_OUTW = (COPIES > 1) ? NUM_LANES : LANEW;
     localparam ENDW    = `LOG2UP(MP_SLICES);
     localparam REQ_ENDW = `CDIV(REQ_DATAW, END_SER) * END_MUL;
     localparam RSP_ENDW = `CDIV(RSP_DATAW, END_SER) * END_MUL;
@@ -99,6 +131,7 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
 
     `STATIC_ASSERT(MP_DEPTH >= credits_for(STAGES_LANE, SER, CLK_DIV, CLK_MUL, REQ_MAX_LEN, CPC_SRAM ? 5 : 4), ("the MP's request stores are too short for the lanes"))
     `STATIC_ASSERT(RPL_DEPTH >= credits_for(STAGES_END, END_SER, END_DIV, END_MUL, RSP_MAX_LEN, 1), ("the MP's reply stores are too short for the links of the slices"))
+    `STATIC_ASSERT((RPL_PLACES == 0) || (RSP_MAX_LEN == 1), ("a place in the reply store holds one flit"))
 
     wire last;
     VX_link_phase #(
@@ -116,6 +149,8 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
     wire [NUM_LANES-1:0][ENDW-1:0]      req_out;
     wire [NUM_LANES-1:0]                req_credit;
     wire [NUM_LANES-1:0][ENDW-1:0]      req_credit_slice;
+    wire [NUM_LANES-1:0][1:0]           req_need;
+    wire [MP_SLICES-1:0][CPCW-1:0]      left_cpc;
     wire                                req_empty;
     wire [MP_SLICES-1:0] rq_valid, rq_head, rq_tail, rq_credit;
     wire [MP_SLICES-1:0][REQ_ENDW-1:0] rq_data;
@@ -124,9 +159,9 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         wire [SLICEW-1:0] slice = req_flit[l][REQ_DST_LSB +: SLICEW];
         assign req_out[l] = ENDW'(32'(slice) % MP_SLICES);
         assign lane_req_credit[l] = {req_credit_slice[l], req_credit[l]};
-        `UNUSED_VAR (req_flit[l])
+        assign req_need[l] = lane_req_head[l] ? arr_req_need[l] : 2'b00;
     end
-    `UNUSED_VAR (lane_req_head)
+    assign arr_req_data = req_flit;
 
     VX_noc_switch #(
         .INSTANCE_ID (INSTANCE_ID),
@@ -143,7 +178,9 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         .OUT_SER     (END_SER),
         .OUT_DIV     (END_DIV),
         .OUT_MUL     (END_MUL),
-        .OUT_CREDITS (SLICE_CREDITS)
+        .OUT_CREDITS (SLICE_CREDITS),
+        .PLACES      (RPL_PLACES ? RPL_DEPTH : 0),
+        .GROUPS      (NUM_CPCS)
     ) req_switch (
         .clk        (clk),
         .reset      (reset),
@@ -152,9 +189,11 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         .in_data    (lane_req_data),
         .in_credit  (req_credit),
         .in_credit_out (req_credit_slice),
+        .arr_valid  (arr_req_valid),
         .arr_data   (req_flit),
         .arr_out    (req_out),
         .arr_sub    ('0),
+        .arr_need   (req_need),
         .sub_sharer ('0),
         .out_valid  (rq_valid),
         .out_head   (rq_head),
@@ -162,6 +201,11 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         .out_data   (rq_data),
         .out_credit (rq_credit),
         .out_credit_from ('0),
+        .place_back  (left_rsp_valid),
+        .place_group (left_cpc),
+        .place_push  (left_rsp_push),
+        `UNUSED_PIN (left_valid),
+        `UNUSED_PIN (left_data),
         .empty      (req_empty)
     );
 
@@ -215,7 +259,8 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
     wire [MP_SLICES-1:0] rp_valid, rp_head, rp_tail, rp_credit;
     wire [MP_SLICES-1:0][RSP_ENDW-1:0] rp_data;
     wire [MP_SLICES-1:0][RSP_DATAW-1:0] rsp_flit;
-    wire [MP_SLICES-1:0][LANEW-1:0]     rsp_out;
+    wire [MP_SLICES-1:0][RSP_OUTW-1:0]  rsp_out;
+    assign arr_rsp_data = rsp_flit;
     wire                                rsp_empty;
 
     for (genvar i = 0; i < MP_SLICES; ++i) begin : g_rsp
@@ -274,8 +319,38 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
             .cpc    (cpc),
             .in_cpc (in_cpc)
         );
-        assign rsp_out[i] = LANEW'(32'(cpc) * LANES + lane_of(i, 32'(in_cpc), MP_SLICES, LANES));
+        wire [LANEW-1:0] one = LANEW'(32'(cpc) * LANES + lane_of(i, 32'(in_cpc), MP_SLICES, LANES));
+        if (COPIES > 1) begin : g_several
+            // The SMs of a CPC in a set, which are bits (t * CPCS_PER_GPC + c) * SMS_PER_TPC + p.
+            wire [CPCS_PER_GPC-1:0] has;
+            for (genvar c = 0; c < CPCS_PER_GPC; ++c) begin : g_cpc
+                wire [TPCS_PER_CPC-1:0][SMS_PER_TPC-1:0] sms;
+                for (genvar t = 0; t < TPCS_PER_CPC; ++t) begin : g_tpc
+                    assign sms[t] = arr_rsp_set[i][(t * CPCS_PER_GPC + c) * SMS_PER_TPC +: SMS_PER_TPC];
+                end
+                assign has[c] = (| sms);
+            end
+            for (genvar o = 0; o < NUM_LANES; ++o) begin : g_out
+                localparam C = o / LANES;
+                wire here = (32'(cpc) / CPCS_PER_GPC == C / CPCS_PER_GPC) && (o % LANES == lane_of(i, 0, MP_SLICES, LANES));
+                assign rsp_out[i][o] = (| arr_rsp_set[i]) ? (here && has[C % CPCS_PER_GPC]) : (one == LANEW'(o));
+            end
+        end else begin : g_one
+            assign rsp_out[i] = one;
+            `UNUSED_VAR (arr_rsp_set[i])
+        end
         `UNUSED_VAR (rsp_flit[i])
+
+        VX_noc_sm_place #(
+            .NUM_CPCS     (NUM_CPCS),
+            .CPCS_PER_GPC (CPCS_PER_GPC),
+            .TPCS_PER_CPC (TPCS_PER_CPC),
+            .SMS_PER_TPC  (SMS_PER_TPC)
+        ) left_place (
+            .sm         (left_rsp_sm[i]),
+            .cpc        (left_cpc[i]),
+            `UNUSED_PIN (in_cpc)
+        );
     end
     `UNUSED_VAR (rp_head)
 
@@ -285,8 +360,10 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         .NUM_IN      (MP_SLICES),
         .NUM_OUT     (NUM_LANES),
         .BLOCKS      (1),
+        .COPIES      (COPIES),
+        .SPAN        (LANES),
         .DEPTH       (RPL_DEPTH),
-        .SRAM        (0),
+        .SRAM        (RPL_SRAM),
         .MAX_LEN     (RSP_MAX_LEN),
         .IN_SER      (END_SER),
         .IN_DIV      (END_DIV),
@@ -303,9 +380,11 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         .in_data    (rp_data),
         .in_credit  (rp_credit),
         `UNUSED_PIN (in_credit_out),
+        .arr_valid  (arr_rsp_valid),
         .arr_data   (rsp_flit),
         .arr_out    (rsp_out),
         .arr_sub    ('0),
+        .arr_need   ('0),
         .sub_sharer ('0),
         .out_valid  (lane_rsp_valid),
         .out_head   (lane_rsp_head),
@@ -313,6 +392,11 @@ module VX_mp_noc import VX_noc_sw_pkg::*; #(
         .out_data   (lane_rsp_data),
         .out_credit (lane_rsp_credit),
         .out_credit_from ('0),
+        .place_back  ('0),
+        .place_group ('0),
+        .place_push  ('0),
+        .left_valid (left_rsp_valid),
+        .left_data  (left_rsp_data),
         .empty      (rsp_empty)
     );
 

@@ -1159,8 +1159,11 @@ run-noc-adapter:
 # A partition's switches (VX_cpc_noc, VX_mp_noc) with the lanes between them, and their
 # SimX twin, both cycle for cycle against xbar_ref.h: rates and random stalls at 16
 # and 64 SMs; then the stalls, a lone packet and the rates under other wires, with
-# macros in the first row, the whole payload width and one MP of four slices.
+# macros in the first row, the whole payload width and one MP of four slices. Then
+# long reply queues in macros, requests that leave only with a place there, and replies
+# to several SMs of a GPC, the last with SM indices that count CPCs before TPCs.
 XBAR_64 := -DXB_GPCS=4 -DXB_CPCS=16 -DXB_MPS=8 -DXB_LANES=1
+XBAR_RPL := -DXB_RPL_DEPTH=128 -DXB_RPL_SRAM=1
 define noc_xbar_case
 	$(MAKE) -C noc_xbar clean
 	$(MAKE) -C noc_xbar run CONFIGS="$(1)" OPTS="$(2)"
@@ -1186,6 +1189,13 @@ run-noc-xbar:
 	$(call noc_xbar_case,-DXB_CPCS=1 -DXB_MPS=1 -DXB_MP_SLICES=4,)
 	$(call noc_xbar_case,-DXB_SLICE_QUEUES=0,)
 	$(call noc_xbar_case,$(XBAR_64) -DXB_SLICE_QUEUES=0,--only=lone)
+	$(call noc_xbar_case,$(XBAR_RPL),--only=stalls+lone)
+	$(call noc_xbar_case,-DXB_PLACES=1 -DXB_ROUND_TRIP=60 $(XBAR_RPL),)
+	$(call noc_xbar_case,-DXB_PLACES=1 -DXB_ROUND_TRIP=60 $(XBAR_RPL) $(XBAR_64),)
+	$(call noc_xbar_case,-DXB_PLACES=1 -DXB_ROUND_TRIP=60,--only=places+stalls+lone)
+	$(call noc_xbar_case,-DXB_MULTICAST=1 -DXB_PLACES=1 -DXB_ROUND_TRIP=60 $(XBAR_RPL),)
+	$(call noc_xbar_case,-DXB_MULTICAST=1 -DXB_PLACES=1 -DXB_ROUND_TRIP=60 $(XBAR_RPL) $(XBAR_64),--only=copies+places+stalls)
+	$(call noc_xbar_case,-DXB_MULTICAST=1 -DXB_PLACES=1 -DXB_ROUND_TRIP=60 -DXB_TPCS=2 -DXB_REQ_W=389 -DXB_RSP_W=1130 -DXB_DST_HIGH=1,--only=copies+places+stalls)
 	$(MAKE) -C noc_xbar clean
 	$(call noc_xbar_chk_case,)
 	$(call noc_xbar_chk_case,ST=0)
@@ -1195,7 +1205,9 @@ run-noc-xbar:
 	$(MAKE) -C noc_xbar_chk clean
 
 # One switch alone, with sizes the crossbars do not use: buffers behind it that are
-# shorter than a packet, as between SMs, or of one flit; macros; two blocks.
+# shorter than a packet, as between SMs, or of one flit; macros; two blocks. Then
+# flits with several outputs, in the shapes of an MP's and a CPC's reply switch, of
+# several outputs per group in two blocks, and with packets of several flits.
 define noc_switch_case
 	$(MAKE) -C noc_switch clean
 	$(MAKE) -C noc_switch run CONFIGS="$(1)"
@@ -1206,6 +1218,10 @@ run-noc-switch:
 	$(call noc_switch_case,-DSW_INPUTS=16 -DSW_OUTPUTS=8 -DSW_DEPTH=64 -DSW_SRAM=1 -DSW_CREDITS=8)
 	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=8 -DSW_CREDITS=1)
 	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=16 -DSW_MAX_LEN=1 -DSW_CREDITS=16)
+	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=16 -DSW_MAX_LEN=1 -DSW_CREDITS=16 -DSW_COPIES=4 -DSW_DEPTH=128 -DSW_SRAM=1)
+	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=4 -DSW_MAX_LEN=1 -DSW_COPIES=4 -DSW_BLOCKS=2)
+	$(call noc_switch_case,-DSW_INPUTS=8 -DSW_OUTPUTS=16 -DSW_MAX_LEN=1 -DSW_CREDITS=8 -DSW_COPIES=2 -DSW_BLOCKS=2)
+	$(call noc_switch_case,-DSW_COPIES=4)
 	$(MAKE) -C noc_switch clean
 
 # The fences of one SM over several slices, every cycle against fence_ref.h: 4

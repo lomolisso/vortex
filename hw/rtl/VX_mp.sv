@@ -93,6 +93,53 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
         assign lane_rsp[l] = {lane_rsp_valid[l], lane_rsp_head[l], lane_rsp_tail[l], lane_rsp_data[l]};
     end
 
+    noc_req_flit_t [MP_LANES-1:0]        arr_req;
+    wire [MP_LANES-1:0]                  arr_req_valid;
+    wire [MP_LANES-1:0][1:0]             arr_req_need;
+    noc_rsp_flit_t [NUM_SLICES-1:0]      left_rsp;
+    wire [NUM_SLICES-1:0]                left_rsp_valid, left_rsp_push;
+    wire [NUM_SLICES-1:0][`LOG2UP(NOC_PART_SMS)-1:0] left_rsp_sm;
+
+    for (genvar l = 0; l < MP_LANES; ++l) begin : g_need
+        assign arr_req_need[l] = noc_need(arr_req[l].hdr.op, arr_req[l].hdr.ackw);
+        `UNUSED_VAR (arr_req[l])
+        `UNUSED_VAR (arr_req_valid[l])
+    `ifndef NDEBUG
+        // Its place comes back with the SM that the reply names.
+        noc_push_t who;
+        assign who = noc_push_t'(arr_req[l].data[$bits(noc_push_t)-1:0]);
+        wire pays = arr_req_valid[l] && lane_req_head[l] && (`VX_CFG_NOC_REPLY_PLACES != 0);
+        `RUNTIME_ASSERT(~(pays && arr_req_need[l][1]) || (32'(arr_req[l].hdr.tag) == 32'(arr_req[l].hdr.rqst.index)),
+            ("%t: *** %s: a push of SM %0d names SM %0d as its issuer", $time, INSTANCE_ID, arr_req[l].hdr.rqst.index, arr_req[l].hdr.tag))
+        `RUNTIME_ASSERT(~(pays && arr_req_need[l][1]) || (who.group.part == arr_req[l].hdr.rqst.part),
+            ("%t: *** %s: SM %0d pushes to partition %0d", $time, INSTANCE_ID, arr_req[l].hdr.rqst.index, who.group.part))
+        `RUNTIME_ASSERT(~(pays && arr_req_need[l][0]) || (arr_req[l].hdr.ret == arr_req[l].hdr.rqst),
+            ("%t: *** %s: SM %0d asks for a reply to somebody else", $time, INSTANCE_ID, arr_req[l].hdr.rqst.index))
+        `UNUSED_VAR (who)
+    `endif
+    end
+    for (genvar i = 0; i < NUM_SLICES; ++i) begin : g_left
+        assign left_rsp_push[i] = (left_rsp[i].hdr.op == NOC_PUSH);
+        wire [31:0] sm = 32'(noc_issuer(left_rsp[i].hdr));
+        assign left_rsp_sm[i] = `LOG2UP(NOC_PART_SMS)'(sm);
+        `UNUSED_VAR ({left_rsp[i], left_rsp_valid[i], sm})
+        `RUNTIME_ASSERT((`VX_CFG_NOC_REPLY_PLACES == 0) || ~left_rsp_valid[i] || (sm < NOC_PART_SMS),
+            ("%t: *** %s: a reply of slice %0d names SM %0d", $time, INSTANCE_ID, i, sm))
+    end
+
+    noc_rsp_flit_t [NUM_SLICES-1:0]            arr_rsp;
+    wire [NUM_SLICES-1:0]                      arr_rsp_valid;
+    wire [NUM_SLICES-1:0][NOC_GROUP_SIZE-1:0]  arr_rsp_set;
+    for (genvar i = 0; i < NUM_SLICES; ++i) begin : g_set
+        assign arr_rsp_set[i] = noc_push_set(arr_rsp[i].hdr);
+        wire push = arr_rsp_valid[i] && (arr_rsp[i].hdr.op == NOC_PUSH);
+        `UNUSED_VAR ({arr_rsp[i], push})
+        `RUNTIME_ASSERT(~push || (`VX_CFG_NOC_MULTICAST != 0),
+            ("%t: *** %s: slice %0d pushes, and VX_CFG_NOC_MULTICAST is 0", $time, INSTANCE_ID, i))
+        `RUNTIME_ASSERT(~push || ((arr_rsp_set[i] != '0) && (32'(arr_rsp[i].hdr.dst.index) % NOC_GROUP_SIZE == 0)),
+            ("%t: *** %s: slice %0d pushes to set %b from SM %0d", $time, INSTANCE_ID, i, arr_rsp_set[i], arr_rsp[i].hdr.dst.index))
+    end
+
     VX_mp_noc #(
         .INSTANCE_ID  (`SFORMATF(("%s-mp%0d", INSTANCE_ID, MP_ID))),
         .REQ_DATAW    (REQ_DATAW),
@@ -112,6 +159,9 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
         .MP_DEPTH     (`VX_CFG_NOC_MP_QUEUE),
         .MP_SRAM      (`VX_CFG_NOC_MP_QUEUE_SRAM),
         .RPL_DEPTH    (`VX_CFG_NOC_REPLY_QUEUE),
+        .RPL_SRAM     (`VX_CFG_NOC_REPLY_QUEUE_SRAM),
+        .RPL_PLACES   (`VX_CFG_NOC_REPLY_PLACES),
+        .MULTICAST    (`VX_CFG_NOC_MULTICAST),
         .EGR_DEPTH    (`VX_CFG_NOC_EGRESS_QUEUE),
         .STAGES_END   (`VX_CFG_NOC_STAGES_SLICE),
         .STAGES_LANE  (`VX_CFG_NOC_STAGES_LANE),
@@ -141,6 +191,16 @@ module VX_mp import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; #(
         .slice_rsp_tail  (rsp_tail),
         .slice_rsp_data  (rsp_flit),
         .slice_rsp_ready (rsp_ready),
+        .arr_req_valid   (arr_req_valid),
+        .arr_req_data    (arr_req),
+        .arr_req_need    (arr_req_need),
+        .left_rsp_valid  (left_rsp_valid),
+        .left_rsp_data   (left_rsp),
+        .left_rsp_sm     (left_rsp_sm),
+        .left_rsp_push   (left_rsp_push),
+        .arr_rsp_valid   (arr_rsp_valid),
+        .arr_rsp_data    (arr_rsp),
+        .arr_rsp_set     (arr_rsp_set),
         `UNUSED_PIN      (req_beat),
         `UNUSED_PIN      (rsp_beat),
         .busy            (busy)

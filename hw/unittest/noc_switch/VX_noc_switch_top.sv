@@ -22,6 +22,9 @@
 `ifndef SW_BLOCKS
 `define SW_BLOCKS 1
 `endif
+`ifndef SW_COPIES
+`define SW_COPIES 1
+`endif
 `ifndef SW_DEPTH
 `define SW_DEPTH 16
 `endif
@@ -35,13 +38,15 @@
 `define SW_CREDITS 4
 `endif
 
-// VX_noc_switch alone. The low bits of a flit are its output.
+// VX_noc_switch alone. The low bits of a flit are its output; with SW_COPIES the bench
+// names the outputs of each beside it.
 module VX_noc_switch_top (
     input  wire         clk,
     input  wire         reset,
     output wire [31:0]  inputs,
     output wire [31:0]  outputs,
     output wire [31:0]  blocks,
+    output wire [31:0]  copies,
     output wire [31:0]  depth,
     output wire [31:0]  sram,
     output wire [31:0]  max_len,
@@ -50,6 +55,7 @@ module VX_noc_switch_top (
     input  wire [31:0]  in_valid,
     input  wire [31:0]  in_tail,
     input  wire [31:0][31:0] in_data,
+    input  wire [31:0][31:0] in_outs,
     output wire [31:0]  in_credit,
 
     output wire [31:0]  out_valid,
@@ -61,11 +67,12 @@ module VX_noc_switch_top (
 );
     localparam NI   = `SW_INPUTS;
     localparam NO   = `SW_OUTPUTS;
-    localparam OUTW = `LOG2UP(NO);
+    localparam OUTW = (`SW_COPIES > 1) ? NO : `LOG2UP(NO);
 
     assign inputs  = NI;
     assign outputs = NO;
     assign blocks  = `SW_BLOCKS;
+    assign copies  = `SW_COPIES;
     assign depth   = `SW_DEPTH;
     assign sram    = `SW_SRAM;
     assign max_len = `SW_MAX_LEN;
@@ -74,7 +81,11 @@ module VX_noc_switch_top (
     wire [NI-1:0][31:0]     arr_data;
     wire [NI-1:0][OUTW-1:0] arr_out;
     for (genvar i = 0; i < NI; ++i) begin : g_arrive
-        assign arr_out[i] = OUTW'(arr_data[i]);
+        if (`SW_COPIES > 1) begin : g_several
+            assign arr_out[i] = OUTW'(in_outs[i]);
+        end else begin : g_one
+            assign arr_out[i] = OUTW'(arr_data[i]);
+        end
         `UNUSED_VAR (arr_data[i])
     end
 
@@ -86,7 +97,7 @@ module VX_noc_switch_top (
     assign out_head  = 32'(head);
     assign out_tail  = 32'(tail);
     assign out_data  = (32 * 32)'(data);
-    `UNUSED_VAR ({in_valid, in_tail, in_data, out_credit})
+    `UNUSED_VAR ({in_valid, in_tail, in_data, in_outs, out_credit})
 
     VX_noc_switch #(
         .INSTANCE_ID ("switch"),
@@ -94,6 +105,7 @@ module VX_noc_switch_top (
         .NUM_IN      (NI),
         .NUM_OUT     (NO),
         .BLOCKS      (`SW_BLOCKS),
+        .COPIES      (`SW_COPIES),
         .DEPTH       (`SW_DEPTH),
         .SRAM        (`SW_SRAM),
         .MAX_LEN     (`SW_MAX_LEN),
@@ -106,9 +118,11 @@ module VX_noc_switch_top (
         .in_data    (in_data[NI-1:0]),
         .in_credit  (credit),
         `UNUSED_PIN (in_credit_out),
+        `UNUSED_PIN (arr_valid),
         .arr_data   (arr_data),
         .arr_out    (arr_out),
         .arr_sub    ('0),
+        .arr_need   ('0),
         .sub_sharer ('0),
         .out_valid  (valid),
         .out_head   (head),
@@ -116,6 +130,11 @@ module VX_noc_switch_top (
         .out_data   (data),
         .out_credit (out_credit[NO-1:0]),
         .out_credit_from ('0),
+        .place_back  ('0),
+        .place_group ('0),
+        .place_push  ('0),
+        `UNUSED_PIN (left_valid),
+        `UNUSED_PIN (left_data),
         .empty      (empty)
     );
 

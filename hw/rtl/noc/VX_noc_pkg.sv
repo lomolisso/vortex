@@ -93,7 +93,7 @@ package VX_noc_pkg;
 
     typedef enum logic [3:0] {
         NOC_DATA      = 4'd0,   // matches a tag of its receiver
-        NOC_PUSH      = 4'd1,   // nobody there asked; placed by ux, tag unused
+        NOC_PUSH      = 4'd1,   // nobody there asked; placed by ux; tag names the issuer, for the MP alone
         NOC_ACK       = 4'd2,
         NOC_COPY_INV  = 4'd3    // reserved for a coherence policy
     } noc_rsp_op_e;
@@ -270,6 +270,27 @@ package VX_noc_pkg;
 
     function automatic logic noc_has_payload(input noc_req_op_e op);
         return op inside {NOC_WR, NOC_AT, NOC_AT_RET, NOC_SM_WR, NOC_SM_AT, NOC_SM_AT_RET};
+    endfunction
+
+    // Whether the slice answers. An answer is one flit from the MP on.
+    function automatic logic noc_has_reply(input noc_req_op_e op, input logic ackw);
+        return !noc_has_payload(op) || (op inside {NOC_AT_RET, NOC_SM_AT_RET}) || ackw;
+    endfunction
+
+    // The place it takes in the reply store of its slice (VX_noc_places): bit 0 for an
+    // answer, bit 1 for a push.
+    function automatic logic [1:0] noc_need(input noc_req_op_e op, input logic ackw);
+        return (op == NOC_RD_PUSH) ? 2'b10 : {1'b0, noc_has_reply(op, ackw)};
+    endfunction
+
+    // The SM whose request took that place.
+    function automatic logic [NOC_TAG_WIDTH-1:0] noc_issuer(input noc_rsp_hdr_t hdr);
+        return (hdr.op == NOC_PUSH) ? hdr.tag : NOC_TAG_WIDTH'(hdr.dst.index);
+    endfunction
+
+    // The SMs a push goes to, bit k for index dst + k; 0 for a reply that goes to dst alone.
+    function automatic logic [NOC_GROUP_SIZE-1:0] noc_push_set(input noc_rsp_hdr_t hdr);
+        return (hdr.op == NOC_PUSH) ? hdr.rmask : '0;
     endfunction
 
     function automatic logic noc_has_mask_flit(input noc_req_op_e op, input noc_bytes_e bytes);

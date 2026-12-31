@@ -296,6 +296,11 @@ inline bool has_payload(uint32_t op) {
   return op == WR || op == AT || op == AT_RET || op == SM_WR || op == SM_AT || op == SM_AT_RET;
 }
 
+// Whether the slice answers.
+inline bool has_reply(uint32_t op, bool ackw) {
+  return !has_payload(op) || op == AT_RET || op == SM_AT_RET || ackw;
+}
+
 inline bool has_mask_flit(uint32_t op, uint32_t bytes) {
   return has_payload(op) && bytes == BYTES_MASK;
 }

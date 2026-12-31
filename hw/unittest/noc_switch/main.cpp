@@ -15,7 +15,7 @@
 // the SM-to-SM network, whose far buffers may be shorter than a packet and are
 // emptied while the packet still arrives. A scoreboard that knows nothing of the
 // model checks that every packet leaves once, whole, undivided, at its output and
-// in the order of its source.
+// in the order of its source, and at each of its outputs if it has several.
 
 #include <cstdio>
 #include <deque>
@@ -27,7 +27,7 @@
 #include "VVX_noc_switch_top.h"
 #include "xbar_ref.h"
 
-using Data   = uint32_t;                      // output [4:0], input [9:5], flit [12:10], number [31:13]
+using Data   = uint32_t;                      // (first) output [4:0], input [9:5], flit [12:10], number [31:13]
 using Switch = xbar_ref::SwitchRef<Data>;
 using Flit   = xbar_ref::Flit<Data>;
 
@@ -37,6 +37,8 @@ struct Load {
   uint32_t stop_from, stop_len, stop_every;   // output 0 returns nothing for a while
   bool     to_one;                            // every packet to output 0
   bool     broken;                            // a reset in the middle
+  uint32_t several;                           // percent of the packets that go to a random set of outputs
+  double   least = 0;                         // flits per output and cycle
 };
 
 static uint32_t errors = 0;
@@ -47,13 +49,14 @@ public:
   void run(const Load& load, uint32_t seed) {
     auto* t = sim_.operator->();
     t->eval();
-    ni_ = t->inputs; no_ = t->outputs; len_ = t->max_len; depth_ = t->depth; credits_ = t->credits;
+    ni_ = t->inputs; no_ = t->outputs; len_ = t->max_len; depth_ = t->depth; credits_ = t->credits; copies_ = t->copies;
     xbar_ref::SwitchCfg cfg;
     cfg.inputs = ni_; cfg.outputs = no_; cfg.blocks = t->blocks; cfg.in_depth = depth_; cfg.sram = t->sram;
     xbar_ref::LinkCfg in, out;
     in.credits[0]  = depth_;
     out.credits[0] = credits_;
-    Switch ref(cfg, in, out, [](uint32_t, uint32_t dst) { return dst; });
+    Switch ref(cfg, in, out, [](uint32_t, uint32_t dst) { return dst; },
+               [](uint32_t, const Flit& f) { return f.set << f.dst; });
     std::mt19937 rng(seed);
     this->phase(load, ref, rng, load.broken ? 300 : 20000, load.broken);
     if (load.broken) {
@@ -63,7 +66,22 @@ public:
   }
 
 private:
-  struct Wire { bool valid = false, tail = false; Data data = 0; };
+  struct Wire { bool valid = false, tail = false; Data data = 0; uint32_t outs = 0; };
+
+  // At most one output in each group; not a single one needs to be the first.
+  uint32_t several(const Load& load, std::mt19937& rng) const {
+    const uint32_t span = no_ / copies_;
+    uint32_t outs = 0;
+    while (outs == 0) {
+      for (uint32_t g = 0; g < copies_; ++g) {
+        if (load.several == 100 || rng() % 2)
+          outs |= 1u << (g * span + rng() % span);
+      }
+      if (load.to_one)
+        outs = (outs & ~((1u << span) - 1)) | 1;
+    }
+    return outs;
+  }
 
   void phase(const Load& load, Switch& ref, std::mt19937& rng, uint64_t cycles, bool abandon) {
     auto* t = sim_.operator->();
@@ -72,7 +90,7 @@ private:
     for (uint32_t i = 0; i < 32; ++i) t->in_data[i] = 0;
     ticks_ = sim_.reset(ticks_);
 
-    std::vector<uint32_t> places(ni_, depth_), left(ni_, 0), dst(ni_, 0), number(ni_, 0);
+    std::vector<uint32_t> places(ni_, depth_), left(ni_, 0), dst(ni_, 0), number(ni_, 0), outs(ni_, 0);
     std::vector<uint32_t> held(no_, 0);                       // flits in the far buffer
     std::vector<std::vector<uint32_t>> next(ni_, std::vector<uint32_t>(no_, 0));    // number expected by the scoreboard
     std::map<uint32_t, std::deque<uint32_t>> sent;            // per (input, output): packet numbers and lengths
@@ -83,7 +101,7 @@ private:
     struct Due { uint64_t at; uint32_t out; Flit flit; };
     std::deque<Due> due;
     xbar_ref::Sent<Data> step;
-    uint64_t in_flits = 0, out_flits = 0, waited = 0;
+    uint64_t in_flits = 0, out_flits = 0, waited = 0;     // each copy counts
 
     uint64_t now = 0;
     auto unsent = [&]() { uint32_t n = 0; for (auto l : left) n += l; return n != 0; };
@@ -93,6 +111,7 @@ private:
         if (ins[i].valid) {
           Flit f;
           f.data = ins[i].data; f.dst = ins[i].data & 31; f.tail = ins[i].tail;
+          if (ins[i].outs & (ins[i].outs - 1)) f.set = ins[i].outs >> f.dst;
           ref.push(i, f);
         }
       }
@@ -114,20 +133,31 @@ private:
         if (send && places[i] != 0) {
           if (left[i] == 0) {
             left[i] = 1 + rng() % len_;
-            dst[i]  = load.to_one ? 0 : rng() % no_;
-            sent[i * 32 + dst[i]].push_back(number[i]);
-            sent[i * 32 + dst[i]].push_back(left[i]);
+            if (copies_ > 1 && rng() % 100 < load.several) {
+              outs[i] = this->several(load, rng);
+              dst[i]  = __builtin_ctz(outs[i]);
+            } else {
+              dst[i]  = load.to_one ? 0 : rng() % no_;
+              outs[i] = 1u << dst[i];
+            }
+            for (uint32_t o = 0; o < no_; ++o) {
+              if ((outs[i] >> o) & 1) {
+                sent[i * 32 + o].push_back(number[i]);
+                sent[i * 32 + o].push_back(left[i]);
+              }
+            }
             part_[i] = 0;
           }
-          ins[i] = {true, left[i] == 1, dst[i] | (i << 5) | (part_[i] << 10) | (number[i] << 13)};
+          ins[i] = {true, left[i] == 1, dst[i] | (i << 5) | (part_[i] << 10) | (number[i] << 13), outs[i]};
           ++part_[i];
           if (--left[i] == 0) number[i] = (number[i] + 1) & 0x7ffff;
           --places[i];
-          ++in_flits;
+          in_flits += __builtin_popcount(outs[i]);
         }
         valid |= uint32_t(ins[i].valid) << i;
         tail  |= uint32_t(ins[i].valid && ins[i].tail) << i;
         t->in_data[i] = ins[i].data;
+        t->in_outs[i] = ins[i].outs;
       }
       for (uint32_t o = 0; o < no_; ++o) {
         bool stopped = load.stop_len != 0 && o == 0 && now >= load.stop_from && (now - load.stop_from) % load.stop_every < load.stop_len;
@@ -159,7 +189,7 @@ private:
         bool head = (t->out_head >> o) & 1, last = (t->out_tail >> o) & 1;
         ++held[o]; ++out_flits;
         CHECK(held[o] <= credits_, "%s: cycle %lu: output %u has no place", load.name, now, o);
-        CHECK((d & 31) == o, "%s: cycle %lu: flit for %u at output %u", load.name, now, d & 31, o);
+        CHECK((d & 31) == o || copies_ > 1, "%s: cycle %lu: flit for %u at output %u", load.name, now, d & 31, o);
         CHECK(head == (open[o] < 0) && (open[o] < 0 || open[o] == int(from)), "%s: cycle %lu: output %u: packets mixed", load.name, now, o);
         auto& q = sent[from * 32 + o];
         if (q.size() < 2) { CHECK(false, "%s: cycle %lu: output %u: a packet nobody sent", load.name, now, o); continue; }
@@ -179,31 +209,38 @@ private:
     }
     if (!abandon) {
       CHECK(in_flits == out_flits, "%s: %lu flits in, %lu out", load.name, in_flits, out_flits);
-      printf("%-28s %lu cycles, %.3f flits per output and cycle\n", load.name, now, double(out_flits) / now / no_);
+      const double rate = double(out_flits) / now / no_;
+      printf("%-28s %lu cycles, %.3f flits per output and cycle\n", load.name, now, rate);
+      CHECK(rate >= load.least, "%s: below %.2f", load.name, load.least);
     }
   }
 
   vl_simulator<VVX_noc_switch_top> sim_;
   uint64_t ticks_ = 0;
-  uint32_t ni_ = 0, no_ = 0, len_ = 0, depth_ = 0, credits_ = 0;
+  uint32_t ni_ = 0, no_ = 0, len_ = 0, depth_ = 0, credits_ = 0, copies_ = 1;
   uint32_t part_[32] = {};
 
 public:
   uint64_t checks_ = 0;
+  uint32_t copies() { sim_->eval(); return sim_->copies; }
 };
 
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   Bench bench;
-  const Load loads[] = {
-    {"full load",                1.0, 1.0,   0,    0,    1, false, false},
-    {"random gaps and stalls",   0.5, 0.5,   0,    0,    1, false, false},
-    {"slow outputs",             1.0, 0.1,   0,    0,    1, false, false},
-    {"output 0 stops at times",  1.0, 1.0, 100, 1000, 3000, false, false},
-    {"all to one output",        1.0, 1.0,   0,    0,    1, true,  false},
-    {"one output, slow",         1.0, 0.3,   0,    0,    1, true,  false},
-    {"cut off by a reset",       0.7, 0.5,   0,    0,    1, false, true},
+  std::vector<Load> loads = {
+    {"full load",                1.0, 1.0,   0,    0,    1, false, false,  30},
+    {"random gaps and stalls",   0.5, 0.5,   0,    0,    1, false, false,  50},
+    {"slow outputs",             1.0, 0.1,   0,    0,    1, false, false,  50},
+    {"output 0 stops at times",  1.0, 1.0, 100, 1000, 3000, false, false,  10},
+    {"all to one output",        1.0, 1.0,   0,    0,    1, true,  false,  50},
+    {"one output, slow",         1.0, 0.3,   0,    0,    1, true,  false,  50},
+    {"cut off by a reset",       0.7, 0.5,   0,    0,    1, false, true,   50},
   };
+  if (bench.copies() > 1) {
+    loads.push_back({"no copies",               1.0, 1.0, 0, 0, 1, false, false, 0});
+    loads.push_back({"every flit to all groups", 1.0, 1.0, 0, 0, 1, false, false, 100});
+  }
   for (auto& l : loads) {
     for (uint32_t seed = 1; seed <= 3; ++seed) {
       bench.run(l, seed);

@@ -29,6 +29,12 @@
 #define XB_CPC_SMS 4
 #endif
 
+// TPCs of a CPC. Above 1 an SM's index is not its place in the order of the CPCs, and
+// the packets name the index (needs XB_DST_HIGH).
+#ifndef XB_TPCS
+#define XB_TPCS 1
+#endif
+
 #ifndef XB_MPS
 #define XB_MPS 2
 #endif
@@ -80,6 +86,25 @@
 
 #ifndef XB_RPL_DEPTH
 #define XB_RPL_DEPTH 16
+#endif
+
+#ifndef XB_RPL_SRAM
+#define XB_RPL_SRAM 0
+#endif
+
+// Whether a request leaves the MP only with a place for its answer in the reply store.
+#ifndef XB_PLACES
+#define XB_PLACES 0
+#endif
+
+// Whether a reply can go to several SMs of a GPC, 16 at most.
+#ifndef XB_MULTICAST
+#define XB_MULTICAST 0
+#endif
+
+// Cycles from an SM's request to its answer, without load.
+#ifndef XB_ROUND_TRIP
+#define XB_ROUND_TRIP 200
 #endif
 
 #ifndef XB_EGR_DEPTH

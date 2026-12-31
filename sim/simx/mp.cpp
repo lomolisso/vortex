@@ -32,7 +32,8 @@ Mp::Mp(const SimContext& ctx, const char* name, uint32_t partition_id, uint32_t 
 
   const auto req = noc_net(true), rsp = noc_net(false);
   const std::string prefix = std::string(name) + "-";
-  requests_ = NocSwitch<NocReqPkt>::Create((prefix + "req-switch").c_str(), req, 1, [](const NocReqPkt& p) { return noc_dst(p); });
+  requests_ = NocSwitch<NocReqPkt>::Create((prefix + "req-switch").c_str(), req, 1, [](const NocReqPkt& p) { return noc_dst(p); },
+    req.places ? noc_need : NocSwitch<NocReqPkt>::NeedOf());
   std::vector<LinkRx<NocReqPkt>::Ptr> rx;
   for (uint32_t s = 0; s < req.row[1].ends; ++s) {
     rx.push_back(LinkRx<NocReqPkt>::Create((prefix + "req-rx" + std::to_string(s)).c_str(), req.link(2)));
@@ -54,9 +55,11 @@ Mp::Mp(const SimContext& ctx, const char* name, uint32_t partition_id, uint32_t 
     tx.push_back(LinkTx<NocRspPkt>::Create((prefix + "rsp-tx" + std::to_string(s)).c_str(), rsp.link(0)));
     slice->rsp_out().bind(&tx.back()->In.at(0));
   }
-  replies_ = NocSwitch<NocRspPkt>::Create((prefix + "rsp-switch").c_str(), rsp, 0, [](const NocRspPkt& p) { return noc_dst(p); });
+  replies_ = NocSwitch<NocRspPkt>::Create((prefix + "rsp-switch").c_str(), rsp, 0, [](const NocRspPkt& p) { return noc_dst(p); }, nullptr, noc_place, noc_set);
   for (uint32_t s = 0; s < tx.size(); ++s)
     noc_join_source(*tx.at(s), *replies_, s);
+  if (req.places)
+    noc_join_places(*replies_, *requests_);
 }
 
 bool Mp::busy() const {

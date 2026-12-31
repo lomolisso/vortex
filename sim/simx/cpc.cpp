@@ -55,7 +55,8 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
   auto dst_req = [](const NocReqPkt& p) { return noc_dst(p); };
   auto dst_rsp = [](const NocRspPkt& p) { return noc_dst(p); };
   requests_ = NocSwitch<NocReqPkt>::Create((prefix + "-req-switch").c_str(), req, 0, dst_req);
-  replies_  = NocSwitch<NocRspPkt>::Create((prefix + "-rsp-switch").c_str(), rsp, 1, dst_rsp);
+  replies_  = NocSwitch<NocRspPkt>::Create((prefix + "-rsp-switch").c_str(), rsp, 1, dst_rsp, nullptr, nullptr, noc_set,
+    (cluster->id() * VX_CFG_CPCS_PER_GPC + cpc_id) % rsp.row[1].units);
   for (uint32_t i = 0; i < sms; ++i) {
     noc_join_source(*tx.at(i), *requests_, i);
     auto rx = LinkRx<NocRspPkt>::Create((prefix + "-rsp-rx" + std::to_string(i)).c_str(), rsp.link(2));

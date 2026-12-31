@@ -17,6 +17,7 @@
 // The switches of a CPC. Requests: every SM to the lanes of every MP. Replies: the
 // lanes of the MPs to the SMs, in EGR_BLOCKS blocks, each for the SMs of one place
 // in their TPCs; the blocks share a lane's store and each reads it once per cycle.
+// With MULTICAST a reply can go to several of the SMs (VX_mp_noc).
 module VX_cpc_noc import VX_noc_sw_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter REQ_DATAW    = 1,
@@ -39,8 +40,11 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
     parameter CPC_SRAM     = 0,
     parameter SLICE_QUEUES = 1,         // an SM's store keeps a queue per slice, and the slices share the MP's stores
     parameter MP_DEPTH     = 64,
+    parameter RPL_SRAM     = 0,         // the MP's reply stores
     parameter EGR_DEPTH    = 16,
     parameter EGR_BLOCKS   = 2,
+    parameter MULTICAST    = 0,
+    parameter CPC_ID       = 0,         // in its GPC
 
     parameter STAGES_END   = 0,         // between an SM and its CPC
     parameter STAGES_LANE  = 0,
@@ -54,7 +58,8 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
     parameter NUM_LANES    = NUM_MPS * LANES,
     parameter REQ_BEATW    = `CDIV(REQ_DATAW, SER) * CLK_MUL,
     parameter RSP_BEATW    = `CDIV(RSP_DATAW, SER) * CLK_MUL,
-    parameter REQ_CREDITW  = 1 + `LOG2UP(MP_SLICES)
+    parameter REQ_CREDITW  = 1 + `LOG2UP(MP_SLICES),
+    parameter SETW         = CPCS_PER_GPC * NUM_SMS
 ) (
     input  wire                                clk,
     input  wire                                reset,
@@ -86,6 +91,12 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
     input  wire [NUM_LANES-1:0][RSP_BEATW-1:0]  lane_rsp_data,
     output wire [NUM_LANES-1:0]                 lane_rsp_credit,
 
+    // With MULTICAST. The reply that ends its way over a lane now, and the SMs of the GPC
+    // it goes to: bit k is the SM with index dst + k; 0 is dst alone.
+    output wire [NUM_LANES-1:0]                 arr_rsp_valid,
+    output wire [NUM_LANES-1:0][RSP_DATAW-1:0]  arr_rsp_data,
+    input  wire [NUM_LANES-1:0][SETW-1:0]       arr_rsp_set,
+
     // A beat on the wires to and from an SM, for counters.
     output wire [NUM_SMS-1:0]                  req_beat,
     output wire [NUM_SMS-1:0]                  rsp_beat,
@@ -96,6 +107,8 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
     localparam LANEW   = `LOG2UP(NUM_LANES);
     localparam INW     = `LOG2UP(NUM_SMS);
     localparam BLOCKS  = `MIN(EGR_BLOCKS, NUM_SMS);
+    localparam COPIES  = MULTICAST ? NUM_SMS : 1;
+    localparam RSP_OUTW = (COPIES > 1) ? NUM_SMS : INW;
     localparam REQ_ENDW = `CDIV(REQ_DATAW, END_SER) * END_MUL;
     localparam RSP_ENDW = `CDIV(RSP_DATAW, END_SER) * END_MUL;
     localparam SUBS     = SLICE_QUEUES ? `MAX(1, MP_SLICES / LANES) : 1;    // slices an SM reaches on one lane
@@ -105,7 +118,7 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
     localparam SM_CREDITS = 1 << `CLOG2(credits_for(STAGES_END, END_SER, END_DIV, END_MUL, RSP_MAX_LEN, 3));
 
     `STATIC_ASSERT(CPC_DEPTH >= credits_for(STAGES_END, END_SER, END_DIV, END_MUL, REQ_MAX_LEN, 1), ("the CPC's request stores are too short for the links of the SMs"))
-    `STATIC_ASSERT(EGR_DEPTH >= credits_for(STAGES_LANE, SER, CLK_DIV, CLK_MUL, RSP_MAX_LEN, 4), ("the CPC's reply stores are too short for the lanes"))
+    `STATIC_ASSERT(EGR_DEPTH >= credits_for(STAGES_LANE, SER, CLK_DIV, CLK_MUL, RSP_MAX_LEN, RPL_SRAM ? 5 : 4), ("the CPC's reply stores are too short for the lanes"))
 
     wire last;
     VX_link_phase #(
@@ -221,9 +234,11 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
         .in_data    (rq_data),
         .in_credit  (rq_credit),
         `UNUSED_PIN (in_credit_out),
+        `UNUSED_PIN (arr_valid),
         .arr_data   (req_flit),
         .arr_out    (req_out),
         .arr_sub    (req_sub),
+        .arr_need   ('0),
         .sub_sharer (sub_slice),
         .out_valid  (lane_req_valid),
         .out_head   (lane_req_head),
@@ -231,18 +246,25 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
         .out_data   (lane_req_data),
         .out_credit (req_credit),
         .out_credit_from (req_credit_from),
+        .place_back  ('0),
+        .place_group ('0),
+        .place_push  ('0),
+        `UNUSED_PIN (left_valid),
+        `UNUSED_PIN (left_data),
         .empty      (req_empty)
     );
 
     // replies
 
     wire [NUM_LANES-1:0][RSP_DATAW-1:0] rsp_flit;
-    wire [NUM_LANES-1:0][INW-1:0]       rsp_out;
+    wire [NUM_LANES-1:0][RSP_OUTW-1:0]  rsp_out;
+    assign arr_rsp_data = rsp_flit;
     wire                                rsp_empty;
     wire [NUM_SMS-1:0] rp_valid, rp_head, rp_tail, rp_credit;
     wire [NUM_SMS-1:0][RSP_ENDW-1:0] rp_data;
 
     for (genvar l = 0; l < NUM_LANES; ++l) begin : g_rsp_out
+        wire [INW-1:0] one;
         VX_noc_sm_place #(
             .NUM_CPCS     (NUM_CPCS),
             .CPCS_PER_GPC (CPCS_PER_GPC),
@@ -251,8 +273,19 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
         ) place (
             .sm         (rsp_flit[l][RSP_DST_LSB +: SMW]),
             `UNUSED_PIN (cpc),
-            .in_cpc     (rsp_out[l])
+            .in_cpc     (one)
         );
+        if (COPIES > 1) begin : g_several
+            wire [NUM_SMS-1:0] set;
+            for (genvar j = 0; j < NUM_SMS; ++j) begin : g_sm
+                assign set[j] = arr_rsp_set[l][((j / SMS_PER_TPC) * CPCS_PER_GPC + CPC_ID) * SMS_PER_TPC + j % SMS_PER_TPC];
+                assign rsp_out[l][j] = (| arr_rsp_set[l]) ? set[j] : (one == INW'(j));
+            end
+        end else begin : g_one
+            // A CPC of one SM is only sent what is for it.
+            assign rsp_out[l] = one;
+            `UNUSED_VAR (arr_rsp_set[l])
+        end
         `UNUSED_VAR (rsp_flit[l])
     end
     `UNUSED_VAR (lane_rsp_head)
@@ -263,6 +296,8 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
         .NUM_IN      (NUM_LANES),
         .NUM_OUT     (NUM_SMS),
         .BLOCKS      (BLOCKS),
+        .COPIES      (COPIES),
+        .SPAN        (NUM_SMS / COPIES),
         .DEPTH       (EGR_DEPTH),
         .SRAM        (0),
         .MAX_LEN     (RSP_MAX_LEN),
@@ -281,9 +316,11 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
         .in_data    (lane_rsp_data),
         .in_credit  (lane_rsp_credit),
         `UNUSED_PIN (in_credit_out),
+        .arr_valid  (arr_rsp_valid),
         .arr_data   (rsp_flit),
         .arr_out    (rsp_out),
         .arr_sub    ('0),
+        .arr_need   ('0),
         .sub_sharer ('0),
         .out_valid  (rp_valid),
         .out_head   (rp_head),
@@ -291,6 +328,11 @@ module VX_cpc_noc import VX_noc_sw_pkg::*; #(
         .out_data   (rp_data),
         .out_credit (rp_credit),
         .out_credit_from ('0),
+        .place_back  ('0),
+        .place_group ('0),
+        .place_push  ('0),
+        `UNUSED_PIN (left_valid),
+        `UNUSED_PIN (left_data),
         .empty      (rsp_empty)
     );
 

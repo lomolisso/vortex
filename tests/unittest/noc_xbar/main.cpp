@@ -87,7 +87,10 @@ class SimxDut : public Dut {
 public:
   explicit SimxDut(const Domains& d)
     : req_("req", shape_.req(), d.cpc, d.mp)
-    , rsp_("rsp", shape_.rsp(), d.mp, d.cpc) {}
+    , rsp_("rsp", shape_.rsp(), d.mp, d.cpc) {
+    for (uint32_t m = 0; m < shape_.mps; ++m)
+      noc_join_places(*rsp_.rows[0][m], *req_.rows[1][m]);
+  }
 
   void reset() override { SimPlatform::instance().reset(); }
 
@@ -98,6 +101,8 @@ public:
     req_.after(in.req, out.req);
     rsp_.after(in.rsp, out.rsp);
   }
+
+  bool idle() override { return req_.idle() && rsp_.idle(); }
 
   void meter(Meter& m) override {
     for (uint32_t h = 0; h < 3; ++h) {
@@ -122,12 +127,15 @@ private:
     Direction(const std::string& name, const NetCfg& c, const std::vector<uint32_t>& near, const std::vector<uint32_t>& far)
       : cfg(c), src_in(c.row[0].units), dst_in(c.row[1].units), dst_out(c.row[1].units) {
       auto dst = [](const Pkt& p) { return tag::dst(p.tags[0]); };
+      auto need = [](const Pkt& p) { return tag::need(p.tags[0]); };
+      auto place = [](const Pkt& p) { return (tag::who(p.tags[0]) / XB_CPC_SMS) << 1 | (tag::need(p.tags[0]) == NEED_PUSH); };
+      auto set = [](const Pkt& p) -> uint64_t { return tag::set(p.tags[0]); };
       for (uint32_t u = 0; u < cfg.row[0].units; ++u) {
         SimPlatform::DomainScope scope(near.at(u));
         const uint32_t ends = cfg.row[0].ends;
         std::string n = name + "0-" + std::to_string(u);
         sources.push_back(Source::Create((n + "-source").c_str(), ends));
-        rows[0].push_back(Switch::Create(n.c_str(), cfg, 0, dst));
+        rows[0].push_back(Switch::Create(n.c_str(), cfg, 0, dst, need, place, set, u));
         for (uint32_t i = 0; i < ends; ++i) {
           tx.push_back(LinkTx<Pkt>::Create((n + "-tx" + std::to_string(i)).c_str(), cfg.link(0)));
           sources[u]->Out.at(i).bind(&tx.back()->In.at(0));
@@ -138,7 +146,7 @@ private:
         SimPlatform::DomainScope scope(far.at(u));
         const uint32_t ends = cfg.row[1].ends;
         std::string n = name + "1-" + std::to_string(u);
-        rows[1].push_back(Switch::Create(n.c_str(), cfg, 1, dst));
+        rows[1].push_back(Switch::Create(n.c_str(), cfg, 1, dst, need, place, set, u));
         for (uint32_t i = 0; i < ends; ++i) {
           rx.push_back(LinkRx<Pkt>::Create((n + "-rx" + std::to_string(i)).c_str(), cfg.link(2)));
           noc_join_dest(*rows[1][u], i, *rx.back());
@@ -149,6 +157,16 @@ private:
           rx[u * ends + i]->Out.at(0).bind(&sinks[u]->In.at(i));
       }
       noc_join<Pkt>(cfg, rows[0], rows[1]);
+    }
+
+    bool idle() const {
+      for (auto& row : rows) {
+        for (auto& s : row) {
+          if (!s->idle())
+            return false;
+        }
+      }
+      return true;
     }
 
     void before(const Net::In& in, Net::Out& out) {

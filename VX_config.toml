@@ -726,11 +726,21 @@ VX_CFG_NOC_CPC_QUEUE_SRAM = 0
 VX_CFG_NOC_MP_QUEUE       = 64
 VX_CFG_NOC_MP_QUEUE_SRAM  = 1
 VX_CFG_NOC_REPLY_QUEUE    = 16
+VX_CFG_NOC_REPLY_QUEUE_SRAM = 0
 VX_CFG_NOC_EGRESS_QUEUE   = 16
 # 1: at the CPC an SM's requests wait in a queue per slice, and a slice may take a place of a lane at the memory partition
 # only while it holds fewer than are free, so a slice that stands still leaves the lanes to the others.
 # 0: a queue per lane, and the places go to whoever asks first.
 VX_CFG_NOC_SLICE_QUEUES   = 1
+# 1: at the memory partition a request that will be answered leaves for its slice only with a place for the answer in the
+# slice's reply queue, so that a slice never waits for the queue. The CPCs share its VX_CFG_NOC_REPLY_QUEUE places
+# (VX_noc_places); for the bandwidth of one CPC alone, half of them must cover the way through the slice and back.
+# 0: a slice waits when the queue is full.
+VX_CFG_NOC_REPLY_PLACES   = 0
+# 1: a push goes to a set of SMs of one GPC. The memory partition sends it once to each CPC that has some of them, and the
+# reply switch of the CPC copies it. It takes one place of each store on the way, free again after its last copy.
+# 0: every reply goes to one SM, and a push is an error.
+VX_CFG_NOC_MULTICAST      = 0
 # Parts of a CPC's reply switch that decide alone: part b serves every SM whose number in the CPC is b modulo their count.
 VX_CFG_NOC_EGRESS_BLOCKS  = "expr: min(2, $VX_CFG_SMS_PER_CPC)"
 # Flops each way: SM to CPC, on the lanes, memory partition to slice. The lanes alone take VX_CFG_NOC_LINK_SER and _CLK_*.
@@ -747,6 +757,8 @@ NOC_XBAR_CLIENTS = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or not ($VX_CFG_VM_ENABLE
 NOC_XBAR_ADAPTER = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or $VX_CFG_NOC_ADAPTER_ENABLED == 1", "the crossbars need VX_CFG_NOC_ADAPTER_ENABLE"]
 NOC_XBAR_LANES = ["expr: is_pow2($VX_CFG_NOC_LANES)", "VX_CFG_NOC_LANES must be a power of two"]
 NOC_XBAR_QUEUES = ["expr: is_pow2($VX_CFG_NOC_CPC_QUEUE) and is_pow2($VX_CFG_NOC_MP_QUEUE) and is_pow2($VX_CFG_NOC_REPLY_QUEUE) and is_pow2($VX_CFG_NOC_EGRESS_QUEUE)", "the queues of the crossbars (VX_CFG_NOC_*_QUEUE) must be powers of two"]
+NOC_XBAR_REPLY_PLACES = ["expr: $VX_CFG_NOC_REPLY_PLACES == 0 or $VX_CFG_NOC_REPLY_QUEUE >= 4", "counted places for replies (VX_CFG_NOC_REPLY_PLACES) need a VX_CFG_NOC_REPLY_QUEUE of at least 4"]
+NOC_XBAR_MULTICAST = ["expr: $VX_CFG_NOC_MULTICAST == 0 or $VX_CFG_NOC_REPLY_PLACES != 0", "pushes to several SMs (VX_CFG_NOC_MULTICAST) need counted places for replies (VX_CFG_NOC_REPLY_PLACES)"]
 NOC_XBAR_EGRESS = ["expr: is_pow2($VX_CFG_NOC_EGRESS_BLOCKS) and $VX_CFG_NOC_EGRESS_BLOCKS <= $VX_CFG_SMS_PER_CPC", "VX_CFG_NOC_EGRESS_BLOCKS must be a power of two of at most the SMs of a CPC"]
 NOC_XBAR_STAGES = ["expr: $VX_CFG_NOC_STAGES_LANE % $VX_CFG_NOC_LINK_CLK_MUL == 0", "the flops of a lane (VX_CFG_NOC_STAGES_LANE) must take whole core cycles: a multiple of VX_CFG_NOC_LINK_CLK_MUL"]
 NOC_XBAR_FENCES = ["expr: $VX_CFG_NOC_FENCES >= 2 and is_pow2($VX_CFG_NOC_FENCES)", "VX_CFG_NOC_FENCES must be a power of two >= 2"]

@@ -50,8 +50,13 @@ struct Shape {
   uint32_t ser = XB_SER, clk_div = XB_CLK_DIV, clk_mul = XB_CLK_MUL;
   bool     ends_too = XB_ENDS_TOO;
 
+  bool     places = XB_PLACES;
+  bool     multicast = XB_MULTICAST;
+  uint32_t gpcs = XB_GPCS;
+
   uint32_t sms() const { return cpcs * cpc_sms; }
   uint32_t slices() const { return mps * mp_slices; }
+  uint32_t gpc_sms() const { return this->sms() / gpcs; }
 
   NetCfg req() const {
     NetCfg c = this->both();
@@ -59,13 +64,15 @@ struct Shape {
     c.share   = XB_SLICE_QUEUES != 0;
     c.row[0]  = {cpcs, cpc_sms, 1, cpc_depth, bool(XB_CPC_SRAM)};
     c.row[1]  = {mps, mp_slices, 1, mp_depth, bool(XB_MP_SRAM)};
+    c.places  = places ? rpl_depth : 0;
     c.stages  = stages;
     return c;
   }
   NetCfg rsp() const {
     NetCfg c = this->both();
     c.max_len = XB_RSP_LEN;
-    c.row[0]  = {mps, mp_slices, 1, rpl_depth, false};
+    c.row[0]  = {mps, mp_slices, 1, rpl_depth, bool(XB_RPL_SRAM)};
+    c.reports = places;
     c.row[1]  = {cpcs, cpc_sms, blocks, egr_depth, false};
     c.stages  = {{stages[2], stages[1], stages[0]}};
     return c;
@@ -118,6 +125,19 @@ public:
   virtual bool resets_full() const { return false; }
   virtual void cycle(const In& in, Out& out) = 0;
   virtual void meter(Meter& m) = 0;
+  // Nothing on its way, and no slice has a place taken.
+  virtual bool idle() = 0;
+};
+
+using xbar_ref::NEED_NONE;
+using xbar_ref::NEED_ANSWER;
+using xbar_ref::NEED_PUSH;
+
+// What a request asks of its slice: no answer, one to its issuer, or a line for `to`,
+// or for every `to` + k with a bit k in `set`.
+struct Ask {
+  uint32_t need, to;
+  uint32_t set = 0;
 };
 
 struct Load {
@@ -125,13 +145,18 @@ struct Load {
   std::function<uint32_t(uint32_t sm, std::mt19937& rng)> dst;
   uint32_t min_len = 1, max_len = 1;    // flits of a request
   std::function<uint32_t(uint32_t sm)> lens = nullptr;    // instead of a random one
+  std::function<Ask(uint32_t sm, uint32_t seq)> ask = nullptr;    // instead of an answer to the issuer
+  uint64_t silent  = 0;                 // SMs that send nothing
   uint32_t window  = 256;               // lines in flight per SM
-  uint32_t round_trip = 200;
+  uint32_t round_trip = XB_ROUND_TRIP;
   uint32_t jitter  = 32;
   uint32_t warm    = 1500;
   uint32_t measure = 3000;
   bool     stalls  = false;             // random ones at all four sides
   uint64_t stopped = 0;                 // slices that take nothing during the measurement
+  bool     mute    = false;             // or that take requests and send no answer
+  uint64_t asleep  = 0;                 // SMs that take nothing during the measurement
+  uint32_t naps    = 0;                 // every SM takes nothing for up to that many cycles, again and again
   uint32_t still   = 0;                 // the last ones take nothing from the start; each SM sends them its first packets
   bool     cut     = false;             // ends in the middle of the traffic
 };
@@ -140,23 +165,31 @@ struct Result {
   double rate = 0;                      // lines per SM and cycle
   double req_flits = 0;                 // request flits per slice and cycle
   std::vector<double> sm, slice;        // lines per cycle, of each
+  std::vector<double> got;              // replies per cycle that arrive at each SM
   double held = 0;                      // share of all windows waiting for the stopped slice
 };
 
 namespace tag {
-inline uint64_t make(uint32_t dst, uint32_t src, uint32_t idx, uint32_t len, uint32_t seq) {
-  return dst | (src << 8) | (idx << 16) | (len << 19) | (uint64_t(seq) << 32);
+// `who`: the receiver of the answer in a request, the issuer in an answer. `set`: the
+// receivers dst + k of an answer, if there are several.
+inline uint64_t make(uint32_t dst, uint32_t src, uint32_t idx, uint32_t len, uint32_t seq, uint32_t need, uint32_t who, uint32_t set) {
+  return dst | (src << 8) | (idx << 16) | (len << 19) | (need << 22) | (who << 24) | (uint64_t(seq & 0xffff) << 32) | (uint64_t(set) << 48);
 }
 inline uint32_t dst(uint64_t t) { return t & 0xff; }
 inline uint32_t src(uint64_t t) { return (t >> 8) & 0xff; }
 inline uint32_t idx(uint64_t t) { return (t >> 16) & 7; }
 inline uint32_t len(uint64_t t) { return (t >> 19) & 7; }
-inline uint32_t seq(uint64_t t) { return t >> 32; }
+inline uint32_t need(uint64_t t) { return (t >> 22) & 3; }
+inline uint32_t who(uint64_t t) { return (t >> 24) & 0xff; }
+inline uint32_t seq(uint64_t t) { return (t >> 32) & 0xffff; }
+inline uint32_t set(uint64_t t) { return t >> 48; }
 }
 
-inline Flit make_flit(uint32_t dst, uint32_t src, uint32_t idx, uint32_t len, uint32_t seq) {
+inline Flit make_flit(uint32_t dst, uint32_t src, uint32_t idx, uint32_t len, uint32_t seq, uint32_t need = NEED_NONE, uint32_t who = 0, uint32_t set = 0) {
   Flit f;
-  f.data = tag::make(dst, src, idx, len, seq);
+  f.data = tag::make(dst, src, idx, len, seq, need, who, set);
+  f.set  = set;
+  f.need = (idx == 0) ? need : uint32_t(NEED_NONE);
   f.dst  = dst;
   f.head = (idx == 0);
   f.tail = (idx + 1 == len);
@@ -193,7 +226,7 @@ public:
     : shape_(shape), load_(load), rep_(rep), rng_(seed)
     , M(shape.sms()), L(shape.slices())
     , req_ref_(shape.req()), rsp_ref_(shape.rsp())
-    , sms_(M), slices_(L), pending_(M * L) {
+    , sms_(M), slices_(L), pending_(M * L), coming_(2 * M * L), turn_(M, 0), awake_(M, 1) {
     size_in(in_.req, M, L, 0);
     size_in(in_.rsp, L, M, 0);
     out_.req_ok.assign(L, 1);
@@ -205,15 +238,17 @@ public:
   Result operator()(Dut& dut) {
     dut.reset();
     const uint64_t begin = load_.warm, end = load_.warm + load_.measure;
-    std::vector<uint64_t> sm0(M), slice0(L);
+    std::vector<uint64_t> sm0(M), slice0(L), got0(M);
     uint64_t flits0 = 0;
     Result res;
     res.sm.resize(M);
     res.slice.resize(L);
+    res.got.resize(M);
     uint64_t done_at = 0;
     for (now_ = 0;; ++now_) {
       if (now_ == begin) {
         for (uint32_t i = 0; i < M; ++i) sm0[i] = sms_[i].lines;
+        for (uint32_t i = 0; i < M; ++i) got0[i] = sms_[i].got;
         for (uint32_t i = 0; i < L; ++i) slice0[i] = slices_[i].packets;
         flits0 = req_flits_;
       }
@@ -223,13 +258,22 @@ public:
         for (uint32_t i = 0; i < M; ++i) {
           res.sm[i] = double(sms_[i].lines - sm0[i]) / load_.measure;
           res.rate += res.sm[i] / M;
+          res.got[i] = double(sms_[i].got - got0[i]) / load_.measure;
         }
         for (uint32_t i = 0; i < L; ++i)
           res.slice[i] = double(slices_[i].packets - slice0[i]) / load_.measure;
         res.req_flits = double(req_flits_ - flits0) / load_.measure / L;
+        if (load_.asleep != 0)
+          this->others_have_it();
         if (load_.stopped != 0) {
           uint64_t held = 0;
           for (uint32_t i = 0; i < M * L; ++i) held += (load_.stopped >> (i % L) & 1) ? pending_[i].size() : 0;
+          if (load_.mute) {
+            held = 0;
+            for (auto& sm : sms_) {
+              for (auto& w : sm.waits) held += load_.stopped >> w.second.slice & 1;
+            }
+          }
           res.held = double(held) / (M * load_.window);
         }
       }
@@ -268,21 +312,28 @@ public:
 private:
   struct Packet {
     uint32_t dst = 0, len = 0, idx = 0, seq = 0;
+    uint32_t need = NEED_NONE, who = 0, set = 0;
     bool open() const { return idx < len; }
+  };
+  struct Wait {
+    uint32_t slice, to;
+    uint32_t left;         // bit k: `to` + k has not got it yet
+    uint64_t since = ~uint64_t(0);    // its slice offers it
   };
   struct Sm {
     Packet   out;
     uint32_t seq = 0;
     uint32_t flying = 0;
     uint64_t lines = 0;
-    std::unordered_map<uint32_t, uint32_t> waits;    // seq -> slice
+    uint64_t got = 0;
+    std::unordered_map<uint32_t, Wait> waits;    // by seq
     uint64_t in = 0;       // tag of the reply flit before this one
     bool     in_open = false;
   };
   struct Due {
     uint64_t at;
     uint64_t order;
-    uint32_t sm, seq;
+    uint32_t to, who, seq, need, set;
     bool operator<(const Due& o) const { return at != o.at ? at > o.at : order > o.order; }
   };
   struct Slice {
@@ -308,42 +359,109 @@ private:
     for (uint32_t i = 0; i < M; ++i) {
       auto& sm = sms_[i];
       if (!in_.req.valid[i]) {
-        if (!sm.out.open() && more && sm.flying < load_.window && this->chance(send)) {
+        if (!sm.out.open() && more && !(load_.silent >> i & 1) && sm.flying < load_.window && this->chance(send)) {
           sm.out.dst = (sm.seq < load_.still) ? L - 1 - sm.seq : load_.dst(i, rng_);
           sm.out.len = load_.lens ? load_.lens(i) : load_.min_len + rng_() % (load_.max_len - load_.min_len + 1);
           sm.out.idx = 0;
           sm.out.seq = sm.seq++;
           ++sm.flying;
-          sm.waits[sm.out.seq] = sm.out.dst;
+          Ask ask = load_.ask ? load_.ask(i, sm.out.seq) : Ask{NEED_ANSWER, i};
+          sm.out.need = ask.need;
+          sm.out.who = ask.to;
+          sm.out.set = ask.set;
+          if (ask.need != NEED_NONE)
+            sm.waits[sm.out.seq] = {sm.out.dst, ask.to, ask.set ? ask.set : 1};
           pending_[i * L + sm.out.dst].push_back(sm.out);
         }
         if (sm.out.open() && this->chance(more ? send : 100)) {
-          in_.req.flit[i] = make_flit(sm.out.dst, i, sm.out.idx, sm.out.len, sm.out.seq);
+          in_.req.flit[i] = make_flit(sm.out.dst, i, sm.out.idx, sm.out.len, sm.out.seq, sm.out.need, sm.out.who);
           in_.req.valid[i] = 1;
           ++sm.out.idx;
         }
       }
-      in_.rsp.out_ready[i] = !load_.stalls || this->chance(take);
+      in_.rsp.out_ready[i] = (!load_.stalls || this->chance(take)) && this->takes(i, more, stop);
     }
     for (uint32_t i = 0; i < L; ++i) {
       auto& sl = slices_[i];
-      in_.req.out_ready[i] = !(stop && (load_.stopped >> i & 1)) && !(more && i >= L - load_.still) && this->chance(take);
+      const bool still = stop && (load_.stopped >> i & 1);
+      in_.req.out_ready[i] = !(still && !load_.mute) && !(more && i >= L - load_.still) && this->chance(take);
       if (!in_.rsp.valid[i]) {
-        if (!sl.out.open() && !sl.due.empty() && sl.due.top().at <= now_) {
+        if (!sl.out.open() && !sl.due.empty() && sl.due.top().at <= now_ && !(still && load_.mute)) {
           auto& d = sl.due.top();
-          sl.out.dst = d.sm;
+          sl.out.dst = d.to;
+          sl.out.who = d.who;
+          sl.out.need = d.need;
+          sl.out.set = d.set;
           sl.out.seq = d.seq;
           sl.out.len = XB_RSP_LEN;
           sl.out.idx = 0;
           sl.due.pop();
         }
         if (sl.out.open() && this->chance(send)) {
-          in_.rsp.flit[i] = make_flit(sl.out.dst, i, sl.out.idx, sl.out.len, sl.out.seq);
+          in_.rsp.flit[i] = make_flit(sl.out.dst, i, sl.out.idx, sl.out.len, sl.out.seq, sl.out.need, sl.out.who, sl.out.set);
           in_.rsp.valid[i] = 1;
+          this->expect(sl.out.set);
+          if (sl.out.idx == 0)
+            this->on_its_way(i, sl.out);
           ++sl.out.idx;
         }
       }
     }
+  }
+
+  bool takes(uint32_t sm, bool more, bool stop) {
+    if (load_.naps != 0 && now_ >= turn_[sm]) {
+      awake_[sm] ^= 1;
+      turn_[sm] = now_ + 1 + rng_() % load_.naps;
+    }
+    return !more || (awake_[sm] && !(stop && (load_.asleep >> sm & 1)));
+  }
+
+  // Replies of one slice to one SM arrive in the order in which it sent them, those
+  // with a set and those without each for themselves: they may use different lanes.
+  std::deque<uint64_t>& coming(uint32_t slice, uint32_t sm, bool set) {
+    return coming_[(slice * M + sm) * 2 + set];
+  }
+  void on_its_way(uint32_t slice, const Packet& p) {
+    for (uint32_t k = 0; k < 32; ++k) {
+      if ((p.set ? p.set : 1) >> k & 1)
+        this->coming(slice, p.dst + k, p.set != 0).push_back((uint64_t(p.who) << 32) | p.seq);
+    }
+    auto it = sms_[p.who].waits.find(p.seq);
+    if (it != sms_[p.who].waits.end())
+      it->second.since = now_;
+  }
+
+  // A line that waits for an SM that takes nothing has long reached the SMs of the
+  // other CPCs: a copy leaves when its own output is free.
+  void others_have_it() {
+    uint64_t still = 0;
+    for (auto& sm : sms_) {
+      for (auto& w : sm.waits) {
+        if (w.second.since > now_ - load_.measure / 2)
+          continue;
+        for (uint32_t k = 0; k < 32; ++k) {
+          const uint32_t cpc = (w.second.to + k) / shape_.cpc_sms;
+          const bool held = load_.asleep >> (cpc * shape_.cpc_sms) & ((uint64_t(1) << shape_.cpc_sms) - 1);
+          if (!(w.second.left >> k & 1))
+            continue;
+          still += held;
+          rep_.check(held, this->at("replies", "a copy waits for an SM of another CPC", w.second.to + k));
+        }
+      }
+    }
+    rep_.check(still != 0, load_.name + ": nothing waits for the SM that takes nothing");
+  }
+
+  // Flits of a reply on each hop: one for each CPC of its set on the lanes, then one
+  // for each SM.
+  void expect(uint32_t set) {
+    uint32_t cpcs = 0;
+    for (uint32_t c = 0; c * shape_.cpc_sms < 32; ++c)
+      cpcs += (set >> (c * shape_.cpc_sms) & ((uint64_t(1) << shape_.cpc_sms) - 1)) != 0;
+    ++replies_[0];
+    replies_[1] += set ? cpcs : 1;
+    replies_[2] += set ? __builtin_popcount(set) : 1;
   }
 
   std::string at(const char* dir, const char* what, uint32_t i) const {
@@ -373,7 +491,8 @@ private:
   // The flits of a packet come together and in order.
   bool follows(const Flit& f, uint32_t node, uint64_t& last, bool& open) {
     uint64_t t = f.data;
-    bool ok = tag::dst(t) == node && f.head == (tag::idx(t) == 0) && f.tail == (tag::idx(t) + 1 == tag::len(t));
+    const uint32_t behind = node - tag::dst(t);
+    bool ok = (tag::set(t) ? (behind < 16 && (tag::set(t) >> behind & 1)) : behind == 0) && f.head == (tag::idx(t) == 0) && f.tail == (tag::idx(t) + 1 == tag::len(t));
     ok &= open ? (t == last + (uint64_t(1) << 16)) : f.head;
     last = t;
     open = !f.tail;
@@ -381,6 +500,10 @@ private:
   }
 
   void observe() {
+    rsp_ref_.freed([&](uint32_t slice, const Flit& f) {
+      const uint32_t cpc = tag::who(f.data) / shape_.cpc_sms;
+      rep_.check(req_ref_.place(slice, cpc, tag::need(f.data) == NEED_PUSH), this->at("replies", "gives back a place that its CPC does not hold", slice));
+    });
     auto& req = req_ref_.tick(in_.req);
     auto& rsp = rsp_ref_.tick(in_.rsp);
     this->compare("requests", in_.req, out_.req, out_.req_ok, req);
@@ -391,6 +514,8 @@ private:
         in_.req.valid[i] = 0;
     }
     for (uint32_t i = 0; i < L; ++i) {
+      if (shape_.places && shape_.end_cycles() == 1 && in_.rsp.valid[i])
+        rep_.check(out_.rsp.in_ready[i], this->at("replies", "one that has a place waits at its slice", i));
       if (out_.rsp.in_ready[i])
         in_.rsp.valid[i] = 0;
       if (out_.req.valid[i] && in_.req.out_ready[i]) {
@@ -403,11 +528,17 @@ private:
           auto& q = pending_[sm * L + i];
           rep_.check(!q.empty() && q.front().seq == tag::seq(f.data) && q.front().len == tag::len(f.data),
                      this->at("requests", "lost, doubled or out of order", i));
+          const uint32_t set = q.empty() ? 0 : q.front().set;
           if (!q.empty())
             q.pop_front();
           ++sl.packets;
+          if (tag::need(f.data) == NEED_NONE) {
+            --sms_[sm].flying;
+            ++sms_[sm].lines;
+            continue;
+          }
           int jitter = load_.jitter ? int(rng_() % (2 * load_.jitter + 1)) - int(load_.jitter) : 0;
-          sl.due.push({now_ + std::max(1, wait_ + jitter), order_++, sm, tag::seq(f.data)});
+          sl.due.push({now_ + std::max(1, wait_ + jitter), order_++, tag::who(f.data), sm, tag::seq(f.data), tag::need(f.data), set});
         }
       }
     }
@@ -417,13 +548,23 @@ private:
         auto& f = out_.rsp.flit[i];
         rep_.check(this->follows(f, i, sm.in, sm.in_open), this->at("replies", "packet broken", i));
         if (f.tail) {
-          auto it = sm.waits.find(tag::seq(f.data));
-          bool known = it != sm.waits.end() && it->second == tag::src(f.data);
+          ++sm.got;
+          auto& next = this->coming(tag::src(f.data) % L, i, tag::set(f.data) != 0);
+          rep_.check(!next.empty() && next.front() == ((uint64_t(tag::who(f.data)) << 32) | tag::seq(f.data)),
+                     this->at("replies", "lost, doubled or out of order", i));
+          if (!next.empty())
+            next.pop_front();
+          auto& issuer = sms_[tag::who(f.data) % M];
+          auto it = issuer.waits.find(tag::seq(f.data));
+          bool known = it != issuer.waits.end() && it->second.slice == tag::src(f.data)
+                    && i - it->second.to < 32 && (it->second.left >> (i - it->second.to) & 1);
           rep_.check(known, this->at("replies", "nobody waits for it", i));
-          if (known) {
-            sm.waits.erase(it);
-            --sm.flying;
-            ++sm.lines;
+          if (known)
+            it->second.left &= ~(uint32_t(1) << (i - it->second.to));
+          if (known && it->second.left == 0) {
+            issuer.waits.erase(it);
+            --issuer.flying;
+            ++issuer.lines;
           }
         }
       }
@@ -443,6 +584,13 @@ private:
     cycles_ = now_;
     for (auto& q : pending_)
       rep_.check(q.empty(), load_.name + ": requests lost");
+    for (auto& q : coming_)
+      rep_.check(q.empty(), load_.name + ": copies lost");
+    rep_.check(dut.idle(), load_.name + ": not idle at the end");
+    for (uint32_t i = 0; i < L; ++i) {
+      for (uint32_t c = 0; c < shape_.cpcs; ++c)
+        rep_.check(req_ref_.placed(i, c) == 0, load_.name + ": CPC " + std::to_string(c) + " still has places at slice " + std::to_string(i));
+    }
     bool same = true;
     uint64_t req[3] = {0, 0, 0}, rsp[3] = {0, 0, 0};
     for (uint32_t h = 0; h < 3; ++h) {
@@ -456,7 +604,7 @@ private:
       }
     }
     rep_.check(same, load_.name + ": link counters differ from the golden");
-    rep_.check(req[0] == req[1] && req[1] == req[2] && rsp[0] == rsp[1] && rsp[1] == rsp[2],
+    rep_.check(req[0] == req[1] && req[1] == req[2] && rsp[0] == replies_[0] && rsp[1] == replies_[1] && rsp[2] == replies_[2],
                load_.name + ": flits on the lanes are not those sent");
   }
 
@@ -471,7 +619,11 @@ private:
   std::vector<Sm> sms_;
   std::vector<Slice> slices_;
   std::vector<std::deque<Packet>> pending_;     // of an SM to a slice
+  std::vector<std::deque<uint64_t>> coming_;    // issuer and seq, of a slice to an SM, without and with a set
+  std::vector<uint64_t> turn_;                  // when an SM falls asleep or wakes up
+  std::vector<uint8_t>  awake_;
   uint64_t now_ = 0, order_ = 0, req_flits_ = 0, cycles_ = 0;
+  uint64_t replies_[3] = {0, 0, 0};
   int      wait_ = 1;
   Meter    meter_;
 };
@@ -567,7 +719,7 @@ public:
               }
             }
             p.idx = 0;
-            p.seq = seq_++;
+            p.seq = seq_++ & 0xffff;
             due_[s * D + p.dst].push_back(p.seq);
           }
           if (p.idx != p.len) {
@@ -865,6 +1017,247 @@ inline int run_all(Dut& dut, const char* only, const Shape& shape = Shape()) {
     }
   }
 
+  // Requests that need a place for their answer.
+  if (wanted("places") && shape.places) {
+    const uint32_t CS = shape.cpc_sms;
+    // Every kind of request at random, answers to anybody.
+    auto mixed = [=](uint32_t s, uint32_t seq) {
+      uint32_t h = (s * 40503u + seq) * 2654435761u >> 12;
+      uint32_t need = h % 3;
+      return Ask{need, need == NEED_PUSH ? h / 3 % SMS : s};
+    };
+    Load l = random;
+    l.max_len = XB_REQ_LEN;
+    l.ask = mixed;
+    l.warm = 0;
+    l.cut = true;
+    l.name = "places, cut off by the reset";
+    for (uint32_t k = 0; k < 4 && dut.resets_full(); ++k) {
+      l.measure = 300 + k;
+      Run(shape, l, 11, rep)(dut);
+    }
+    l.cut = false;
+    l.stalls = true;
+    l.measure = 6000;
+    l.name = "places, random stalls";
+    auto res = Run(shape, l, 11, rep)(dut);
+    std::printf("  %-30s %.3f\n", l.name.c_str(), res.rate);
+
+    // One slice takes requests and answers none. The others lose no more than its
+    // share of the windows, as with a slice that takes nothing.
+    for (uint32_t kind = 0; kind < 3; ++kind) {
+      static const char* names[] = {"reads", "whole-line stores", "stores, half without answer"};
+      l = random;
+      l.min_len = l.max_len = kind ? FULL : 1;
+      l.mute = true;
+      if (kind == 2)
+        l.ask = [=](uint32_t s, uint32_t seq) { return Ask{mixed(s, seq).need == NEED_ANSWER ? NEED_NONE : NEED_ANSWER, s}; };
+      l.name = std::string("one slice mute, ") + names[kind];
+      const uint32_t cycles = 1000, starts = 8;
+      const double sent = double(cycles) * shape.end_cycles() / shape.lane_cycles() * CS / SLS;
+      const bool fits = sent <= double(std::min(shape.lanes, CS)) * shape.req().row[1].depth;
+      double loss = 0, worst = 0, held = 0;
+      uint32_t over = 0;
+      for (uint32_t k = 0; k < starts; ++k) {
+        Twin t = twin(l, [=](uint32_t, std::mt19937& r) { return r() % SLS; }, uint64_t(1) << (k * 3 + 3) % SLS, cycles, 40 + k);
+        double lost = 1 - t.after / t.before;
+        loss += lost / starts;
+        held += t.held / starts;
+        worst = std::max(worst, lost);
+        over += t.after < 0.98 * t.before * (1 - t.held);
+      }
+      std::printf("  %-42s the others lose %.3f, at worst %.3f; its share of the windows at the end %.3f; more than that in %u of %u starts%s\n",
+                  l.name.c_str(), loss, worst, held, over, starts, fits ? "" : " (no limit: the stores cannot hold what is sent to it)");
+      if (whole && fits && shares)
+        rep.check(over == 0, l.name + ": costs the others more than its share of the windows");
+    }
+
+    // Two SMs of different CPCs push to the same receivers. Run checks at its end that
+    // each CPC has got its own places back.
+    if (shape.cpcs > 1) {
+      for (bool stalls : {false, true}) {
+        l = random;
+        l.stalls = stalls;
+        l.ask = [=](uint32_t s, uint32_t seq) {
+          return (s == 0 || s == CS) ? Ask{NEED_PUSH, 1 + seq % std::min(3u, SMS - 1)} : Ask{NEED_ANSWER, s};
+        };
+        l.name = std::string("two CPCs push to the same SMs") + (stalls ? ", stalls" : "");
+        auto two = Run(shape, l, 12, rep)(dut);
+        std::printf("  %-42s %.3f and %.3f pushes per cycle\n", l.name.c_str(), two.sm[0], two.sm[CS]);
+        rep.check(two.sm[0] > 0 && two.sm[CS] > 0, l.name + ": one of them does not get through");
+      }
+
+      // A CPC floods one far memory's slice with pushes; an SM of another reads there.
+      const uint32_t reader = CS;
+      l = random;
+      l.dst = [](uint32_t, std::mt19937&) { return 0; };
+      l.round_trip = 400;
+      l.measure = 12000;
+      l.window = std::min(16u, shape.rpl_depth / 4);
+      l.ask = [=](uint32_t s, uint32_t seq) { return s == reader ? Ask{NEED_ANSWER, s} : Ask{NEED_PUSH, 2 * CS % SMS + seq % CS}; };
+      double rate[2], pushes = 0;
+      for (bool flood : {false, true}) {
+        l.name = flood ? "a reader beside a flood of pushes" : "a reader alone";
+        l.silent = ~(uint64_t(1) << reader);
+        if (flood) {
+          for (uint32_t s = 0; s < CS; ++s) l.silent &= ~(uint64_t(1) << s);
+        }
+        auto r = Run(shape, l, 13, rep)(dut);
+        rate[flood] = r.sm[reader];
+        pushes = r.slice[0] - r.sm[reader];
+      }
+      std::printf("  %-42s %.4f lines per cycle, alone %.4f; pushes %.4f\n", l.name.c_str(), rate[1], rate[0], pushes);
+      rep.check(rate[1] >= 0.9 * rate[0], l.name + ": loses to them");
+    }
+  }
+
+  // Pushes to several SMs of a GPC.
+  if (wanted("copies") && shape.places && shape.multicast) {
+    const uint32_t CS = shape.cpc_sms, GS = shape.gpc_sms(), CPCS = GS / CS;
+    const uint32_t all = (uint32_t(1) << GS) - 1;
+    if (GS > 16) {
+      std::printf("noc_xbar: the tag has room for 16 SMs of a GPC\n");
+      return 1;
+    }
+    // Every kind of request at random, half of the pushes to a random set.
+    auto mixed = [=](uint32_t s, uint32_t seq) {
+      uint32_t h = (s * 40503u + seq) * 2654435761u >> 8;
+      const uint32_t need = h % 3, gpc = h / 3 % shape.gpcs, set = (h * 2246822519u >> 12) & all;
+      if (need != NEED_PUSH)
+        return Ask{need, s};
+      return (h >> 20 & 1 && set) ? Ask{need, gpc * GS, set} : Ask{need, h / 3 % SMS};
+    };
+    Load l = random;
+    l.max_len = XB_REQ_LEN;
+    l.ask = mixed;
+    l.warm = 0;
+    l.cut = true;
+    l.name = "copies, cut off by the reset";
+    for (uint32_t k = 0; k < 4 && dut.resets_full(); ++k) {
+      l.measure = 300 + k;
+      Run(shape, l, 21, rep)(dut);
+    }
+    l.cut = false;
+    l.stalls = true;
+    l.measure = 6000;
+    l.name = "copies, random stalls";
+    auto res = Run(shape, l, 21, rep)(dut);
+    std::printf("  %-42s %.3f\n", l.name.c_str(), res.rate);
+
+    // One SM of each GPC pushes whole lines to the first n of it. All others are silent,
+    // or read lines of their own as fast as they can.
+    for (bool reads : {false, true}) {
+      for (uint32_t n = 1; n <= GS; n *= 4) {
+        l = random;
+        l.window = reads ? 256 : 1u << 20;
+        l.silent = 0;
+        for (uint32_t s = 0; s < SMS; ++s) l.silent |= uint64_t(!reads && s % GS != GS - 1) << s;
+        l.ask = [=](uint32_t s, uint32_t) {
+          return s % GS == GS - 1 ? Ask{NEED_PUSH, s / GS * GS, (uint32_t(1) << n) - 1} : Ask{NEED_ANSWER, s};
+        };
+        l.name = "each GPC pushes to " + std::to_string(n) + (reads ? ", others read" : "");
+        res = Run(shape, l, 22, rep)(dut);
+        double least = 1e9, most = 0, own = 0;
+        for (uint32_t s = 0; s < SMS; ++s) {
+          if (s % GS < n) {
+            least = std::min(least, res.got[s]);
+            most = std::max(most, res.got[s]);
+          }
+          if (s % GS != GS - 1)
+            own += res.sm[s] / (SMS - shape.gpcs);
+        }
+        std::printf("  %-42s %.3f to %.3f lines per receiver and cycle; reads %.3f\n", l.name.c_str(), least, most, own);
+        if (!reads && whole && shape.rpl_depth >= 128)
+          rep.check(least >= 0.95 * end, l.name + ": below 0.95");
+      }
+    }
+
+    // All SMs push to their whole GPC, which takes one line per cycle in all.
+    for (bool stalls : {false, true}) {
+      l = random;
+      l.stalls = stalls;
+      l.ask = [=](uint32_t s, uint32_t) { return Ask{NEED_PUSH, s / GS * GS, all}; };
+      l.name = std::string("all push to their whole GPC") + (stalls ? ", stalls" : "");
+      res = Run(shape, l, 23, rep)(dut);
+      std::printf("  %-42s %.3f to %.3f lines per receiver and cycle\n", l.name.c_str(), low(res.got), high(res.got));
+      if (!stalls && whole && shape.rpl_depth >= 128)
+        rep.check(low(res.got) >= 0.95 * end, l.name + ": below 0.95");
+    }
+
+    // The SMs of a CPC push more to it than it takes, one of another CPC pushes to all
+    // others of the GPC.
+    if (CPCS > 1 && CS > 1) {
+      l = random;
+      l.window = 1u << 20;
+      l.silent = 0;
+      for (uint32_t s = 0; s < SMS; ++s) l.silent |= uint64_t(s > CS) << s;
+      l.ask = [=](uint32_t s, uint32_t) {
+        const uint32_t first = (uint32_t(1) << CS) - 1;
+        return Ask{NEED_PUSH, 0, s < CS ? first : all & ~first};
+      };
+      l.name = "one CPC gets too much";
+      res = Run(shape, l, 24, rep)(dut);
+      double least = 1e9;
+      for (uint32_t s = CS; s < GS; ++s) least = std::min(least, res.got[s]);
+      std::printf("  %-42s it gets %.3f, the others %.3f lines per SM and cycle\n", l.name.c_str(), res.got[0], least);
+      if (whole && shape.rpl_depth >= 128)
+        rep.check(least >= 0.90 * end, l.name + ": the others wait for it");
+    }
+
+    // All kinds at random while every SM stops for long, many of them at a time.
+    l = random;
+    l.max_len = XB_REQ_LEN;
+    l.ask = mixed;
+    l.stalls = true;
+    l.warm = 0;
+    l.naps = 3000;
+    l.measure = 15000;
+    l.name = "copies, every SM stops for long";
+    res = Run(shape, l, 25, rep)(dut);
+    std::printf("  %-42s %.3f\n", l.name.c_str(), res.rate);
+
+    // Two SMs of different CPCs push while an SM they both push to takes nothing for
+    // long, and all others read. First only to that one: a waiting copy holds nothing of
+    // the other CPCs, which read as fast as without the two pushers. Then to different
+    // sets that overlap: the copies for the others arrive (Run looks), and these get no
+    // less than when that SM takes its lines.
+    if (CPCS > 2) {
+      const uint32_t still = CS + (CS > 1);
+      uint32_t a = uint32_t(1) << still, b = a;
+      for (uint32_t k = 0; k < GS; ++k) {
+        a |= uint32_t(k % 3 != 0) << k;
+        b |= (k & 1) << k;
+      }
+      struct { const char* name; bool sets, pushers, sleeps; } rows[] = {
+        {"the readers without the two pushers", false, false, true}, {"two push to an SM that stops", false, true, true},
+        {"two overlapping sets", true, true, false}, {"two overlapping sets, an SM of both stops", true, true, true}};
+      double least[4];
+      for (uint32_t n = 0; n < 4; ++n) {
+        const auto w = rows[n];
+        l = random;
+        l.window = 1024;
+        l.measure = 8000;
+        l.name = w.name;
+        l.silent = w.pushers ? 0 : uint64_t(1) | uint64_t(1) << CS;
+        l.asleep = w.sleeps ? uint64_t(1) << still : 0;
+        l.ask = [=](uint32_t s, uint32_t) {
+          if (s != 0 && s != CS)
+            return Ask{NEED_ANSWER, s};
+          return w.sets ? Ask{NEED_PUSH, 0, s ? b : a} : Ask{NEED_PUSH, still};
+        };
+        res = Run(shape, l, 26, rep)(dut);
+        rep.check(!w.sleeps || res.got[still] == 0, l.name + ": it got something");
+        least[n] = 1e9;
+        for (uint32_t s = 2 * CS; s < SMS; ++s) least[n] = std::min(least[n], res.sm[s]);
+        std::printf("  %-42s the slowest reader of the other CPCs %.3f lines per cycle\n", l.name.c_str(), least[n]);
+      }
+      if (whole && shape.rpl_depth >= 128) {
+        rep.check(least[1] >= 0.90 * least[0], std::string(rows[1].name) + ": the other CPCs wait for it");
+        rep.check(least[3] >= 0.90 * least[2], std::string(rows[3].name) + ": the other CPCs wait for it");
+      }
+    }
+  }
+
   // The first SM of each CPC has one destination that stands still, or in the second
   // row all others have such ones and only the first sends to an open slice.
   if (wanted("apart") && shape.cpc_sms > 1 && shape.mp_slices > 1) {
@@ -894,8 +1287,8 @@ inline int run_all(Dut& dut, const char* only, const Shape& shape = Shape()) {
     }
   }
 
+  uint32_t seed = 9;
   if (wanted("lone")) {
-    uint32_t seed = 9;
     auto run = [&](Lone c) { LoneRun(shape, c, seed++, rep)(dut); };
     Lone c;
     for (uint32_t others : {uint32_t(XB_REQ_LEN), 1u}) {
@@ -930,7 +1323,13 @@ inline int run_all(Dut& dut, const char* only, const Shape& shape = Shape()) {
     c.len = 1;
     c.stopped = true;
     run(c);
-    c = Lone();
+  }
+
+  // With counted places an answer without a request is an error: the shape without
+  // them has this case.
+  if (wanted("lone") && !shape.places) {
+    auto run = [&](Lone c) { LoneRun(shape, c, seed++, rep)(dut); };
+    Lone c;
     c.replies = true;
     c.others_len = c.own_len = c.len = XB_RSP_LEN;
     run(c);

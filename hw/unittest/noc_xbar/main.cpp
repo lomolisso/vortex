@@ -49,6 +49,11 @@ public:
 
   bool resets_full() const override { return true; }
 
+  bool idle() override {
+    sim_->eval();
+    return sim_->busy == 0;
+  }
+
   void cycle(const In& in, Out& out) override {
     auto* t = sim_.operator->();
     drive(in.req, t->req_in_valid, t->req_in_head, t->req_in_tail, t->req_in_tag, t->req_out_ready);

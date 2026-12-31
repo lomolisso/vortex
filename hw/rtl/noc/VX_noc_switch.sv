@@ -38,12 +38,27 @@
 //
 // The switch does not know what a destination is: `arr_data` shows the flit that
 // arrives, and `arr_out` says which output it needs, in the same cycle.
+//
+// With PLACES above 0 a packet may need a place in a store beyond the destination, for
+// its answer. Each output counts PLACES of them, shared by GROUPS groups of neighbouring
+// inputs, and a head that needs one waits in front of its queue until its group may take
+// it (VX_noc_places). `arr_need` says with a head which kind it needs: bit 0 for an
+// answer, bit 1 for a push. The switch that has that store shows each flit that leaves it
+// in `left_data`, one per input and cycle, when its place is free.
+//
+// With COPIES above 1, `arr_out` has a bit per output, and a flit may need several: at
+// most one in each of COPIES groups, output o being in group (o / SPAN) % COPIES. It
+// takes one place in the
+// store, credited when the last copy has been read. Each copy leaves when its own
+// output is free, so one that waits holds back nothing but the place.
 module VX_noc_switch #(
     parameter `STRING INSTANCE_ID = "",
     parameter DATAW       = 1,
     parameter NUM_IN      = 1,
     parameter NUM_OUT     = 1,
     parameter BLOCKS      = 1,
+    parameter COPIES      = 1,          // outputs a flit can go to
+    parameter SPAN        = NUM_OUT / COPIES,
     parameter DEPTH       = 8,          // flits per input
     parameter SRAM        = 0,          // stores in one-port macros of 64 rows
     parameter MAX_LEN     = 1,          // flits per packet
@@ -56,9 +71,12 @@ module VX_noc_switch #(
     parameter OUT_CREDITS = 2,
     parameter SUBS        = 1,
     parameter SHARERS     = 1,
+    parameter PLACES      = 0,
+    parameter GROUPS      = 1,
+    parameter GROUPW      = `LOG2UP(GROUPS),
     parameter SUBW        = `LOG2UP(SUBS),
     parameter SHAREW      = `LOG2UP(SHARERS),
-    parameter OUTW        = `LOG2UP(NUM_OUT),
+    parameter OUTW        = (COPIES > 1) ? NUM_OUT : `LOG2UP(NUM_OUT),
     parameter IN_BEATW    = `CDIV(DATAW, IN_SER) * IN_MUL,
     parameter OUT_BEATW   = `CDIV(DATAW, OUT_SER) * OUT_MUL
 ) (
@@ -69,11 +87,13 @@ module VX_noc_switch #(
     input  wire [NUM_IN-1:0]                  in_tail,
     input  wire [NUM_IN-1:0][IN_BEATW-1:0]    in_data,
     output wire [NUM_IN-1:0]                  in_credit,
-    output wire [NUM_IN-1:0][OUTW-1:0]        in_credit_out,    // whose flit left; with one block
+    output wire [NUM_IN-1:0][OUTW-1:0]        in_credit_out,    // whose flit left; with one block and no copies
 
+    output wire [NUM_IN-1:0]                  arr_valid,
     output wire [NUM_IN-1:0][DATAW-1:0]       arr_data,
     input  wire [NUM_IN-1:0][OUTW-1:0]        arr_out,
     input  wire [NUM_IN-1:0][SUBW-1:0]        arr_sub,
+    input  wire [NUM_IN-1:0][1:0]             arr_need,
     // Constant: the destination of each queue, among those behind its output.
     input  wire [NUM_IN-1:0][NUM_OUT-1:0][SUBS-1:0][SHAREW-1:0] sub_sharer,
 
@@ -84,8 +104,17 @@ module VX_noc_switch #(
     input  wire [NUM_OUT-1:0]                 out_credit,
     input  wire [NUM_OUT-1:0][SHAREW-1:0]     out_credit_from,
 
-    // Nothing it sent is on the way or in a far buffer. What it still holds, the
-    // links in front of it wait for.
+    // A place beyond an output is free again.
+    input  wire [NUM_OUT-1:0]                 place_back,
+    input  wire [NUM_OUT-1:0][GROUPW-1:0]     place_group,
+    input  wire [NUM_OUT-1:0]                 place_push,
+
+    // A flit whose last copy has left the store; with one block.
+    output wire [NUM_IN-1:0]                  left_valid,
+    output wire [NUM_IN-1:0][DATAW-1:0]       left_data,
+
+    // Nothing it sent is on the way or in a far buffer, or has a place beyond. What it
+    // still holds, the links in front of it wait for.
     output wire                               empty
 );
     localparam IN_BEATS  = IN_SER / IN_MUL;
@@ -100,10 +129,14 @@ module VX_noc_switch #(
     localparam BANKW     = `LOG2UP(BANKS);
     localparam READ      = SRAM ? 2 : 1;        // latency of the store
     localparam LATE      = READ + 2;
+    localparam TAGW      = (PLACES > 0) ? 3 : 1;
 
     `STATIC_ASSERT(PER_BLOCK * BLOCKS == NUM_OUT, ("the blocks share the outputs evenly"))
     `STATIC_ASSERT((BLOCKS == 1) || (SRAM == 0), ("a store in macros has one read port"))
     `STATIC_ASSERT((SUBS == 1) || (SHARERS > 1), ("queues per destination serve to share"))
+    `STATIC_ASSERT((COPIES == 1) || (SHARERS == 1), ("no shares for flits with several destinations"))
+    `STATIC_ASSERT((PLACES == 0) || (SHARERS == 1), ("an output counts places or shares its credits"))
+    `STATIC_ASSERT(NUM_IN % GROUPS == 0, ("the groups share the inputs evenly"))
     `STATIC_ASSERT(MAX_LEN <= DEPTH, ("a switch input must hold a whole packet"))
 
     wire [NUM_IN-1:0][NUM_OUT-1:0]           ready_stay, ready_less, tails, pop;
@@ -111,6 +144,9 @@ module VX_noc_switch #(
     wire [NUM_IN-1:0][NUM_OUT-1:0][SUBS-1:0] pops;
     wire [NUM_IN-1:0][NUM_OUT-1:0][SUBS-1:0] whole;     // a whole packet, this cycle
     wire [NUM_OUT-1:0][SHARERS-1:0][NUM_IN-1:0] may;
+    wire [NUM_OUT-1:0][GROUPS-1:0]           fits_answer, fits_push;
+    wire [NUM_OUT-1:0][NUM_IN-1:0]           takes, takes_push;
+    wire [NUM_OUT-1:0]                       places_home;
 
     for (genvar i = 0; i < NUM_IN; ++i) begin : g_in
         wire first, last;
@@ -151,50 +187,89 @@ module VX_noc_switch #(
             assign arrive = in_valid[i] && last;
         end
         `UNUSED_VAR (flit)
-        assign arr_data[i] = flit[DATAW-1:0];
+        assign arr_data[i]  = flit[DATAW-1:0];
+        assign arr_valid[i] = arrive;
 
         // queue s * NUM_OUT + o is number s for output o
-        wire [SUBS-1:0][NUM_OUT-1:0] q_stay, q_less, q_tail, q_pop, q_whole;
+        wire [SUBS-1:0][NUM_OUT-1:0] q_stay, q_less, q_known, q_pop, q_whole;
+        wire [SUBS-1:0][NUM_OUT-1:0][TAGW-1:0] q_tag, q_tag_stay, q_tag_less;
+        wire [TAGW-1:0]              in_tag;
+        if (PLACES > 0) begin : g_need
+            assign in_tag = {arr_need[i], in_tail[i]};
+        end else begin : g_no_need
+            assign in_tag = in_tail[i];
+            `UNUSED_VAR (arr_need[i])
+        end
 
         wire                        write;
         wire [PTRW-1:0]             write_ptr;
         wire [BLOCKS-1:0]           read;
         wire [BLOCKS-1:0][PTRW-1:0] read_ptr;
+        wire [BLOCKS-1:0]           freed;
+
+        localparam QW = (COPIES > 1) ? NUM_OUT : `LOG2UP(SUBS * NUM_OUT);
+        wire [QW-1:0] arr_queue;
+        if (COPIES > 1) begin : g_queues
+            assign arr_queue = arr_out[i];
+        end else begin : g_queue_number
+            assign arr_queue = QW'(32'(arr_sub[i]) * NUM_OUT + 32'(arr_out[i]));
+        end
 
         VX_noc_damq #(
             .QUEUES    (SUBS * NUM_OUT),
             .DEPTH     (DEPTH),
             .BANKS     (BANKS),
             .BANK_ROWS (BANK_ROWS),
-            .READS     (BLOCKS)
+            .READS     (BLOCKS),
+            .COPIES    (COPIES),
+            .SPAN      ((COPIES > 1) ? SPAN : (SUBS * NUM_OUT)),
+            .TAGW      (TAGW)
         ) queues (
             .clk        (clk),
             .reset      (reset),
             .in_valid   (arrive),
-            .in_queue   (`LOG2UP(SUBS * NUM_OUT)'(32'(arr_sub[i]) * NUM_OUT + 32'(arr_out[i]))),
-            .in_tag     (in_tail[i]),
+            .in_queue   (arr_queue),
+            .in_tag     (in_tag),
             .ready_stay (q_stay),
             .ready_less (q_less),
             .whole      (q_whole),
-            .tag        (q_tail),
+            .tag        (q_tag),
+            .tag_stay   (q_tag_stay),
+            .tag_less   (q_tag_less),
+            .less_known (q_known),
             .pop        (q_pop),
             .write      (write),
             .write_ptr  (write_ptr),
             .read       (read),
-            .read_ptr   (read_ptr)
+            .read_ptr   (read_ptr),
+            .freed      (freed)
         );
-        `RUNTIME_ASSERT(~arrive || (32'(arr_out[i]) < NUM_OUT), ("%t: *** %s: input %0d: no output %0d", $time, INSTANCE_ID, i, arr_out[i]))
+        if (COPIES == 1) begin : g_known
+            `RUNTIME_ASSERT(~arrive || (32'(arr_out[i]) < NUM_OUT), ("%t: *** %s: input %0d: no output %0d", $time, INSTANCE_ID, i, arr_out[i]))
+        end
 
         for (genvar o = 0; o < NUM_OUT; ++o) begin : g_queue
             wire [SUBS-1:0] s_stay, s_less, s_tail;
             for (genvar s = 0; s < SUBS; ++s) begin : g_sub
                 assign s_stay[s]   = q_stay[s][o];
                 assign s_less[s]   = q_less[s][o];
-                assign s_tail[s]   = q_tail[s][o];
+                assign s_tail[s]   = q_tag[s][o][0];
                 assign q_pop[s][o] = pops[i][o][s];
                 assign whole[i][o][s]  = q_whole[s][o];
+                `UNUSED_VAR ({q_tag_stay[s][o], q_tag_less[s][o], q_known[s][o]})
             end
-            if (SHARERS > 1) begin : g_shared
+            if (PLACES > 0) begin : g_placed
+                localparam G = i / (NUM_IN / GROUPS);
+                wire [1:0] need      = q_tag[0][o][TAGW-1 -: 2];
+                wire [1:0] need_stay = q_tag_stay[0][o][TAGW-1 -: 2];
+                wire [1:0] need_less = q_known[0][o] ? q_tag_less[0][o][TAGW-1 -: 2] : 2'b10;
+                assign ready_stay[i][o] = s_stay[0] && (~need_stay[0] || fits_answer[o][G]) && (~need_stay[1] || fits_push[o][G]);
+                assign ready_less[i][o] = s_less[0] && (~need_less[0] || fits_answer[o][G]) && (~need_less[1] || fits_push[o][G]);
+                assign tails[i][o]      = s_tail[0];
+                assign pops[i][o]       = pop[i][o];
+                assign takes[o][i]      = pop[i][o] && (| need);
+                assign takes_push[o][i] = pop[i][o] && need[1];
+            end else if (SHARERS > 1) begin : g_shared
                 wire [SUBS-1:0] s_may;
                 for (genvar s = 0; s < SUBS; ++s) begin : g_may
                     assign s_may[s] = may[o][sub_sharer[i][o][s]][i];
@@ -222,6 +297,23 @@ module VX_noc_switch #(
             end
         end
 
+        // The read data is there READ cycles after the read.
+        if (BLOCKS == 1) begin : g_leaves
+            reg [READ-1:0] leaves_r;
+            always @(posedge clk) begin
+                if (reset) begin
+                    leaves_r <= '0;
+                end else begin
+                    leaves_r <= READ'({leaves_r, freed[0]});
+                end
+            end
+            assign left_valid[i] = leaves_r[READ-1];
+            assign left_data[i]  = stored[0][i];
+        end else begin : g_no_leaves
+            assign left_valid[i] = 1'b0;
+            assign left_data[i]  = '0;
+        end
+
         // credits
 
         reg  [NUM_OUT-1:0] pop_r;
@@ -229,7 +321,7 @@ module VX_noc_switch #(
         always @(posedge clk) begin
             pop_r <= pop[i];
         end
-        if (BLOCKS == 1) begin : g_left
+        if ((BLOCKS == 1) && (COPIES == 1)) begin : g_left
             VX_onehot_encoder #(
                 .N (NUM_OUT)
             ) encoder (
@@ -251,10 +343,10 @@ module VX_noc_switch #(
             always @(*) begin
                 owed = owed_r;
                 for (integer b = 0; b < BLOCKS; ++b) begin
-                    owed = owed + OWEW'(read[b]);
+                    owed = owed + OWEW'(freed[b]);
                 end
             end
-            wire send = first && ((owed_r != '0) || (| read));
+            wire send = first && ((owed_r != '0) || (| freed));
             always @(posedge clk) begin
                 if (reset) begin
                     owed_r <= '0;
@@ -268,7 +360,7 @@ module VX_noc_switch #(
             end
             assign in_credit[i] = first ? send : wire_r;
 
-            if (BLOCKS == 1) begin : g_owed_out
+            if ((BLOCKS == 1) && (COPIES == 1)) begin : g_owed_out
                 localparam FW = `LOG2UP(DEPTH);
                 reg  [FW-1:0]   put_r, get_r;
                 reg  [OUTW-1:0] out_r;
@@ -313,7 +405,7 @@ module VX_noc_switch #(
             end
         end else begin : g_credit
             `UNUSED_VAR (first)
-            assign in_credit[i]     = read[0];
+            assign in_credit[i]     = freed[0];
             assign in_credit_out[i] = left;
         end
 
@@ -437,8 +529,36 @@ module VX_noc_switch #(
         assign may = '1;
     end
 
+    if (PLACES > 0) begin : g_places
+        for (genvar o = 0; o < NUM_OUT; ++o) begin : g_out
+            VX_noc_places #(
+                .NUM_IN (NUM_IN),
+                .GROUPS (GROUPS),
+                .PLACES (PLACES)
+            ) places (
+                .clk         (clk),
+                .reset       (reset),
+                .take        (takes[o]),
+                .take_push   (takes_push[o]),
+                .back        (place_back[o]),
+                .back_group  (place_group[o]),
+                .back_push   (place_push[o]),
+                .fits_answer (fits_answer[o]),
+                .fits_push   (fits_push[o]),
+                .none        (places_home[o])
+            );
+        end
+    end else begin : g_no_places
+        `UNUSED_VAR ({place_back, place_group, place_push, fits_answer, fits_push, takes, takes_push})
+        assign fits_answer = '1;
+        assign fits_push   = '1;
+        assign takes       = '0;
+        assign takes_push  = '0;
+        assign places_home = '1;
+    end
+
     wire [BLOCKS-1:0] block_empty;
-    assign empty = (& block_empty);
+    assign empty = (& block_empty) && (& places_home);
 
     for (genvar b = 0; b < BLOCKS; ++b) begin : g_block
         wire [NUM_IN-1:0][PER_BLOCK-1:0] b_ready_stay, b_ready_less, b_tails, b_pop;
@@ -494,7 +614,7 @@ module VX_noc_switch #(
             .NUM_OUT     (PER_BLOCK),
             .CREDITS     (OUT_CREDITS),
             .MAX_LEN     (MAX_LEN),
-            .LOSES       (SHARERS > 1),
+            .LOSES       ((SHARERS > 1) || (PLACES > 0)),
             .LATE        (LATE),
             .FLIT_CYCLES (OUT_BEATS * OUT_DIV),
             .CLK_DIV     (OUT_DIV)

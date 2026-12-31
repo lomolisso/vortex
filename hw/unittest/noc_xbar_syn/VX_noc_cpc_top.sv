@@ -39,6 +39,13 @@ module VX_noc_cpc_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; (
     output wire [CPC_LANES-1:0] lane_rsp_credit,
     output wire busy
 );
+    noc_rsp_flit_t [CPC_LANES-1:0] arr_rsp;
+    wire [CPC_LANES-1:0][NOC_GROUP_SIZE-1:0] arr_rsp_set;
+    for (genvar l = 0; l < CPC_LANES; ++l) begin : g_set
+        assign arr_rsp_set[l] = noc_push_set(arr_rsp[l].hdr);
+        `UNUSED_VAR (arr_rsp[l])
+    end
+
     VX_cpc_noc #(
         .REQ_DATAW    (REQ_DATAW),
         .REQ_DST_LSB  (REQ_DST_LSB),
@@ -56,9 +63,11 @@ module VX_noc_cpc_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; (
         .CPC_DEPTH    (`VX_CFG_NOC_CPC_QUEUE),
         .CPC_SRAM     (`VX_CFG_NOC_CPC_QUEUE_SRAM),
         .MP_DEPTH     (`VX_CFG_NOC_MP_QUEUE),
+        .RPL_SRAM     (`VX_CFG_NOC_REPLY_QUEUE_SRAM),
         .SLICE_QUEUES (`VX_CFG_NOC_SLICE_QUEUES),
         .EGR_DEPTH    (`VX_CFG_NOC_EGRESS_QUEUE),
         .EGR_BLOCKS   (`VX_CFG_NOC_EGRESS_BLOCKS),
+        .MULTICAST    (`VX_CFG_NOC_MULTICAST),
         .STAGES_END   (`VX_CFG_NOC_STAGES_SM),
         .STAGES_LANE  (`VX_CFG_NOC_STAGES_LANE),
         .SER          (`VX_CFG_NOC_LINK_SER),
@@ -87,6 +96,9 @@ module VX_noc_cpc_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; (
         .lane_rsp_tail (lane_rsp_tail),
         .lane_rsp_data (lane_rsp_data),
         .lane_rsp_credit (lane_rsp_credit),
+        `UNUSED_PIN (arr_rsp_valid),
+        .arr_rsp_data (arr_rsp),
+        .arr_rsp_set (arr_rsp_set),
         `UNUSED_PIN (req_beat),
         `UNUSED_PIN (rsp_beat),
         .busy (busy)

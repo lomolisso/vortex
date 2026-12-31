@@ -62,6 +62,22 @@
 // would stand in front of the others. With each place that comes back, the far end
 // says whose it was.
 //
+// A flit may have several receivers. It then stands in the queue of every output it
+// needs but takes one place in the store, which is free once the last copy has left.
+// The copies leave independently: one that waits for its output holds the place, not
+// the flits behind it on the way to other outputs.
+//
+// What a packet causes behind its output may need a place in a store of its own, the
+// answer of a slice for example. Then the packet leaves only against such a place, and
+// that store can never be the reason that a slice stops. The inputs form groups (the
+// CPCs) that share the places: a group may take one while it holds fewer than are free,
+// for a push only while its pushes are also fewer than half of the free ones. So a
+// group alone gets half of the places, its pushes a third of them, and nobody can keep
+// the last ones from the others. The switch with that store reports each flit that has
+// left it. These counts are two cycles old as well, and in two cycles an output gives
+// out two places at most. A queue that gave a flit in both of the last two cycles has
+// not yet read what its next one needs, and takes it for a push.
+//
 // An output leaves out busy inputs and notes the ones it passed over, also when
 // it stands idle because all of them are busy. One output
 // of a block at a time then holds itself for such an input (VX_noc_switch has the
@@ -80,6 +96,9 @@ struct SwitchCfg {
   uint32_t subs     = 1;    // queues per input and output
   uint32_t sharers  = 1;    // destinations that share the buffer behind an output; 1: nothing to share
   uint32_t room     = 0;    // places that a whole packet needs beyond its destination's own: two per flit after the head
+  uint32_t places   = 0;    // per output, for what its packets cause behind it; 0: nobody counts them
+  uint32_t groups   = 1;    // of neighbouring inputs, that share the places
+  bool     reports  = false;    // says which flit has left the store
 
   // From the choice of a flit to its first cycle on the wires.
   uint32_t late() const { return sram ? 4 : 3; }
@@ -104,12 +123,17 @@ private:
   uint32_t next_ = 0;
 };
 
+// The place that a packet takes behind its output.
+enum Need : uint32_t { NEED_NONE = 0, NEED_ANSWER = 1, NEED_PUSH = 2 };
+
 template <typename Data>
 struct Flit {
   Data     data{};
   uint32_t dst  = 0;
   bool     head = false;
   bool     tail = false;
+  uint64_t set  = 0;        // several receivers: dst + k for every bit k. 0: dst alone
+  uint32_t need = NEED_NONE;    // of the head flit
 };
 
 // What a unit puts on its wires in one cycle.
@@ -126,7 +150,12 @@ struct Sent {
     uint32_t output;       // the freed place was of a flit to this output
   };
   std::vector<Credit> credits;
-  void clear() { flits.clear(); credits.clear(); }
+  struct Freed {
+    uint32_t   input;
+    Flit<Data> flit;       // its place is free `late` cycles from now
+  };
+  std::vector<Freed> freed;
+  void clear() { flits.clear(); credits.clear(); freed.clear(); }
 };
 
 template <typename Data>
@@ -138,8 +167,12 @@ public:
   virtual void push(uint32_t in, const Flit<Data>& f) = 0;
   // `sharer`: the destination behind the output that gave the place back.
   virtual void credit(uint32_t out, uint32_t sharer = 0) = 0;
+  // A place behind an output is free again. False if that group had none.
+  virtual bool place(uint32_t out, uint32_t group, bool push) = 0;
+  // Places behind an output that a group has.
+  virtual uint32_t placed(uint32_t out, uint32_t group) const = 0;
   virtual void tick(uint64_t now, Sent<Data>& sent) = 0;
-  // Nothing inside, and no credit left to send.
+  // Nothing inside, no credit left to send, and every place behind an output is back.
   virtual bool idle() const = 0;
   // Another tick without an event would change nothing.
   virtual bool settled() const = 0;
@@ -159,12 +192,14 @@ template <typename Data>
 class SwitchRef : public UnitRef<Data> {
 public:
   using RouteOf = std::function<Way(uint32_t input, uint32_t dst)>;
+  using SplitOf = std::function<uint64_t(uint32_t input, const Flit<Data>& f)>;     // a bit per output, for a flit with a set
 
-  SwitchRef(const SwitchCfg& cfg, const LinkCfg& in, const LinkCfg& out, const RouteOf& route)
+  SwitchRef(const SwitchCfg& cfg, const LinkCfg& in, const LinkCfg& out, const RouteOf& route, const SplitOf& split = nullptr)
     : cfg_(cfg)
     , in_(in)
     , out_(out)
     , route_(route)
+    , split_(split)
     , per_block_(cfg.outputs / cfg.blocks)
     , inputs_(cfg.inputs)
     , outputs_(cfg.outputs)
@@ -182,6 +217,7 @@ public:
       for (auto& q : i.queues) {
         q.flits.clear();
         q.packets = 0;
+        q.last = q.before = 0;
       }
       for (auto& p : i.pick) p.reset();
       for (auto& p : i.subs) p = Subs();
@@ -198,21 +234,38 @@ public:
         o.may.assign(cfg_.sharers, ~uint64_t(0));
         o.may_next = o.may;
       }
+      if (cfg_.places != 0) {
+        o.has.assign(2 * cfg_.groups, 0);
+        o.fits = o.fits_next = this->fits(o);
+      }
     }
     for (auto& b : blocks_) b = Block();
   }
 
   void push(uint32_t in, const Flit<Data>& f) override {
     auto& i = inputs_[in];
+    ++i.flits;
+    if (f.set) {
+      // only where no destinations share, so an output has one queue
+      uint64_t outs = split_(in, f);
+      auto left = std::make_shared<uint32_t>(__builtin_popcountll(outs));
+      for (; outs != 0; outs &= outs - 1) {
+        uint32_t o = __builtin_ctzll(outs);
+        auto& q = i.queues[o * cfg_.subs];
+        q.flits.push_back({f, left});
+        q.packets += f.tail;
+        this->note(in, o);
+      }
+      return;
+    }
     Way w = route_(in, f.dst);
     auto& q = i.queues[w.output * cfg_.subs + w.sub];
-    q.flits.push_back(f);
+    q.flits.push_back({f, nullptr});
     q.packets += f.tail;
     q.sharer = w.sharer;
-    ++i.flits;
-    if (!this->shares())
+    if (!this->gated())
       this->note(in, w.output);
-    else if (f.tail)
+    else if (this->shares() && f.tail)
       outputs_[w.output].waits[w.sharer] |= uint64_t(1) << in;
   }
 
@@ -223,10 +276,23 @@ public:
       --o.has[sharer];
   }
 
+  bool place(uint32_t out, uint32_t group, bool push) override {
+    auto& has = outputs_[out].has;
+    if (group >= cfg_.groups || has[group] == 0 || (push && has[cfg_.groups + group] == 0))
+      return false;
+    --has[group];
+    has[cfg_.groups + group] -= push;
+    return true;
+  }
+
+  uint32_t placed(uint32_t out, uint32_t group) const override {
+    return cfg_.places ? outputs_[out].has[group] : 0;
+  }
+
   void tick(uint64_t now, Sent<Data>& sent) override {
     granted_.clear();
-    if (this->shares())
-      this->share();
+    if (this->gated())
+      this->share(now);
     for (uint32_t b = 0; b < cfg_.blocks; ++b)
       this->choose(b, now);
 
@@ -243,22 +309,35 @@ public:
       auto& out = outputs_[p.second];
       auto& subs = in.subs[p.second];
       auto& q   = in.queues[p.second * cfg_.subs + subs.sub];
-      auto f = q.flits.front();
+      auto f = q.flits.front().flit;
+      auto left = q.flits.front().left;
       q.flits.pop_front();
       q.packets -= f.tail;
-      --in.flits;
-      in.owed.push_back(p.second);
-      if (this->shares()) {
-        ++out.has[q.sharer];
-        // The waiting inputs are those before this grant, which takes from no other.
-        uint64_t others = ~(uint64_t(1) << p.first);
-        auto& round = out.round[q.sharer];
-        auto& waits = out.waits[q.sharer];
-        round &= others;
-        if (round == 0)
-          round = waits & others;
-        if (q.packets == 0)
-          waits &= others;
+      if (!left || --*left == 0) {
+        --in.flits;
+        in.owed.push_back(p.second);
+        if (cfg_.reports)
+          sent.freed.push_back({p.first, f});
+      }
+      if (this->gated()) {
+        if (this->shares()) {
+          ++out.has[q.sharer];
+          // The waiting inputs are those before this grant, which takes from no other.
+          uint64_t others = ~(uint64_t(1) << p.first);
+          auto& round = out.round[q.sharer];
+          auto& waits = out.waits[q.sharer];
+          round &= others;
+          if (round == 0)
+            round = waits & others;
+          if (q.packets == 0)
+            waits &= others;
+        }
+        if (cfg_.places != 0 && f.need != NEED_NONE) {
+          ++out.has[this->group(p.first)];
+          out.has[cfg_.groups + this->group(p.first)] += (f.need == NEED_PUSH);
+        }
+        q.before = q.last;
+        q.last = now + 1;
         subs.open = !f.tail;
         if (f.tail)
           subs.pick.used(subs.sub);
@@ -274,17 +353,23 @@ public:
   }
 
   bool idle() const override {
-    for (auto& i : inputs_) {
-      if (i.flits != 0 || !i.owed.empty())
-        return false;
+    if (cfg_.places != 0) {
+      for (auto& o : outputs_) {
+        for (auto h : o.has) {
+          if (h != 0)
+            return false;
+        }
+      }
     }
-    return true;
+    return this->empty();
   }
 
   bool settled() const override {
-    if (!this->idle())
+    if (!this->empty())
       return false;
     for (auto& o : outputs_) {
+      if (cfg_.places != 0 && (o.fits != o.fits_next || o.fits != this->fits(o)))
+        return false;
       if (!this->shares())
         continue;
       for (uint32_t s = 0; s < cfg_.sharers; ++s) {
@@ -296,10 +381,15 @@ public:
   }
 
 private:
+  struct Stored {
+    Flit<Data> flit;
+    std::shared_ptr<uint32_t> left;     // copies still in the store, if there are several
+  };
   struct Queue {
-    std::deque<Flit<Data>> flits;
+    std::deque<Stored> flits;
     uint32_t packets = 0;     // whole ones
     uint32_t sharer  = 0;
+    uint64_t last = 0, before = 0;      // the cycles after its last two grants
   };
   // Which of an input's queues for an output is next.
   struct Subs {
@@ -324,12 +414,14 @@ private:
     uint64_t passed  = 0;     // inputs passed over since they were served last
     int      held    = -1;    // input this output takes next
     int      due     = -1;    // the same, once the choice made ahead knows it
-    std::vector<uint32_t> has;    // places of the far buffer, per sharer
+    std::vector<uint32_t> has;    // places of the far buffer, per sharer; or the counted ones, per group, all and then pushes
     // per sharer, a set of inputs
     std::vector<uint64_t> waits;      // have a whole packet for it
     std::vector<uint64_t> round;      // the ones whose turn it is, if any
     std::vector<uint64_t> may;        // may start a packet for it
     std::vector<uint64_t> may_next;
+    uint64_t fits      = 0;       // groups that may take a counted place, for an answer and then for a push
+    uint64_t fits_next = 0;
   };
   struct Block {
     uint64_t busy = 0;        // inputs, foreseen in the last cycle
@@ -434,6 +526,24 @@ private:
   }
 
   bool shares() const { return cfg_.sharers > 1; }
+  bool gated() const { return this->shares() || cfg_.places != 0; }     // a packet that is here whole may have to wait
+  uint32_t group(uint32_t in) const { return in / (cfg_.inputs / cfg_.groups); }
+
+  bool empty() const {
+    for (auto& i : inputs_) {
+      if (i.flits != 0 || !i.owed.empty())
+        return false;
+    }
+    return true;
+  }
+
+  bool may_go(const Output& o, uint32_t in, const Queue& q, uint64_t now) const {
+    if (this->shares())
+      return o.may[q.sharer] >> in & 1;
+    bool unread = now > 1 && q.last == now && q.before == now - 1;
+    uint32_t need = unread ? uint32_t(NEED_PUSH) : q.flits.front().flit.need;
+    return need == NEED_NONE || (o.fits >> (this->group(in) + (need == NEED_PUSH) * cfg_.groups) & 1);
+  }
 
   uint64_t may(const Output& o, uint32_t s) const {
     if (o.has[s] + cfg_.room >= o.credits)
@@ -441,9 +551,22 @@ private:
     return o.round[s] ? o.round[s] : ~uint64_t(0);
   }
 
+  uint64_t fits(const Output& o) const {
+    uint32_t free = cfg_.places;
+    for (uint32_t g = 0; g < cfg_.groups; ++g)
+      free -= o.has[g];
+    uint64_t f = 0;
+    for (uint32_t g = 0; g < cfg_.groups; ++g) {
+      bool any = o.has[g] + 2 < free;
+      bool push = any && 2 * o.has[cfg_.groups + g] < free;
+      f |= uint64_t(any) << g | uint64_t(push) << (cfg_.groups + g);
+    }
+    return f;
+  }
+
   // Which queue each input would serve for each output, if any. An output that
   // holds for an input which now has none lets go of it.
-  void share() {
+  void share(uint64_t now) {
     for (uint32_t n = 0; n < cfg_.outputs; ++n) {
       auto& o = outputs_[n];
       o.ready = 0;
@@ -455,7 +578,7 @@ private:
           uint64_t may = 0;
           for (uint32_t s = 0; s < cfg_.subs; ++s) {
             auto& q = inputs_[i].queues[n * cfg_.subs + s];
-            may |= uint64_t(q.packets != 0 && (o.may[q.sharer] >> i & 1)) << s;
+            may |= uint64_t(q.packets != 0 && this->may_go(o, i, q, now)) << s;
           }
           int s = subs.pick.pick(may);
           if (s < 0)
@@ -466,6 +589,12 @@ private:
       }
       if (o.held >= 0 && !(o.ready >> o.held & 1))
         o.held = o.due = -1;
+      if (cfg_.places != 0) {
+        o.fits = o.fits_next;
+        o.fits_next = this->fits(o);
+      }
+      if (!this->shares())
+        continue;
       o.may.swap(o.may_next);
       for (uint32_t s = 0; s < cfg_.sharers; ++s)
         o.may_next[s] = this->may(o, s);
@@ -480,12 +609,13 @@ private:
 
   const Flit<Data>& front(uint32_t in, uint32_t out) const {
     auto& i = inputs_[in];
-    return i.queues[out * cfg_.subs + i.subs[out].sub].flits.front();
+    return i.queues[out * cfg_.subs + i.subs[out].sub].flits.front().flit;
   }
 
   SwitchCfg cfg_;
   LinkCfg   in_, out_;
   RouteOf   route_;
+  SplitOf   split_;
   uint32_t  per_block_;
   std::vector<Input>  inputs_;
   std::vector<Output> outputs_;
@@ -518,6 +648,8 @@ struct NetCfg {
   uint32_t ser = 1, clk_div = 1, clk_mul = 1;     // of the lanes between the rows
   bool     ends_too = true;                       // and of the links at both ends
   bool     share    = false;                      // the ends of a second switch share the places behind a lane
+  uint32_t places   = 0;                          // behind each destination, counted per switch of the first row
+  bool     reports  = false;                      // the first row says which flits have left its stores
 
   uint32_t srcs() const { return row[0].units * row[0].ends; }
   uint32_t dsts() const { return row[1].units * row[1].ends; }
@@ -534,6 +666,11 @@ struct NetCfg {
       c.subs    = std::max(1u, row[1].ends / lanes);
       c.room    = 2 * (max_len - 1);
     }
+    if (r == 1 && places != 0) {
+      c.places = places;
+      c.groups = row[0].units;
+    }
+    c.reports = (r == 0) && reports;
     return c;
   }
 
@@ -594,6 +731,8 @@ struct NetCfg {
         return "the ends that share a lane are at most 64 and spread evenly over the lanes";
       if (c.sharers > 1 && row[1].depth <= c.room)
         return "a packet must fit into its destination's share of an empty store";
+      if (c.places != 0 && (c.places < 4 || c.groups > 32))
+        return "a group of 32 at most needs three free places to take one";
       if (c.blocks == 0 || c.outputs % c.blocks != 0)
         return "the blocks of a switch share its outputs evenly";
     }
@@ -608,10 +747,27 @@ struct NetCfg {
   }
 };
 
+// Switch `unit` of a row. A flit with several receivers names the first end of a
+// switch of the second row and those behind it: the first row sends it once to each
+// switch that has some of them, on the lane of that switch's first end.
 template <typename Data>
-std::unique_ptr<UnitRef<Data>> make_unit(const NetCfg& cfg, uint32_t row) {
+std::unique_ptr<UnitRef<Data>> make_unit(const NetCfg& cfg, uint32_t row, uint32_t unit) {
   const uint32_t ends = cfg.row[1].ends, lanes = cfg.lanes;
   typename SwitchRef<Data>::RouteOf route;
+  auto ends_of = [=](const Flit<Data>& f, uint32_t c) {
+    return c * ends < 64 ? f.set >> (c * ends) & (~uint64_t(0) >> (64 - ends)) : 0;
+  };
+  auto split = [=](uint32_t input, const Flit<Data>& f) {
+    const uint32_t first = f.dst / ends;
+    if (row != 0)
+      return unit >= first ? ends_of(f, unit - first) : 0;
+    uint64_t outs = 0;
+    for (uint32_t c = 0; c * ends < 64; ++c) {
+      if (ends_of(f, c) != 0)
+        outs |= uint64_t(1) << ((first + c) * lanes + cfg.lane(input, 0));
+    }
+    return outs;
+  };
   if (row == 0)
     route = [=](uint32_t input, uint32_t dst) {
       uint32_t d = dst % ends;
@@ -619,7 +775,7 @@ std::unique_ptr<UnitRef<Data>> make_unit(const NetCfg& cfg, uint32_t row) {
     };
   else
     route = [=](uint32_t, uint32_t dst) { return Way(dst % ends); };
-  return std::unique_ptr<UnitRef<Data>>(new SwitchRef<Data>(cfg.unit(row), cfg.link(row), cfg.link(row + 1), route));
+  return std::unique_ptr<UnitRef<Data>>(new SwitchRef<Data>(cfg.unit(row), cfg.link(row), cfg.link(row + 1), route, split));
 }
 
 template <typename Data>
@@ -645,7 +801,7 @@ public:
       flits_[h].assign(cfg.links(h), 0);
     }
     for (uint32_t r = 0; r < 2; ++r) {
-      for (uint32_t u = 0; u < cfg.row[r].units; ++u) units_[r].push_back(make_unit<Data>(cfg, r));
+      for (uint32_t u = 0; u < cfg.row[r].units; ++u) units_[r].push_back(make_unit<Data>(cfg, r, u));
     }
     for (uint32_t i = 0; i < cfg.srcs(); ++i) tx_.emplace_back(wires_[0].link);
     for (uint32_t i = 0; i < cfg.dsts(); ++i) rx_.emplace_back(wires_[2].link);
@@ -696,6 +852,8 @@ public:
         units_[r][u]->tick(now_, sent_);
         for (auto& f : sent_.flits)
           this->send(r + 1, r ? u * ends + f.output : cfg_.wire_at(u, f.output), f.late, f.flit);
+        for (auto& f : sent_.freed)
+          freed_.push_back({now_ + cfg_.late(1), u * ins + f.input, f.flit});
         for (auto& c : sent_.credits)
           this->give(r, r ? cfg_.near_end(u, c.input) : u * ins + c.input, c.output);
       }
@@ -714,6 +872,23 @@ public:
     }
     ++now_;
     return out_;
+  }
+
+  // The flits whose place in the first row's stores is free from the next tick on,
+  // as (source, flit). To be asked before each tick.
+  template <typename Fn>
+  void freed(const Fn& fn) {
+    for (; !freed_.empty() && freed_.front().due == now_; freed_.pop_front())
+      fn(freed_.front().lane, freed_.front().flit);
+  }
+
+  // A place behind a destination is free again, before the tick that counts it.
+  bool place(uint32_t dst, uint32_t group, bool push) {
+    return units_[1][dst / cfg_.row[1].ends]->place(dst % cfg_.row[1].ends, group, push);
+  }
+
+  uint32_t placed(uint32_t dst, uint32_t group) const {
+    return units_[1][dst / cfg_.row[1].ends]->placed(dst % cfg_.row[1].ends, group);
   }
 
   uint64_t now() const { return now_; }
@@ -753,6 +928,7 @@ private:
   NetCfg cfg_;
   uint64_t now_ = 0;
   std::array<Wires, 3> wires_;
+  std::deque<OnWire> freed_;
   std::array<std::vector<std::unique_ptr<UnitRef<Data>>>, 2> units_;
   std::vector<link_ref::TxRef> tx_;
   std::vector<link_ref::RxRef> rx_;

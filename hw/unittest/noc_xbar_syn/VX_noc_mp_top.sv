@@ -39,6 +39,28 @@ module VX_noc_mp_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; (
     output wire [SLICES_PER_MP-1:0] slice_rsp_ready,
     output wire busy
 );
+    noc_req_flit_t [MP_LANES-1:0]      arr_req;
+    noc_rsp_flit_t [SLICES_PER_MP-1:0] left_rsp;
+    wire [MP_LANES-1:0][1:0]           need;
+    wire [SLICES_PER_MP-1:0][`LOG2UP(NOC_PART_SMS)-1:0] left_sm;
+    wire [SLICES_PER_MP-1:0]           left_push;
+    for (genvar l = 0; l < MP_LANES; ++l) begin : g_need
+        assign need[l] = noc_need(arr_req[l].hdr.op, arr_req[l].hdr.ackw);
+        `UNUSED_VAR (arr_req[l])
+    end
+    for (genvar i = 0; i < SLICES_PER_MP; ++i) begin : g_left
+        assign left_sm[i]   = `LOG2UP(NOC_PART_SMS)'(noc_issuer(left_rsp[i].hdr));
+        assign left_push[i] = (left_rsp[i].hdr.op == NOC_PUSH);
+        `UNUSED_VAR (left_rsp[i])
+    end
+
+    noc_rsp_flit_t [SLICES_PER_MP-1:0] arr_rsp;
+    wire [SLICES_PER_MP-1:0][NOC_GROUP_SIZE-1:0] arr_rsp_set;
+    for (genvar i = 0; i < SLICES_PER_MP; ++i) begin : g_set
+        assign arr_rsp_set[i] = noc_push_set(arr_rsp[i].hdr);
+        `UNUSED_VAR (arr_rsp[i])
+    end
+
     VX_mp_noc #(
         .REQ_DATAW    (REQ_DATAW),
         .REQ_DST_LSB  (REQ_DST_LSB),
@@ -57,6 +79,9 @@ module VX_noc_mp_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; (
         .MP_DEPTH     (`VX_CFG_NOC_MP_QUEUE),
         .MP_SRAM      (`VX_CFG_NOC_MP_QUEUE_SRAM),
         .RPL_DEPTH    (`VX_CFG_NOC_REPLY_QUEUE),
+        .RPL_SRAM     (`VX_CFG_NOC_REPLY_QUEUE_SRAM),
+        .RPL_PLACES   (`VX_CFG_NOC_REPLY_PLACES),
+        .MULTICAST    (`VX_CFG_NOC_MULTICAST),
         .EGR_DEPTH    (`VX_CFG_NOC_EGRESS_QUEUE),
         .STAGES_END   (`VX_CFG_NOC_STAGES_SLICE),
         .STAGES_LANE  (`VX_CFG_NOC_STAGES_LANE),
@@ -86,6 +111,16 @@ module VX_noc_mp_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_noc_lane_pkg::*; (
         .slice_rsp_tail (slice_rsp_tail),
         .slice_rsp_data (slice_rsp_data),
         .slice_rsp_ready (slice_rsp_ready),
+        `UNUSED_PIN (arr_req_valid),
+        .arr_req_data (arr_req),
+        .arr_req_need (need),
+        `UNUSED_PIN (left_rsp_valid),
+        .left_rsp_data (left_rsp),
+        .left_rsp_sm (left_sm),
+        .left_rsp_push (left_push),
+        `UNUSED_PIN (arr_rsp_valid),
+        .arr_rsp_data (arr_rsp),
+        .arr_rsp_set (arr_rsp_set),
         `UNUSED_PIN (req_beat),
         `UNUSED_PIN (rsp_beat),
         .busy (busy)
