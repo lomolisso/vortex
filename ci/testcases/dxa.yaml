@@ -445,34 +445,38 @@ tests:
 # may meet at one bank in every cycle or in none, by the cycle in which each starts: so the
 # pair runs eight times, the second SM 13 cycles later each time, and each run is judged.
 # In this shape the blocks go to SMs 0, 1 and 2 in turn: SMs 0 and 1 share a TPC, 0 and 2 do not.
+# The port carries a line of 128 bytes per cycle, and the floor is 0.8 of it. Eight warps copy,
+# because a warp needs about 700 cycles from one copy to its next: four leave the engine idle.
+# Lines that miss the rows of the shared memory take two row writes each, one per cycle, so
+# the floor beside a skewed SM is 0.8 of 64.
 - id: rate-one-xbar
   via: blackbox
   drivers: [simx, rtlsim]
   app: dxa_rate
   configs: &rate_xbar "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
-  shape: {warps: 4, threads: 32, l2cache: true}
-  args: "-s 1 -w 4 -d 2 -b 16384 -k 128 -r 8 -m 51.2"
+  shape: {warps: 8, threads: 32, l2cache: true}
+  args: "-s 1 -w 8 -d 1 -b 16384 -k 128 -r 8 -m 102.4"
 - id: rate-pair-xbar
   via: blackbox
   drivers: [simx, rtlsim]
   app: dxa_rate
   configs: *rate_xbar
-  shape: {warps: 4, threads: 32, l2cache: true}
-  args: "-s 3 -n 5 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9 -G 8 -g 13"
+  shape: {warps: 8, threads: 32, l2cache: true}
+  args: "-s 3 -n 5 -w 8 -d 1 -b 16384 -k 128 -r 8 -a 0.9 -m 102.4 -G 8 -g 13"
 - id: rate-pair-skew-xbar
   via: blackbox
   drivers: [simx, rtlsim]
   app: dxa_rate
   configs: *rate_xbar
-  shape: {warps: 4, threads: 32, l2cache: true}
-  args: "-s 3 -n 5 -w 4 -d 2 -b 16384 -k 128 -r 4 -a 0.9 -o 16 -G 8 -g 13"
+  shape: {warps: 8, threads: 32, l2cache: true}
+  args: "-s 3 -n 5 -w 8 -d 1 -b 16384 -k 128 -r 4 -a 0.9 -m 51.2 -o 16 -G 8 -g 13"
 - id: rate-tpc-xbar
   via: blackbox
   drivers: [simx, rtlsim]
   app: dxa_rate
   configs: *rate_xbar
-  shape: {warps: 4, threads: 32, l2cache: true}
-  args: "-s 3 -n 3 -w 4 -d 2 -b 16384 -k 128 -r 2 -a 0.9 -G 8 -g 13"
+  shape: {warps: 8, threads: 32, l2cache: true}
+  args: "-s 3 -n 3 -w 8 -d 1 -b 16384 -k 128 -r 8 -a 0.9 -m 102.4 -G 8 -g 13"
 - id: rate-tpc-uneven-xbar
   via: blackbox
   drivers: [simx, rtlsim]

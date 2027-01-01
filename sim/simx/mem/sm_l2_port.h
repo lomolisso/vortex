@@ -99,7 +99,12 @@ public:
     , self_(NocPort::node(cid))
     , place_(std::move(place))
     , state_(std::move(state))
-  {}
+  {
+    // The copy engine has an output register of two lines (VX_dxa_gmem_req); the L1
+    // drives the port from its queue without one.
+    if (tma_src != 0)
+      In.at(tma_src) = SimChannel<MemReq>(this, 2 * LINE_BLOCKS);
+  }
 
   // The source may show its next request.
   bool ready(uint32_t s) const { return In.at(s).size() == 0; }
