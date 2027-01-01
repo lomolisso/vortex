@@ -22,6 +22,7 @@
 #include <bitset>
 #include <cassert>
 #include <cstring>
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <sstream>
@@ -60,7 +61,7 @@ constexpr uint32_t SVB        = VX_CFG_DCACHE_SECTOR_SIZE / VBYTES;
 constexpr uint32_t MSHR       = VX_CFG_SM_MAX_READ_LINES;
 constexpr uint32_t RQ_DEPTH   = VX_CFG_LSU_PENDING_SIZE * VX_CFG_NUM_LSU_BLOCKS;
 constexpr uint32_t EG_DEPTH   = 4;
-constexpr uint32_t ALQ        = 2;
+constexpr uint32_t ALQ        = 2;                    // allocation writes waiting per tag bank
 constexpr uint32_t ROWS       = VX_CFG_SM_SRAM_BYTES / VX_CFG_SM_DATAPATH_BYTES;
 constexpr uint32_t MAX_LINES  = VX_CFG_L1_MAX_LINES;
 constexpr uint32_t PROTECT_MAX = (VX_CFG_L1_REPL_PROTECT_PCT * VX_CFG_L1_MAX_LINES / 100 > VX_CFG_SM_MAX_READ_LINES)
@@ -273,7 +274,8 @@ public:
     a_seq_ = 0;
     rq_resv_ = 0;
     rq_.clear();
-    alq_n_ = 0;
+    for (auto& q : alq_)
+      q.clear();
     fn_valid_ = false;
     fn_host_ = false;
     fn_got_ = false;
@@ -283,7 +285,6 @@ public:
     fl_id_ = 0;
     fl_data_.fill(0);
     done_.reset();
-    draw_on_ = false;
     rs_valid_ = false;
     eg_.clear();
     gl_off_ = false;
@@ -328,7 +329,7 @@ public:
   // the host flush's own work is not busy (VX_sm_l1 busy)
   bool busy() const {
     return (in_valid_ || t2_valid_ || fin_c_valid_ || fin_r_valid_ || !rq_.empty() || a_valid_
-        || m_valid_.any() || fl_valid_ || !eg_.empty() || alq_n_ != 0 || fn_valid_ || amo_out_ != 0 || rs_valid_)
+        || m_valid_.any() || fl_valid_ || !eg_.empty() || !this->alq_empty() || fn_valid_ || amo_out_ != 0 || rs_valid_)
         && !(hf_sent_ && !hf_done_);
   }
 
@@ -337,8 +338,8 @@ public:
   // next tick changes no state.
   bool idle() const {
     if (in_valid_ || t2_valid_ || fin_c_valid_ || fin_r_valid_ || !rq_.empty() || a_valid_ || m_valid_.any()
-     || fl_valid_ || !eg_.empty() || alq_n_ != 0 || fn_valid_ || amo_out_ != 0 || rs_valid_
-     || gl_off_ || fill_off_ || hf_req_ || inval_r_ || last_wen_ || y_cnt_ > cfg_.l1_protect)
+     || fl_valid_ || !eg_.empty() || !this->alq_empty() || fn_valid_ || amo_out_ != 0 || rs_valid_
+     || gl_off_ || fill_off_ || hf_req_ || inval_r_ || y_cnt_ > cfg_.l1_protect)
       return false;
     for (const auto& q : tq_) {
       if (!q.empty())
@@ -512,11 +513,15 @@ public:
       }
     }
 
-    bool act_any = false;
+    // The first line to act for; one whose bank can queue an allocation goes
+    // first, so a busy bank holds back its own lines only.
+    bool act_any = false, act_room = false;
     uint32_t act_k = 0;
     for (int k = int(TB) - 1; k >= 0; --k) {
-      if (k_cls[k] == R_ACT) {
+      const bool room = alq_[k].size() < ALQ;
+      if (k_cls[k] == R_ACT && (room || !act_room)) {
         act_any = true;
+        act_room = room;
         act_k = k;
       }
     }
@@ -567,7 +572,7 @@ public:
 
     const bool fin_c_take = gl_fire && !take_rep;
     const bool fin_free = !fin_c_valid_ || fin_c_take;
-    const bool alq_free = alq_n_ < ALQ;
+    const bool alq_free = act_room;
     const bool eg_full = eg_.size() >= EG_DEPTH;
     uint32_t mal_id = 0;
     bool mal_ready = false;
@@ -582,23 +587,18 @@ public:
     const bool v_room = this->q_cnt(bank_of(vref.set)) < UPD_DEPTH;
     // a victim clear would land before a queued allocation write of the same
     // way, which would then revive the cleared line on the slot it gives away
-    bool v_alq = false;
-    for (uint32_t q = 0; q < alq_n_; ++q)
-      v_alq = v_alq || alq_[q].slot == vref.slot;
+    const bool v_alq = this->alq_holds(vref.slot);
 
     const bool act_mem = act_any && fin_free;
     const bool ld_alloc = t2_r_.kind == K_LOAD && !th[act_k] && mal_ready && !eg_full;
     const bool st_alloc = t2_r_.kind == K_STORE && !t2_r_.nc && !m_hit[act_k] && !th[act_k] && !eg_full;
     const bool free_avail = this->free_avail();
-    const bool use_borrow = ld_alloc && t2_r_.nc && free_avail && !draw_on_;
+    const bool use_borrow = ld_alloc && t2_r_.nc && free_avail;
     const bool use_pool = act_mem && (use_borrow || ((ld_alloc || st_alloc) && alq_free && tinv[act_k]));
-    PoolOp pool_op = use_borrow ? OP_BORROW : ((free_avail && !draw_on_) ? OP_YOUNG : OP_DRAW);
-    const bool pool_valid = use_pool && (pool_op != OP_DRAW || !draw_on_ || v_room);
+    PoolOp pool_op = use_borrow ? OP_BORROW : (free_avail ? OP_YOUNG : OP_DRAW);
+    const bool pool_valid = use_pool && (pool_op != OP_DRAW || !draw_r_ || v_room);
     Pool pool = this->pool_eval(pool_valid, pool_op, a_set, tinv_way[act_k], v_alq || pinned(vref.slot));
     const bool pool_draw = pool_valid && pool_op == OP_DRAW;
-    const bool draw_start = pool_draw && !pool.ok
-      && (pool.wait == WAIT_DRAW_PENDING || pool.wait == WAIT_VICTIM_IN_FLIGHT);
-    const bool draw_done = pool_draw && pool.ok;
 
     if (act_mem && t2_r_.kind == K_LOAD && !mal_ready)
       ++perf_stats_.mshr_stalls;
@@ -902,7 +902,7 @@ public:
     // T1.
     const bool mshr_empty = m_valid_.none();
     const bool drained = !t2_valid_ && !fin_c_valid_ && !fin_r_valid_ && rq_.empty() && !a_valid_
-      && mshr_empty && !fl_valid_ && alq_n_ == 0 && !fn_valid_ && amo_out_ == 0;
+      && mshr_empty && !fl_valid_ && this->alq_empty() && !fn_valid_ && amo_out_ == 0;
     const bool in_gate = (in_r_.kind == K_FENCE || (in_r_.kind == K_LOAD && in_cta_)) ? drained
       : ((in_r_.kind == K_AMO) ? !fn_valid_ : true);
     const bool t2_free = !t2_valid_ || t2_done;
@@ -979,8 +979,8 @@ public:
 
     std::array<bool, TB> hz{};
     for (uint32_t k = 0; k < TB; ++k) {
-      for (uint32_t q = 0; q < alq_n_; ++q)
-        hz[k] = hz[k] || (alq_[q].bank == k && alq_[q].row == lk_r[k]);
+      for (const auto& a : alq_[k])
+        hz[k] = hz[k] || a.row == lk_r[k];
       hz[k] = hz[k] || (act_al && act_k == k && a_row == lk_r[k]);
       for (uint32_t s = 0; s < 2; ++s)
         hz[k] = hz[k] || (up_valid[s] && up_ok[s] && up_bank[s] == k && up[s].row == lk_r[k]);
@@ -1088,7 +1088,6 @@ public:
         byp_c_[b] = bc[b];
         byp_inv_[b] = bi[b];
       }
-      bool granted = false;
       for (uint32_t b = 0; b < TB; ++b) {
         auto& q = tq_[b];
         for (uint32_t s = 0; s < UPD_SRCS; ++s) {
@@ -1128,13 +1127,13 @@ public:
           }
           tw_valid[b] = true;
           tw_head[b] = h;
-        } else if (alq_n_ != 0 && alq_[0].bank == b) {
-          const auto& a = alq_[0];
+        } else if (!alq_[b].empty()) {
+          const Alq a = alq_[b].front();
+          alq_[b].pop_front();
           tag_write(a.way, 1);
           vm_write(a.way, VB);
           this->tag_at(b, a.row, a.way) = TagWord{true, a.line, a.slot};
           this->vm_at(b, a.row, a.way) = a.vmask;
-          granted = true;
         }
       }
       if (inval_start && !inval_r_) {
@@ -1145,16 +1144,8 @@ public:
           inval_r_ = false;
         ++inval_row_;
       }
-      // the allocation-write queue
-      if (granted) {
-        for (uint32_t q = 0; q + 1 < ALQ; ++q)
-          alq_[q] = alq_[q + 1];
-        --alq_n_;
-      }
-      if (act_fire && act_al) {
-        alq_[alq_n_] = Alq{act_k, a_row, act_al_way, a_line, act_al_slot, act_al_vm};
-        ++alq_n_;
-      }
+      if (act_fire && act_al)
+        alq_[act_k].push_back(Alq{a_row, act_al_way, a_line, act_al_slot, act_al_vm});
     }
 
     // Slots.
@@ -1238,8 +1229,6 @@ public:
     }
     const bool fn_set = t2_valid_ && t2_phase_ == P_LINES && lines_done && t2_last_ && t2_r_.kind == K_FENCE;
     const Req fn_req = fn_set ? t2_prev : Req{};
-    if (draw_start) draw_on_ = true;
-    if (draw_done) draw_on_ = false;
 
     // FIN.
     if (fin_c_take) fin_c_valid_ = false;
@@ -1439,7 +1428,9 @@ public:
     if (fl_valid_ && !fill_off_) {
       const MshrEnt& f = mshr_[fl_id_];
       const bool blocked = m_ilk_[fl_id_] != 0;
-      if (!blocked && (!f.cacheable || this->q_cnt(bank_of(f.set)) + 2 <= UPD_DEPTH)) {
+      // the bank writes an update before a queued allocation, which would then
+      // wipe the valid bits this fill sets
+      if (!blocked && (!f.cacheable || (this->q_cnt(bank_of(f.set)) + 2 <= UPD_DEPTH && !this->alq_holds(f.slot)))) {
         SmSramFill fill;
         fill.row = ROWS - 1 - f.slot;
         fill.src = SmSramSrc::L1;
@@ -1463,13 +1454,27 @@ public:
 
 private:
   struct Alq {
-    uint32_t bank = 0;
     uint32_t row = 0;
     uint32_t way = 0;
     uint64_t line = 0;
     uint32_t slot = 0;
     uint64_t vmask = 0;
   };
+
+  bool alq_empty() const {
+    return std::all_of(alq_.begin(), alq_.end(), [](const auto& q) { return q.empty(); });
+  }
+
+  // the slot's allocation is not yet written to its tag bank
+  bool alq_holds(uint32_t slot) const {
+    for (const auto& q : alq_) {
+      for (const auto& a : q) {
+        if (a.slot == slot)
+          return true;
+      }
+    }
+    return false;
+  }
 
   struct Asm {
     uint32_t need = 0;
@@ -1558,6 +1563,8 @@ private:
         p.pop_swap = true;
         p.push_young = true;
         p.push_ref = SlotRef{v.slot, set, way};
+        p.start_draw = true;
+        p.draw_lfsr = true;
       } else if (young_full) {
         p.wait = WAIT_YOUNG_FULL;
       } else if (n_old_ == 0) {
@@ -1608,6 +1615,9 @@ private:
     if (p.start_draw) {
       draw_r_ = true;
       draw_idx_ = draw_idx_n;
+      last_wen_ = pop_young;
+      last_widx_ = old_widx;
+      last_wdata_ = young_head;
     } else if (p.is_draw) {
       draw_r_ = false;
     }
@@ -1623,9 +1633,6 @@ private:
     if (p.take_free)
       f_head_ = (f_head_ + 1) % FREE_DEPTH;
     f_cnt_ = f_cnt_ + uint32_t(retire_free) - uint32_t(p.take_free);
-    last_wen_ = pop_young;
-    last_widx_ = old_widx;
-    last_wdata_ = young_head;
     if (retire_valid)
       open_[retire_slot] = false;
     if (open_valid)
@@ -1854,9 +1861,7 @@ private:
   MMask a_wait_;
   uint32_t rq_resv_ = 0;
   std::deque<GlItem> rq_;
-  std::array<Alq, ALQ> alq_{};
-  uint32_t alq_n_ = 0;
-  bool draw_on_ = false;
+  std::array<std::deque<Alq>, TB> alq_;
   bool gl_off_ = false, gl_off_rep_ = false;
   uint32_t gl_off_seq_ = 0;
 

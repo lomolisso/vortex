@@ -19,7 +19,10 @@
 // under masks (no read-modify-write), so a store's or fill's valid bits are
 // set, and a victim's or atomic's cleared, through a per-bank update queue.
 // A lookup reads the macros as of its cycle and applies the masks queued for
-// its row before that cycle, so a queued update is never missed.
+// its row before that cycle, so a queued update is never missed. It does not
+// show an update of its own cycle or an allocation still queued: lk_stale.
+// Updates go before allocations, which wait in a queue per bank, so no update
+// may be sent to a way whose own allocation is still queued (al_q_hit).
 module VX_sm_l1_tags import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter BANK_W = `LOG2UP(L1_TAG_BANKS),
@@ -41,6 +44,8 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
     output wire [L1_TAG_BANKS-1:0][L1_TAG_WAYS-1:0][L1_TAG_W-1:0] rd_tag,
     output wire [L1_TAG_BANKS-1:0][L1_TAG_WAYS-1:0][L1_SLOT_W-1:0] rd_slot,
     output wire [L1_TAG_BANKS-1:0][L1_TAG_WAYS-1:0][L1_VALID_BITS-1:0] rd_vmask,
+    // in the lookup's cycle: its row has a write that the lookup does not show
+    output wire [L1_TAG_BANKS-1:0]  lk_stale,
 
     // masked updates, entered all-or-nothing in source order (lookup, victim, fill)
     input wire [L1_TAG_UPD_SRCS-1:0] up_valid,
@@ -56,15 +61,19 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
     output wire [L1_TAG_BANKS-1:0]  q_room,
     output wire [L1_TAG_BANKS-1:0]  q_room2,
 
-    // allocation write of a whole way; granted when its bank's queue is empty
-    input wire                      al_valid,
+    // allocation write of a whole way, queued per bank
+    input wire                      al_push,
     input wire [BANK_W-1:0]         al_bank,
     input wire [ROW_W-1:0]          al_row,
     input wire [WAY_W-1:0]          al_way,
     input wire [L1_TAG_W-1:0]       al_tag,
     input wire [L1_SLOT_W-1:0]      al_slot,
     input wire [L1_VALID_BITS-1:0]  al_vmask,
-    output wire                     al_grant,
+    output wire [L1_TAG_BANKS-1:0]  al_room,
+    output wire                     al_empty,
+    // slots whose allocation write may still be queued
+    input wire [1:0][L1_SLOT_W-1:0] al_q_slot,
+    output wire [1:0]               al_q_hit,
 
     // an update written this cycle, per bank (fill_done for source 2)
     output wire [L1_TAG_BANKS-1:0]  wr_valid,
@@ -150,7 +159,19 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
     end
     wire [NSRC-1:0] up_fire = up_valid & up_ok;
 
-    wire [L1_TAG_BANKS-1:0] alloc_g;
+    typedef struct packed {
+        logic [ROW_W-1:0]         row;
+        logic [WAY_W-1:0]         way;
+        logic [L1_TAG_W-1:0]      tag;
+        logic [L1_SLOT_W-1:0]     slot;
+        logic [VB-1:0]            vmask;
+    } alloc_t;
+    localparam AL_DEPTH = L1_TAG_ALLOC_DEPTH;
+
+    wire alloc_t al_ent = '{row: al_row, way: al_way, tag: al_tag, slot: al_slot, vmask: al_vmask};
+    wire [L1_TAG_BANKS-1:0] al_none;
+    wire [L1_TAG_BANKS-1:0][1:0] al_match;
+    assign al_empty = &al_none;
 
     for (genvar b = 0; b < L1_TAG_BANKS; ++b) begin : g_bank
 
@@ -182,10 +203,64 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
 
         wire do_inval = inval_r;
         wire do_upd   = !inval_r && (cnt_push != 0);
-        wire do_alloc = !inval_r && (cnt_push == 0) && al_valid && (al_bank == BANK_W'(b));
+        wire do_alloc = !inval_r && (cnt_push == 0) && al_valid_r[0];
         upd_t head;
         assign head = q_push[0];
-        assign alloc_g[b] = do_alloc;
+
+        // ---- allocation queue ----
+        alloc_t [AL_DEPTH-1:0] al_r;
+        reg [AL_DEPTH-1:0]     al_valid_r;
+        wire al_in = al_push && (al_bank == BANK_W'(b));
+        assign al_room[b] = ~al_valid_r[AL_DEPTH-1];
+        assign al_none[b] = ~al_valid_r[0];
+        always @(posedge clk) begin
+            reg [AL_DEPTH-1:0] v;
+            v = al_valid_r;
+            if (do_alloc) begin
+                for (integer i = 0; i < AL_DEPTH-1; ++i) begin
+                    al_r[i] <= al_r[i+1];
+                end
+                v = v >> 1;
+            end
+            if (al_in) begin
+                for (integer i = 0; i < AL_DEPTH; ++i) begin
+                    if (v == AL_DEPTH'((1 << i) - 1)) begin
+                        al_r[i] <= al_ent;
+                    end
+                end
+                v = (v << 1) | AL_DEPTH'(1);
+            end
+            al_valid_r <= reset ? '0 : v;
+        end
+        `RUNTIME_ASSERT(~al_in || al_room[b], ("%t: *** %s allocation without room", $time, INSTANCE_ID))
+
+        reg [1:0] hit;
+        reg       stale;
+        always @(*) begin
+            hit = '0;
+            for (integer i = 0; i < AL_DEPTH; ++i) begin
+                hit[0] |= al_valid_r[i] && (al_r[i].slot == al_q_slot[0]);
+                hit[1] |= al_valid_r[i] && (al_r[i].slot == al_q_slot[1]);
+            end
+        end
+        always @(*) begin
+            stale = al_in && (al_row == lk_row[b]);
+            for (integer i = 0; i < AL_DEPTH; ++i) begin
+                stale |= al_valid_r[i] && (al_r[i].row == lk_row[b]);
+            end
+            // a fill of this cycle only adds valid bits: without them the lookup misses
+            for (integer s = 0; s < NSRC-1; ++s) begin
+                stale |= pushed[s] && (up_row[s] == lk_row[b]);
+            end
+        end
+        for (genvar s = 0; s < NSRC; ++s) begin : g_order
+            for (genvar i = 0; i < AL_DEPTH; ++i) begin : g_al
+                `RUNTIME_ASSERT(~(pushed[s] && al_valid_r[i] && (al_r[i].row == up_row[s]) && (al_r[i].way == up_way[s])),
+                    ("%t: *** %s update overtakes the way's allocation", $time, INSTANCE_ID))
+            end
+        end
+        assign al_match[b] = hit;
+        assign lk_stale[b] = stale;
 
         always @(posedge clk) begin
             if (reset) begin
@@ -208,7 +283,7 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
         assign wr_id[b]    = head.id;
 
         // ---- write port ----
-        wire [ROW_W-1:0] w_row = do_inval ? inval_row_r : (do_upd ? head.row : al_row);
+        wire [ROW_W-1:0] w_row = do_inval ? inval_row_r : (do_upd ? head.row : al_r[0].row);
 
         // ---- lookup bypass: the masks queued as of the lookup cycle, folded per way ----
         reg [L1_TAG_WAYS-1:0][VB-1:0] byp_s, byp_c;
@@ -254,8 +329,8 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
                     end else if (do_upd) begin
                         wren[k] = head.inval && (32'(head.way) == m * TPM + k);
                     end else if (do_alloc) begin
-                        wren[k] = (32'(al_way) == m * TPM + k);
-                        wdata[k] = {1'b1, al_tag, al_slot};
+                        wren[k] = (32'(al_r[0].way) == m * TPM + k);
+                        wdata[k] = {1'b1, al_r[0].tag, al_r[0].slot};
                     end
                 end
             end
@@ -295,9 +370,9 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
                             wdata[k] = (head.set && !head.inval) ? '1 : '0;
                         end
                     end else if (do_alloc) begin
-                        if (32'(al_way) == m * VPM + k) begin
+                        if (32'(al_r[0].way) == m * VPM + k) begin
                             wren[k]  = '1;
-                            wdata[k] = al_vmask;
+                            wdata[k] = al_r[0].vmask;
                         end
                     end
                 end
@@ -329,7 +404,17 @@ module VX_sm_l1_tags import VX_gpu_pkg::*; #(
         end
     end
 
-    assign al_grant = |alloc_g;
+    reg [1:0] any_match;
+    always @(*) begin
+        any_match = '0;
+        for (integer b = 0; b < L1_TAG_BANKS; ++b) begin
+            any_match |= al_match[b];
+        end
+    end
+    assign al_q_hit = any_match;
+
+    // written after the clear, a queued allocation would bring its line back
+    `RUNTIME_ASSERT(~inval_start || al_empty, ("%t: *** %s invalidate with allocations queued", $time, INSTANCE_ID))
 
 endmodule
 

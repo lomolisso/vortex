@@ -16,9 +16,10 @@
 // The L1's slot pool on the unified array, cycle for cycle the pool half of
 // l1_slot_ref::L1SlotDir: a bump pointer, a free FIFO of returned borrowed
 // slots, and the age list (young FIFO in allocation order + old table). A full
-// L1 draws a uniform old entry (registered read at t, victim at t + 1), swaps
-// young's head into its place and pushes the reused slot to young, so one
-// line per cycle is allocated with one old-table read and one write.
+// L1 keeps one uniformly drawn old entry ready (registered read). Taking it swaps
+// young's head into its place, pushes the reused slot to young and draws the
+// next victim, so one line per cycle is allocated with one old-table read and
+// one write.
 // Per cycle: at most one pool request (the tag stage's allocation); retires
 // and opens take effect from the next cycle; migration runs last.
 module VX_sm_l1_slots import VX_gpu_pkg::*; #(
@@ -51,6 +52,8 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
     output wire [2:0]               pool_wait,
     output wire [2:0]               pool_kind,
     output wire [L1_SLOT_W-1:0]     pool_slot,
+    // a drawn victim stands ready
+    output wire                     draw_valid,
     output wire                     victim_valid,
     // the victim's slot has an allocation write still queued
     input wire                      victim_busy,
@@ -124,7 +127,7 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
     assign free_avail = free_fifo_nz || bump_avail;
     wire young_full   = (y_cnt_r >= YOUNG_CW'(YOUNG_DEPTH));
 
-    // victim of a completing draw; a same-index write in the draw cycle is forwarded
+    // the drawn victim; a write to its index in the cycle of the draw is forwarded
     wire [REF_W-1:0] victim_ref = (last_wen_r && last_widx_r == draw_idx_r) ? last_wdata_r : old_rdata;
     wire [L1_SLOT_W-1:0] v_slot = victim_ref[REF_W-1 -: L1_SLOT_W];
     wire [SET_W-1:0]     v_set  = victim_ref[WAY_W +: SET_W];
@@ -184,6 +187,8 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
                 pop_young_swap = 1;
                 push_young     = 1;
                 push_ref       = {v_slot, pool_set, pool_way};
+                start_draw     = 1;
+                draw_lfsr      = 1;
             end else begin
                 if (young_full) begin
                     wcode = WAIT_YOUNG_FULL;
@@ -203,6 +208,7 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
     assign pool_wait    = wcode;
     assign pool_kind    = kind;
     assign pool_slot    = slot;
+    assign draw_valid   = draw_r;
     assign victim_valid = vict;
     assign victim_slot  = v_slot;
     assign victim_set   = v_set;
@@ -246,10 +252,17 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
                 bump_r <= bump_r + 1;
             end
             if (start_draw) begin
-                draw_r     <= 1;
-                draw_idx_r <= draw_idx_n;
+                draw_r <= 1;
             end else if (is_draw) begin
                 draw_r <= 0;
+            end
+            // without a new draw the registers are not looked at (draw_r = 0),
+            // so they need not wait for the state of the victim
+            if (is_draw) begin
+                draw_idx_r   <= draw_idx_n;
+                last_wen_r   <= old_wen;
+                last_widx_r  <= old_widx;
+                last_wdata_r <= young_head;
             end
             if (migrate) begin
                 n_old_r <= n_old_r + 1;
@@ -262,9 +275,6 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
                 f_tail_r <= (f_tail_r == FREE_AW'(L1_FREE_DEPTH-1)) ? '0 : f_tail_r + 1;
             end
             f_cnt_r <= f_cnt_r + FREE_CW'(retire_valid && retire_borrowed) - FREE_CW'(take_free);
-            last_wen_r   <= old_wen;
-            last_widx_r  <= old_widx;
-            last_wdata_r <= young_head;
         end
     end
 
@@ -334,7 +344,7 @@ module VX_sm_l1_slots import VX_gpu_pkg::*; #(
     ) old_ram (
         .clk   (clk),
         .reset (reset),
-        .read  (start_draw),
+        .read  (is_draw),
         .write (old_wen),
         .wren  (1'b1),
         .waddr (old_widx),

@@ -1924,6 +1924,8 @@ package VX_gpu_pkg;
     localparam L1_TAG_UPD_SRCS         = 3;
     // One cycle's arrivals fit while the previous cycle's drain.
     localparam L1_TAG_UPD_DEPTH        = 2 * L1_TAG_UPD_SRCS;
+    // allocation writes waiting per tag bank
+    localparam L1_TAG_ALLOC_DEPTH      = 2;
     // Wrap-safe: twice the requests both LSU credit classes can hold between the tag stage and wavefront retirement.
     localparam L1_SEQ_W                = `CLOG2(2 * LSU_PEND_POOL * `VX_CFG_NUM_LSU_BLOCKS);
     // Covers the accept-to-wavefront-stage handoff plus one request in the stage.

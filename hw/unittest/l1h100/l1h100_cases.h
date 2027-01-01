@@ -416,6 +416,10 @@ private:
 
   void flush() {
     this->drain();
+    this->invalidate();
+  }
+
+  void invalidate() {
     flushed_ = false;
     d_.flush();
     while (!flushed_)
@@ -579,6 +583,43 @@ private:
     b.push_back(this->lanes(K_ST, vr, nl_, WORD, "v-mix-st2"));
     b.push_back(this->lanes(K_LD, vr, nl_, WORD, "v-mix-ld3"));
     this->burst(b);
+    // (vi) a full L1 and fills that return at once: store hits keep one tag bank busy
+    // while misses take the slots of old lines, which are read again in between; then
+    // store misses with the invalidate right behind them
+    d_.set_mem_delay(1);
+    const uint64_t V = L + 40000;
+    const uint32_t lines = dir_.lines();
+    std::vector<uint64_t> hot;
+    for (uint64_t l = V + lines; hot.size() < 8; ++l) {
+      if (dir_.set_of(l) % VX_CFG_L1_TAG_BANKS == 1)
+        hot.push_back(l);
+    }
+    b.clear();
+    for (uint32_t k = 0; k < lines; k += 4)
+      b.push_back(this->lanes(K_LD, {V + k, V + k + 1, V + k + 2, V + k + 3}, 4, WORD, "vi-fill"));
+    for (auto l : hot)
+      b.push_back(this->one(K_LD, l, 0, WORD, "vi-hot"));
+    for (uint32_t k = 0; k < lines; k += 4) {
+      const uint64_t N = V + 2 * lines + k;
+      b.push_back(this->one(K_ST, hot[k / 4 % hot.size()], WORD * (k / 4 % 4), WORD, "vi-hot-st"));
+      b.push_back(this->lanes(K_LD, {N, N + 1, N + 2, N + 3}, 4, WORD, "vi-new"));
+      b.push_back(this->one(K_ST, hot[(k / 4 + 3) % hot.size()], WORD * (k / 4 % 4), WORD, "vi-hot-st2"));
+      b.push_back(this->lanes(K_LD, {V + k, V + k + 1, V + k + 2, V + k + 3}, 4, WORD, "vi-old"));
+    }
+    this->burst(b);
+    for (uint32_t r = 0; r < 20; ++r) {
+      const uint64_t N = V + 4 * lines + 32 * r;
+      for (uint32_t k = 0; k < 32; k += 4)
+        this->submit(this->lanes(K_ST, {N + k, N + k + 1, N + k + 2, N + k + 3}, 4, WORD, "vi-st-new"));
+      while (!pend_.empty())
+        this->step();
+      this->invalidate();
+      b.clear();
+      for (uint32_t k = 0; k < 32; k += 4)
+        b.push_back(this->lanes(K_LD, {N + k, N + k + 1, N + k + 2, N + k + 3}, 8, WORD, "vi-ld-after"));
+      this->burst(b);
+    }
+    d_.set_mem_delay(MEM_DELAY);
   }
 
   Req rand_req(uint64_t base, uint32_t span, const std::string& name) {

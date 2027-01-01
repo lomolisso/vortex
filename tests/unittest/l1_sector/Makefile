@@ -32,7 +32,7 @@ all: $(PROJECT)
 
 obj: $(OUT)/$(PROJECT)_test.o
 
-$(OUT)/$(PROJECT)_test.o: $(SRC_DIR)/main.cpp $(VORTEX_HOME)/hw/unittest/l1h100/l1h100_cases.h
+$(OUT)/$(PROJECT)_test.o: $(SRC_DIR)/main.cpp $(VORTEX_HOME)/hw/unittest/l1h100/l1h100_cases.h $(VORTEX_HOME)/hw/unittest/l1h100/l1h100_chk.h
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c $(SRC_DIR)/main.cpp -o $@
 

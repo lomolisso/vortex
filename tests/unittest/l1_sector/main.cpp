@@ -26,6 +26,7 @@
 #include <map>
 
 #include "l1h100_cases.h"
+#include "l1h100_chk.h"
 
 using namespace vortex;
 using namespace l1h100_cases;
@@ -224,6 +225,7 @@ int main(int argc, char** argv) {
   SimxDriver d;
   Runner<SimxDriver> run(d, NL, csv);
   int rc = run.run(seed, nrand);
+  rc |= l1h100_chk::FullL1<decltype(d)>(d, NL, seed).run();
   if (csv)
     std::fclose(csv);
   std::printf(rc ? "FAILED!\n" : "PASSED!\n");

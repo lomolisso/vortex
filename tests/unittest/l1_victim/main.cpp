@@ -297,10 +297,12 @@ static void test_draw_pipeline() {
   CHECK(d.old() == 1 && d.young() == 128, "129-line pool: young %u old %u", d.young(), d.old());
   for (int k = 0; k < 3; ++k) {
     auto a = d.allocate(line, true, 0, 0xF);
-    CHECK(!a.ok && a.wait == L1SlotDir::W_DRAW_PENDING && d.last_draw_index() == 0, "draw starts");
-    d.tick();
-    a = d.allocate(line, true, 0, 0xF);
-    CHECK(a.ok && a.kind == L1SlotDir::K_AGE, "draw completes");
+    if (k == 0) {
+      CHECK(!a.ok && a.wait == L1SlotDir::W_DRAW_PENDING, "the first draw takes a cycle");
+      d.tick();
+      a = d.allocate(line, true, 0, 0xF);
+    }
+    CHECK(a.ok && a.kind == L1SlotDir::K_AGE && d.last_draw_index() == 0, "a drawn victim stands ready");
     CHECK(d.lookup(a.victim_line, 0xFFFFFFFF).hit, "victim visible in the completion cycle");
     d.fill(a.slot, 0xF);
     d.fill_done(a.slot);

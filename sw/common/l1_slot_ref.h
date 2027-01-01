@@ -19,6 +19,7 @@
 // and the warp-request timing. Shared by SimX, the testbenches and the host
 // tests; shapes come from L1SlotCfg, never VX_config.h.
 
+#include <stdexcept>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -190,8 +191,8 @@ inline uint32_t l1_tag_cycles(const uint64_t* lines, uint32_t n, uint32_t banks,
 }
 
 // The slot directory: tags, slot pool, age list and the open (MSHR) entries.
-// Call order within a cycle: a pending age-list draw's allocate() first, then
-// the cycle's other calls in tag-stage order, then replay_done() (a slot
+// A full L1 keeps one drawn victim ready: the allocation that takes it draws the
+// next. Call order within a cycle: allocations in tag-stage order, then replay_done() (a slot
 // returned in a cycle is taken from the next), then tick(). Lookups see the tag
 // state as of the cycle start plus updates queued in earlier cycles; an
 // allocation's way choice sees every earlier allocation at once.
@@ -305,11 +306,6 @@ public:
     a.set = set_of(line);
     if (entries_.count(line))
       return wait(a, W_ENTRY_OPEN);
-    if (draw_.active) {
-      if (draw_.line != line || draw_.cycle == now_)
-        return wait(a, W_DRAW_PENDING);
-      return complete_draw(a, line, seq, sector_mask);
-    }
     int w = find(a.set, line);
     if (w >= 0) {
       auto& x = way(a.set, uint32_t(w));
@@ -369,7 +365,11 @@ public:
       install(line, a, sector_mask, seq);
       return a;
     }
-    return start_draw(a, line);
+    if (!draw_.active)
+      return first_draw(a);
+    if (draw_.cycle == now_)
+      return wait(a, W_DRAW_PENDING);
+    return take_draw(a, line, seq, sector_mask);
   }
 
   // Requested sectors' words minus those valid when the entry opened.
@@ -539,10 +539,8 @@ private:
 
   struct Draw {
     bool active = false;
-    uint64_t line = 0;
     uint64_t cycle = 0;
-    uint32_t r = 0;
-    uint32_t set = 0, way = 0;
+    uint32_t r = 0, n = 0;
   };
 
   Way& way(uint32_t set, uint32_t w) { return ways_[size_t(set) * cfg_.tag_ways + w]; }
@@ -602,34 +600,37 @@ private:
     open(line, a.slot, a.set, a.way, sectors, 0, seq, true);
   }
 
-  Alloc start_draw(Alloc& a, uint64_t line) {
+  void draw() {
+    draw_.active = true;
+    draw_.cycle = now_;
+    draw_.r = uint32_t((uint64_t(lfsr_.next()) * n_old_) >> 16);
+    draw_.n = n_old_;
+  }
+
+  Alloc first_draw(Alloc& a) {
     if (young_.size() >= young_cap_)
       return wait(a, W_YOUNG_FULL);
     if (n_old_ == 0) {
       want_migrate_ = true;
       return wait(a, W_OLD_EMPTY);
     }
-    draw_.active = true;
-    draw_.line = line;
-    draw_.cycle = now_;
-    draw_.r = uint32_t((uint64_t(lfsr_.next()) * n_old_) >> 16);
-    last_r_ = draw_.r;
-    last_n_ = n_old_;
-    draw_.set = a.set;
-    draw_.way = a.way;
+    draw();
     return wait(a, W_DRAW_PENDING);
   }
 
-  Alloc complete_draw(Alloc& a, uint64_t line, uint32_t seq, uint32_t sectors) {
+  // Takes the drawn victim and draws the next one in the same cycle, so that a
+  // full L1 allocates in every cycle.
+  Alloc take_draw(Alloc& a, uint64_t line, uint32_t seq, uint32_t sectors) {
     Ref v = old_[draw_.r];
-    a.way = draw_.way;
-    draw_.active = false;
     if (in_flight(v.slot)) {
-      Alloc r = start_draw(a, line);
+      draw_.active = false;
+      Alloc r = first_draw(a);
       if (r.wait == W_DRAW_PENDING)
         r.wait = W_VICTIM_IN_FLIGHT;
       return r;
     }
+    last_r_ = draw_.r;
+    last_n_ = draw_.n;
     auto& vx = way(v.set, v.way);
     a.ok = true;
     a.kind = K_AGE;
@@ -646,6 +647,7 @@ private:
     young_.push_back(Ref{v.slot, a.set, a.way});
     slots_[v.slot].where = S_YOUNG;
     swapped_ = true;
+    draw();
     install(line, a, sectors, seq);
     return a;
   }
@@ -669,80 +671,148 @@ private:
 };
 
 // Per tag bank and cycle: one read (the lookup) and one write. Write priority:
-// invalidate-all, the bank's update queue (arrival order), an allocation.
-// Updates enter all-or-nothing in the order lookup, victim, fill.
+// invalidate-all, the bank's update queue (arrival order), the bank's queue of
+// allocations. Updates enter all-or-nothing in the order lookup, victim, fill.
+// way() is the tag state with every write counted from the cycle it is issued:
+// what a lookup must show unless its row is marked stale, however long the
+// write waits for its bank.
 class L1TagPortRef {
 public:
-  enum Kind { SET, CLEAR };
   enum Src { LOOKUP, VICTIM, FILL };
   enum Grant { G_NONE, G_INVAL, G_UPDATE, G_ALLOC };
 
   struct Update {
     uint32_t row, way;
     uint64_t mask;
-    Kind kind;
+    bool set;    // set the valid bits, else clear them
+    bool inval;  // clear the way
     Src src;
   };
 
-  L1TagPortRef(uint32_t banks, uint32_t depth) : banks_(banks), q_(banks), alloc_(banks), depth_(depth) {}
+  struct Alloc {
+    uint32_t row, way;
+    uint64_t line;
+    uint32_t slot;
+    uint64_t vmask;
+  };
 
-  bool can_push(uint32_t bank, uint32_t n) const { return q_[bank].size() + n <= depth_; }
+  struct Way {
+    bool valid = false;
+    uint64_t line = 0;
+    uint32_t slot = 0;
+    uint64_t vmask = 0;
+  };
 
-  bool push_update(uint32_t bank, uint32_t row, uint32_t way, uint64_t mask, Kind kind, Src src) {
-    if (!can_push(bank, 1))
-      return false;
-    q_[bank].push_back(Update{row, way, mask, kind, src});
+  struct Written {
+    Grant grant = G_NONE;
+    Update update{};
+    Alloc alloc{};
+  };
+
+  // The macros power up undefined, so every row is cleared before the first lookup.
+  L1TagPortRef(uint32_t banks, uint32_t rows, uint32_t ways, uint32_t depth, uint32_t alloc_depth)
+      : banks_(banks), rows_(rows), nways_(ways), depth_(depth), alloc_depth_(alloc_depth),
+        ways_(banks * rows * ways), q_(banks), alloc_(banks), inval_left_(rows) {}
+
+  const Way& way(uint32_t bank, uint32_t row, uint32_t w) const { return ways_.at((bank * rows_ + row) * nways_ + w); }
+
+  bool can_push(uint32_t bank, uint32_t n) const { return q_.at(bank).size() + n <= depth_; }
+  bool can_alloc(uint32_t bank) const { return alloc_.at(bank).size() < alloc_depth_; }
+  uint32_t queued(uint32_t bank) const { return uint32_t(q_.at(bank).size()); }
+  bool invalidating() const { return inval_left_ != 0; }
+
+  bool alloc_empty() const {
+    for (auto& q : alloc_) {
+      if (!q.empty())
+        return false;
+    }
     return true;
   }
 
-  void request_alloc(uint32_t bank, uint32_t row, uint32_t way) {
-    alloc_[bank] = Alloc{true, row, way};
-  }
-
-  void request_invalidate() { inval_ = true; }
-
-  // Masks queued for {row, way} applied over the RAM's valid bits.
-  uint64_t pending(uint32_t bank, uint32_t row, uint32_t way, uint64_t ram) const {
-    for (auto& u : q_[bank]) {
-      if (u.row == row && u.way == way)
-        ram = (u.kind == SET) ? (ram | u.mask) : (ram & ~u.mask);
-    }
-    return ram;
-  }
-
-  // One write per bank; an allocation not granted holds (the tag stage waits a cycle).
-  std::vector<Grant> tick(std::vector<Update>* written = nullptr) {
-    std::vector<Grant> g(banks_, G_NONE);
-    for (uint32_t b = 0; b < banks_; ++b) {
-      if (inval_) {
-        g[b] = G_INVAL;
-      } else if (!q_[b].empty()) {
-        if (written)
-          written->push_back(q_[b].front());
-        q_[b].pop_front();
-        g[b] = G_UPDATE;
-      } else if (alloc_[b].valid) {
-        g[b] = G_ALLOC;
-        alloc_[b].valid = false;
+  // The allocation write of this slot is still queued: no update may be sent to its way.
+  bool alloc_holds(uint32_t slot) const {
+    for (auto& q : alloc_) {
+      for (auto& a : q) {
+        if (a.slot == slot)
+          return true;
       }
     }
-    inval_ = false;
+    return false;
+  }
+
+  bool alloc_in_row(uint32_t bank, uint32_t row) const {
+    for (auto& a : alloc_.at(bank)) {
+      if (a.row == row)
+        return true;
+    }
+    return false;
+  }
+
+  void push_update(uint32_t bank, const Update& u) {
+    if (!can_push(bank, 1))
+      throw std::logic_error("tag update without room");
+    for (auto& a : alloc_.at(bank)) {
+      if (a.row == u.row && a.way == u.way)
+        throw std::logic_error("tag update overtakes the way's allocation");
+    }
+    q_[bank].push_back(u);
+    Way& w = ways_.at((bank * rows_ + u.row) * nways_ + u.way);
+    if (u.inval)
+      w = Way{};
+    else if (u.set)
+      w.vmask |= u.mask;
+    else
+      w.vmask &= ~u.mask;
+  }
+
+  void push_alloc(uint32_t bank, const Alloc& a) {
+    if (!can_alloc(bank))
+      throw std::logic_error("tag allocation without room");
+    alloc_[bank].push_back(a);
+    ways_.at((bank * rows_ + a.row) * nways_ + a.way) = Way{true, a.line, a.slot, a.vmask};
+  }
+
+  // Takes one cycle per row; an allocation written after it would bring its line back.
+  void invalidate_all() {
+    if (!alloc_empty())
+      throw std::logic_error("invalidate with allocations queued");
+    for (auto& w : ways_)
+      w = Way{};
+    start_inval_ = true;
+  }
+
+  // One write per bank. An allocation issued in this cycle is written in a later one,
+  // so it is pushed after the tick; updates may be written in their own cycle.
+  std::vector<Written> tick() {
+    std::vector<Written> g(banks_);
+    for (uint32_t b = 0; b < banks_; ++b) {
+      if (inval_left_ != 0) {
+        g[b].grant = G_INVAL;
+      } else if (!q_[b].empty()) {
+        g[b].grant = G_UPDATE;
+        g[b].update = q_[b].front();
+        q_[b].pop_front();
+      } else if (!alloc_[b].empty()) {
+        g[b].grant = G_ALLOC;
+        g[b].alloc = alloc_[b].front();
+        alloc_[b].pop_front();
+      }
+    }
+    if (inval_left_ != 0)
+      --inval_left_;
+    else if (start_inval_)
+      inval_left_ = rows_;
+    start_inval_ = false;
     return g;
   }
 
-  bool alloc_held(uint32_t bank) const { return alloc_[bank].valid; }
-  uint32_t queued(uint32_t bank) const { return uint32_t(q_[bank].size()); }
-
 private:
-  struct Alloc {
-    bool valid = false;
-    uint32_t row = 0, way = 0;
-  };
-  uint32_t banks_;
+  uint32_t banks_, rows_, nways_, depth_, alloc_depth_;
+  std::vector<Way> ways_;
   std::vector<std::deque<Update>> q_;
-  std::vector<Alloc> alloc_;
-  uint32_t depth_;
-  bool inval_ = false;
+  std::vector<std::deque<Alloc>> alloc_;
+  uint32_t inval_left_;
+  bool start_inval_ = false;
 };
 
 } // namespace l1_slot_ref

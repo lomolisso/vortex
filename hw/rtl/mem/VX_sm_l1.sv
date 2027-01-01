@@ -108,8 +108,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     localparam C_NONE = 2'd0, C_COMMIT = 2'd1, C_REPLAY = 2'd2;
     localparam OP_BORROW = 2'd0, OP_YOUNG = 2'd1, OP_DRAW = 2'd2;
     localparam KIND_AGE = 3'd4;
-    localparam WAIT_VICTIM_IN_FLIGHT = 3'd3, WAIT_DRAW_PENDING = 3'd4;
-    localparam ALQ = 2;
+    localparam WAIT_VICTIM_IN_FLIGHT = 3'd3;
 
     function automatic [TB_W-1:0] bank_of(input [SET_W-1:0] set);
         reg [TB_W-1:0] b;
@@ -298,15 +297,6 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     // replay reservations
     reg [`CLOG2(RQ_DEPTH+1)-1:0] rq_resv;
 
-    // allocation writes waiting for their tag bank, in order
-    reg [ALQ-1:0]              alq_valid;
-    reg [ALQ-1:0][TB_W-1:0]    alq_bank;
-    reg [ALQ-1:0][TROW_W-1:0]  alq_row;
-    reg [ALQ-1:0][WAY_W-1:0]   alq_way;
-    reg [ALQ-1:0][L1_TAG_W-1:0] alq_tag;
-    reg [ALQ-1:0][L1_SLOT_W-1:0] alq_slot;
-    reg [ALQ-1:0][VB-1:0]      alq_vmask;
-
     // outstanding fence; atomic lanes in flight
     reg              fn_valid_r;
     reg [BLK_W-1:0]  fn_blk;
@@ -343,50 +333,15 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     wire [L1_TAG_UPD_SRCS-1:0]              up_ready;
     wire [TB-1:0]                           q_room;
     wire [TB-1:0]                           q_room2;
-    wire al_grant;
+    wire [TB-1:0] al_room;
+    wire al_empty, victim_alloc, fill_alloc;
+    wire [L1_SLOT_W-1:0] victim_slot, fe_slot;
+    wire [TB-1:0] lk_stale;
     wire [TB-1:0] tw_valid;
     wire [TB-1:0][1:0] tw_src;
     wire [TB-1:0][ID_W-1:0] tw_id;
     reg  inval_start;
     wire inval_busy;
-
-    VX_sm_l1_tags #(
-        .INSTANCE_ID (`SFORMATF(("%s-tags", INSTANCE_ID))),
-        .ID_W        (ID_W)
-    ) tags (
-        .clk         (clk),
-        .reset       (reset),
-        .inval_start (inval_start),
-        .inval_busy  (inval_busy),
-        .lk_valid    (lk_valid),
-        .lk_row      (lk_row),
-        .rd_valid    (rd_valid),
-        .rd_tag      (rd_tag),
-        .rd_slot     (rd_slot),
-        .rd_vmask    (rd_vmask),
-        .up_valid    (up_valid),
-        .up_bank     (up_bank),
-        .up_row      (up_row),
-        .up_way      (up_way),
-        .up_mask     (up_mask),
-        .up_set      (up_set),
-        .up_inval    (up_inval),
-        .up_id       (up_id),
-        .up_ready    (up_ready),
-        .q_room      (q_room),
-        .q_room2     (q_room2),
-        .al_valid    (alq_valid[0]),
-        .al_bank     (alq_bank[0]),
-        .al_row      (alq_row[0]),
-        .al_way      (alq_way[0]),
-        .al_tag      (alq_tag[0]),
-        .al_slot     (alq_slot[0]),
-        .al_vmask    (alq_vmask[0]),
-        .al_grant    (al_grant),
-        .wr_valid    (tw_valid),
-        .wr_src      (tw_src),
-        .wr_id       (tw_id)
-    );
 
     reg  [WAYS-1:0][L1_SLOT_W-1:0] q_slot;
     wire [WAYS-1:0] q_open;
@@ -400,21 +355,15 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     wire pool_ok;
     wire [2:0] pool_wait, pool_kind;
     wire [L1_SLOT_W-1:0] pool_slot;
+    wire draw_valid;
     wire victim_valid;
-    wire [L1_SLOT_W-1:0] victim_slot;
     wire [SET_W-1:0] victim_set;
     wire [WAY_W-1:0] victim_way;
     wire [L1_SLOT_W:0] old_count;
     // a victim clear would land before a queued allocation write of the same
     // way, which would then revive the cleared line on the slot it gives away
     wire victim_pin;
-    reg  victim_busy;
-    always @(*) begin
-        victim_busy = victim_pin;
-        for (integer q = 0; q < ALQ; ++q) begin
-            victim_busy |= alq_valid[q] && (alq_slot[q] == victim_slot);
-        end
-    end
+    wire victim_busy = victim_pin || victim_alloc;
     reg  open_valid;
     reg  [L1_SLOT_W-1:0] open_slot;
     wire rt_valid;
@@ -443,6 +392,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
         .pool_wait      (pool_wait),
         .pool_kind      (pool_kind),
         .pool_slot      (pool_slot),
+        .draw_valid     (draw_valid),
         .victim_valid   (victim_valid),
         .victim_slot    (victim_slot),
         .victim_set     (victim_set),
@@ -479,7 +429,6 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     reg  [TB-1:0] jn_store;
     wire [LINE_W-1:0] fe_line;
     wire [NSEC-1:0] fe_secs;
-    wire [L1_SLOT_W-1:0] fe_slot;
     wire [SET_W-1:0] fe_set;
     wire [WAY_W-1:0] fe_way;
     wire [VB-1:0] fe_vmiss;
@@ -750,15 +699,18 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
         end
     end
 
-    // the action line: the lowest tag bank asking
-    reg act_any;
+    // the action line: the lowest tag bank asking, those whose bank can queue an
+    // allocation first, so that a busy bank holds back its own lines only
+    reg act_any, act_room;
     reg [TB_W-1:0] act_k;
     always @(*) begin
         act_any = 1'b0;
+        act_room = 1'b0;
         act_k = '0;
         for (integer k = TB-1; k >= 0; --k) begin
-            if (k_cls[k] == R_ACT) begin
+            if ((k_cls[k] == R_ACT) && (al_room[k] || ~act_room)) begin
                 act_any = 1'b1;
+                act_room = al_room[k];
                 act_k = TB_W'(k);
             end
         end
@@ -841,34 +793,29 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
         end
     end
 
-    // a draw started by the tag stage completes on a later cycle
-    reg draw_on;
-
     wire fin_free;
-    wire alq_free = ~alq_valid[ALQ-1];
+    wire alq_free = act_room;
     wire v_room   = q_room[bank_of(victim_set)];
 
     // what the action needs from the pool (no dependence on the pool's answer)
     wire act_mem   = act_any && fin_free;
     wire ld_alloc  = (t2_r.kind == K_LOAD) && ~th[act_k] && mal_ready && ~eg_full;
     wire st_alloc  = (t2_r.kind == K_STORE) && ~t2_r.nc && ~m_hit[act_k] && ~th[act_k] && ~eg_full;
-    wire use_borrow = ld_alloc && t2_r.nc && free_avail && ~draw_on;
+    wire use_borrow = ld_alloc && t2_r.nc && free_avail;
     wire use_pool  = act_mem && (use_borrow || ((ld_alloc || st_alloc) && alq_free && tinv[act_k]));
     always @(*) begin
         pool_set = a_set;
         pool_way = tinv_way[act_k];
         if (use_borrow) begin
             pool_op = OP_BORROW;
-        end else if (free_avail && ~draw_on) begin
+        end else if (free_avail) begin
             pool_op = OP_YOUNG;
         end else begin
             pool_op = OP_DRAW;
         end
-        pool_valid = use_pool && ((pool_op != OP_DRAW) || ~draw_on || v_room);
+        pool_valid = use_pool && ((pool_op != OP_DRAW) || ~draw_valid || v_room);
     end
     wire pool_draw  = pool_valid && (pool_op == OP_DRAW);
-    wire draw_start = pool_draw && ~pool_ok && ((pool_wait == WAIT_DRAW_PENDING) || (pool_wait == WAIT_VICTIM_IN_FLIGHT));
-    wire draw_done  = pool_draw && pool_ok;
 
     reg act_fire;
     reg [2:0] act_res;          // R_HIT (commit) / R_JOIN (replay) / R_NONE
@@ -878,6 +825,49 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     reg [WAY_W-1:0] act_al_way;
     reg [L1_SLOT_W-1:0] act_al_slot;
     reg [VB-1:0] act_al_vm;
+
+    VX_sm_l1_tags #(
+        .INSTANCE_ID (`SFORMATF(("%s-tags", INSTANCE_ID))),
+        .ID_W        (ID_W)
+    ) tags (
+        .clk         (clk),
+        .reset       (reset),
+        .inval_start (inval_start),
+        .inval_busy  (inval_busy),
+        .lk_valid    (lk_valid),
+        .lk_row      (lk_row),
+        .rd_valid    (rd_valid),
+        .rd_tag      (rd_tag),
+        .rd_slot     (rd_slot),
+        .rd_vmask    (rd_vmask),
+        .lk_stale    (lk_stale),
+        .up_valid    (up_valid),
+        .up_bank     (up_bank),
+        .up_row      (up_row),
+        .up_way      (up_way),
+        .up_mask     (up_mask),
+        .up_set      (up_set),
+        .up_inval    (up_inval),
+        .up_id       (up_id),
+        .up_ready    (up_ready),
+        .q_room      (q_room),
+        .q_room2     (q_room2),
+        .al_push     (act_fire && act_al),
+        .al_bank     (act_k),
+        .al_row      (a_row),
+        .al_way      (act_al_way),
+        .al_tag      (a_line),
+        .al_slot     (act_al_slot),
+        .al_vmask    (act_al_vm),
+        .al_room     (al_room),
+        .al_empty    (al_empty),
+        .al_q_slot   ({fe_slot, victim_slot}),
+        .al_q_hit    ({fill_alloc, victim_alloc}),
+        .wr_valid    (tw_valid),
+        .wr_src      (tw_src),
+        .wr_id       (tw_id)
+    );
+
     reg u0_valid, u0_set;
     reg [VB-1:0] u0_mask;
     reg [MEM_ATTR_WIDTH-1:0] aeg_attr;
@@ -1226,7 +1216,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     // ---------------------------------------------------------------------
     // T1: issue the next batch; re-read the held lines otherwise.
     wire drained = ~t2_valid && ~fin_c_valid && ~fin_r_valid && rq_empty && ~a_valid
-                && mshr_empty && ~fl_valid_r && ~alq_valid[0] && ~fn_valid_r && (amo_out == '0);
+                && mshr_empty && ~fl_valid_r && al_empty && ~fn_valid_r && (amo_out == '0);
     wire in_gate = (in_r.kind == K_FENCE || (in_r.kind == K_LOAD && in_r_cta)) ? drained
                  : ((in_r.kind == K_AMO) ? ~fn_valid_r : 1'b1);
     wire t2_free = ~t2_valid || t2_done;
@@ -1272,18 +1262,6 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     assign lk_valid = lk_v;
     assign lk_row   = lk_r;
 
-    // a read under a tag write not yet visible is looked at again
-    reg [TB-1:0] hz;
-    always @(*) begin
-        for (integer k = 0; k < TB; ++k) begin
-            hz[k] = (alq_valid[0] && (alq_bank[0] == TB_W'(k)) && (alq_row[0] == lk_r[k]))
-                 || (alq_valid[1] && (alq_bank[1] == TB_W'(k)) && (alq_row[1] == lk_r[k]))
-                 || (act_al && (act_k == TB_W'(k)) && (a_row == lk_r[k]))
-                 || (up_valid[0] && up_ready[0] && (up_bank[0] == TB_W'(k)) && (up_row[0] == lk_r[k]))
-                 || (up_valid[1] && up_ready[1] && (up_bank[1] == TB_W'(k)) && (up_row[1] == lk_r[k]));
-        end
-    end
-
     wire in_free = ~in_valid || (t1_issue && in_last);
     assign in_load  = (arb_valid || hf_sel) && in_free && ((rq_resv + (`CLOG2(RQ_DEPTH+1))'(split_rq)) < (`CLOG2(RQ_DEPTH+1))'(RQ_DEPTH));
     assign lsu_load = in_load && arb_valid;
@@ -1326,8 +1304,11 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
     wire fl_go = fl_valid_r && ~ilk_block;
     // room for the fill's valid-set beside this cycle's one store or victim
     // update, so the offer depends on registers only and stays until taken
-    assign fill_valid = fl_go && (~fe_cacheable || q_room2[bank_of(fe_set)]);
-    `RUNTIME_ASSERT(~up_valid[2] || up_ready[2], ("%t: *** %s fill valid-set without room", $time, INSTANCE_ID))
+    // The bank writes an update before a queued allocation, which would then
+    // wipe the valid bits this fill sets.
+    assign fill_valid = fl_go && (~fe_cacheable || (q_room2[bank_of(fe_set)] && ~fill_alloc));
+    // every source asks q_room or q_room2 before it sends an update
+    `RUNTIME_ASSERT(&(~up_valid | up_ready), ("%t: *** %s tag update without room", $time, INSTANCE_ID))
     assign fill_data.row    = SM_SRAM_ROW_W'(ROWS - 1) - SM_SRAM_ROW_W'(fe_slot);
     assign fill_data.byteen = fe_byteen;
     assign fill_data.data   = fl_data_r;
@@ -1420,12 +1401,10 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
             a_valid     <= 1'b0;
             gl_off_c    <= 1'b0;
             rq_resv     <= '0;
-            alq_valid   <= '0;
             fn_valid_r  <= 1'b0;
             amo_out     <= '0;
             fl_valid_r  <= 1'b0;
             done_r      <= '0;
-            draw_on     <= 1'b0;
             rs_valid    <= 1'b0;
         end else begin
             // IN
@@ -1464,14 +1443,14 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
                 t2_bv    <= iss_v;
                 t2_bl    <= iss_l;
                 t2_res   <= '0;
-                t2_stale <= hz;
+                t2_stale <= lk_stale;
                 t2_phase <= P_LINES;
                 t2_emit  <= in_r.mask;
             end else if (t2_done) begin
                 t2_valid <= 1'b0;
             end else if (t2_valid) begin
                 t2_res   <= res_next;
-                t2_stale <= hz & held;
+                t2_stale <= lk_stale & held;
                 t2_first <= split;
                 if (t2_phase == P_LINES && lines_done && t2_last && ~t2_is_mem) begin
                     t2_phase <= (t2_r.kind == K_AMO) ? P_EMIT : P_INV;
@@ -1492,41 +1471,6 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
                 acc_cls  <= acc_cls_n;
                 acc_slot <= acc_slot_n;
                 acc_wait <= acc_wait_n;
-            end
-
-            // draws in progress
-            if (draw_start) draw_on <= 1'b1;
-            if (draw_done)  draw_on <= 1'b0;
-
-            // allocation writes
-            begin
-                reg [ALQ-1:0] v;
-                v = alq_valid;
-                if (al_grant) begin
-                    for (integer q = 0; q < ALQ-1; ++q) begin
-                        alq_bank[q]  <= alq_bank[q+1];
-                        alq_row[q]   <= alq_row[q+1];
-                        alq_way[q]   <= alq_way[q+1];
-                        alq_tag[q]   <= alq_tag[q+1];
-                        alq_slot[q]  <= alq_slot[q+1];
-                        alq_vmask[q] <= alq_vmask[q+1];
-                    end
-                    v = v >> 1;
-                end
-                if (act_fire && act_al) begin
-                    for (integer q = ALQ-1; q >= 0; --q) begin
-                        if (v == ALQ'((1 << q) - 1)) begin
-                            alq_bank[q]  <= act_k;
-                            alq_row[q]   <= a_row;
-                            alq_way[q]   <= act_al_way;
-                            alq_tag[q]   <= a_line;
-                            alq_slot[q]  <= act_al_slot;
-                            alq_vmask[q] <= act_al_vm;
-                        end
-                    end
-                    v = (v << 1) | ALQ'(1);
-                end
-                alq_valid <= v;
             end
 
             // FIN
@@ -1625,7 +1569,7 @@ module VX_sm_l1 import VX_gpu_pkg::*; #(
 
     // the host flush's own work is not busy: the core raises the flush only when the L1 is idle
     assign busy = (in_valid || t2_valid || fin_c_valid || fin_r_valid || ~rq_empty || a_valid
-                || ~mshr_empty || fl_valid_r || ~eg_empty || alq_valid[0] || fn_valid_r || (amo_out != '0) || rs_valid)
+                || ~mshr_empty || fl_valid_r || ~eg_empty || ~al_empty || fn_valid_r || (amo_out != '0) || rs_valid)
                && ~(hf_sent && ~hf_done);
 
 `ifdef PERF_ENABLE

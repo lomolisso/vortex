@@ -1140,6 +1140,20 @@ else
 	@echo "run-sm-port: the SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
+# The L1's slot pool alone (VX_sm_l1_slots), cycle for cycle against l1_slot_ref.h:
+# a line per cycle into a full L1, then random misses, borrowed slots, invalidates.
+run-l1-slots:
+	$(MAKE) -C l1_slots clean
+	$(MAKE) -C l1_slots run
+	$(MAKE) -C l1_slots clean
+
+# The L1's tag store alone (VX_sm_l1_tags) against l1_slot_ref.h: a slot changes its
+# line in one bank while the old tag's clear still waits in another.
+run-l1-tags:
+	$(MAKE) -C l1_tags clean
+	$(MAKE) -C l1_tags run
+	$(MAKE) -C l1_tags clean
+
 # An SM's port to the L2 that speaks packets (VX_sm_l2_port) and its SimX twin, both
 # cycle for cycle against sm_l2_port_ref.h: bytes and rates counted by hand, a full
 # table, stopped takers, random traffic; then with a table that is always full.

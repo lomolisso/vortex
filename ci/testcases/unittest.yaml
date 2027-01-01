@@ -626,6 +626,18 @@ tests:
     run: "make -C hw/unittest run-noc-xbar"
     touches: [hw/rtl/noc, hw/rtl/libs, sw/common/link_ref.h, sw/common/xbar_ref.h, hw/unittest/noc_xbar, hw/unittest/noc_xbar_chk,
               hw/unittest/Makefile, sim/simx/mem/noc_link.h, sim/simx/mem/noc_xbar.h, tests/unittest/noc_xbar]
+  # The L1's slot pool alone: a full L1 takes a line in every cycle.
+  - id: hw-l1-slots
+    via: script
+    run: "make -C hw/unittest run-l1-slots"
+    touches: [hw/rtl/mem/VX_sm_l1_slots.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h, sw/common/l1_ref.h,
+              sw/common/vx_hash.h, hw/unittest/l1_slots, hw/unittest/Makefile, VX_config.toml]
+  # The L1's tag store alone: no look-up shows an old tag for a slot with a new line's data.
+  - id: hw-l1-tags
+    via: script
+    run: "make -C hw/unittest run-l1-tags"
+    touches: [hw/rtl/mem/VX_sm_l1_tags.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h, sw/common/l1_ref.h,
+              sw/common/vx_hash.h, hw/unittest/l1_tags, hw/unittest/Makefile, VX_config.toml]
   # An SM's port to the L2 that speaks packets, RTL and SimX, against sm_l2_port_ref.h.
   - id: hw-sm-l2-port
     via: script
