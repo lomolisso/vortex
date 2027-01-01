@@ -72,10 +72,11 @@ inline uint32_t l1_tag_row(uint32_t set, uint32_t banks) {
 // Register stages an L1 hit passes outside the tag batches and the wavefront
 // stage, from its issue to the dependent instruction's issue (VX_gpu_pkg
 // L1_PIPE_OVERHEAD): issue, operand collection (+ routing between collectors)
-// and the LSU 10, the local-memory switch 2, the tag stage's input 1 and its
-// registered read and compare 2, the commit FIFO 1, the lane data to the LSU 1.
+// and the LSU 12, as for shared memory; the DLMEM address translation 1, the
+// local-memory switch 2, the tag stage's input 1 (it addresses the tag read),
+// the read and compare 1, the commit FIFO 1, the lane data to the LSU 1.
 constexpr uint32_t l1_pipe_stages(uint32_t num_opcs) {
-  return 10 + ((num_opcs > 1) ? 1 : 0) + 2 + 1 + 2 + 1 + 1;
+  return 12 + ((num_opcs > 1) ? 1 : 0) + 1 + 2 + 1 + 1 + 1 + 1;
 }
 
 // The array's response register after the wavefront stage's last cycle.

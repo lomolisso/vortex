@@ -295,6 +295,25 @@ module VX_ltc import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*, VX_part_pkg::*;
             .rsp_ready  (dram_rsp_ready),
             .mem_bus_if (slice_mem_bus_if)
         );
+
+    `ifdef TRAFFIC_STATS
+        // Requests of this partition's SMs, and those that come over the link.
+        for (genvar k = 0; k < 2; ++k) begin : g_traffic
+            VX_traffic_packet #(
+                .LEVEL  ("l2"),
+                .CLIENT ("sm"),
+                .PLACE  (`SFORMATF(("partition%0d-slice%0d", PARTITION_ID, SLICE))),
+                .SLICE  (PARTITION_ID * SLICES_PER_PARTITION + SLICE)
+            ) traffic (
+                .clk   (clk),
+                .reset (reset),
+                .fire  (k ? (far_req_valid && far_req_ready) : (req_valid[s] && req_ready[s])),
+                .head  (k ? far_req_head : req_head[s]),
+                .tail  (k ? far_req_tail : req_tail[s]),
+                .flit  (k ? far_req : req_flit[s])
+            );
+        end
+    `endif
     end
 
 endmodule

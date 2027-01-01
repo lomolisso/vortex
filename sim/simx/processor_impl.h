@@ -21,6 +21,7 @@
 #include "hub.h"
 #include "kmu.h"
 #include "cta_admit.h"
+#include "shadow_tags.h"
 
 namespace vortex {
 
@@ -125,6 +126,7 @@ private:
 #endif
   RAM*        ram_ = nullptr;   // functional backing store (set by attach_ram)
   Cache::Ptr l3cache_;
+  std::unique_ptr<ShadowTags> shadow_tags_;   // with the traffic counters only
   uint64_t perf_mem_reads_ = 0;
   uint64_t perf_mem_writes_ = 0;
   uint64_t perf_mem_latency_ = 0;

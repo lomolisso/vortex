@@ -1876,13 +1876,8 @@ package VX_gpu_pkg;
     // Warp requests per LSU block the shared-memory port holds before the bank
     // commit: none, it only stalls requests in the buffers that hold them today.
     localparam LMEM_REQ_STAGES        = 0;
-    // The core's register stages before and after a global load's L1 access,
-    // counted from the pipeline; they hold nothing and feed only the test
-    // formulas of the L1 hit latency (same numbers as SimX's cache.h).
     // The operand collectors' routing stage an instruction passes when there is more than one collector.
     localparam OPC_ROUTE_STAGES       = (`VX_CFG_NUM_OPCS > 1) ? 1 : 0;
-    localparam L1_CORE_PRE_STAGES     = 7 + OPC_ROUTE_STAGES;
-    localparam L1_CORE_POST_STAGES    = 3;
     localparam LMEM_INGRESS_DATA_SIZE = `VX_CFG_N5_SLOT_BYTES;
     // A request on the SM port is at most one L1 line, its sectors selected by byteen.
     localparam DCACHE_MEM_DATA_SIZE   = `VX_CFG_DCACHE_LINE_SIZE;
@@ -1945,10 +1940,10 @@ package VX_gpu_pkg;
     // The wavefront stage's read and write paths: one registered bank access each.
     localparam SM_SRAM_RD_STAGES       = SM_SRAM_BANK_STAGES;
     localparam SM_SRAM_WR_STAGES       = SM_SRAM_BANK_STAGES;
-    // The L1 on slots: global-leg head to tag stage, registered tag read + compare, commit FIFO to the wavefront
-    // stage, lane data to the LSU response; on a miss the MSHR allocate + egress register, fill to the write port.
+    // The L1 on slots: global-leg head to tag stage (its register addresses the tag read), the tags read and compared
+    // at the next edge, commit FIFO to the wavefront stage, lane data to the LSU response; on a miss the MSHR allocate + egress register, fill to the write port.
     localparam L1_IN_STAGES            = 1;
-    localparam L1_TAG_STAGES           = 2;
+    localparam L1_TAG_STAGES           = 1;
     localparam L1_COMMIT_STAGES        = 1;
     localparam L1_RSP_STAGES           = 1;
     localparam L1_MISS_OUT_STAGES      = 2;
@@ -1956,9 +1951,11 @@ package VX_gpu_pkg;
     localparam L1_SLOT_MISS_STAGES     = L1_IN_STAGES + L1_TAG_STAGES + L1_MISS_OUT_STAGES + L1_FILL_STAGES
                                        + SM_SRAM_WR_STAGES + SM_SRAM_RD_STAGES + L1_RSP_STAGES;
     // Stages outside the wavefront stage, its bank read and the array's response register.
-    localparam L1_HIT_STAGES           = LMEM_SWITCH_STAGES + L1_IN_STAGES + L1_TAG_STAGES + L1_COMMIT_STAGES + L1_RSP_STAGES;
-    localparam L1_MISS_STAGES          = LMEM_SWITCH_STAGES + L1_SLOT_MISS_STAGES + SM_SRAM_RSP_STAGES;
-    localparam L1_CORE_STAGES          = L1_CORE_PRE_STAGES + L1_CORE_POST_STAGES;
+    // Global loads cross the DLMEM address translation too: it sits between the LSU and the switch.
+    localparam L1_HIT_STAGES           = LMEM_XLATE_STAGES + LMEM_SWITCH_STAGES + L1_IN_STAGES + L1_TAG_STAGES + L1_COMMIT_STAGES
+                                       + L1_RSP_STAGES;
+    localparam L1_MISS_STAGES          = LMEM_XLATE_STAGES + LMEM_SWITCH_STAGES + L1_SLOT_MISS_STAGES + SM_SRAM_RSP_STAGES;
+    localparam L1_CORE_STAGES          = LMEM_CORE_STAGES;
     localparam L1_PIPE_OVERHEAD        = L1_CORE_STAGES + L1_HIT_STAGES;
     localparam L1_MISS_PIPE_OVERHEAD   = L1_CORE_STAGES + L1_MISS_STAGES;
 

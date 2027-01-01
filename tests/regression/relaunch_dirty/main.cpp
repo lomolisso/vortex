@@ -11,7 +11,6 @@
 #include <string>
 #include <vector>
 #include <vortex2.h>
-#include <VX_config.h>
 #include "common.h"
 
 #define RT_CHECK(_expr)                                       \

@@ -101,6 +101,7 @@ public:
 
   // One "PERF: dram ..." line: the given memory systems over all launches. A program
   // with several also gets "PERF: dram-last-launch ...", as stats() counts one launch.
+  // With the traffic counters on, also "PERF: dram-channel ..." for each channel.
   static void print_perf(const DramSim* const* systems, uint32_t count);
 
 private:

@@ -77,7 +77,7 @@ static uint32_t warp_wavefronts(const uint64_t* addr, uint32_t n) {
   return m;
 }
 
-static constexpr uint32_t HIT_PIPE = 17;
+static constexpr uint32_t HIT_PIPE = 19;
 
 static uint32_t chase_latency(uint32_t nlanes, uint32_t stride, const L1SlotCfg& c, uint32_t* tc = nullptr) {
   uint64_t addr[32], lines[32];
@@ -96,7 +96,7 @@ static uint32_t chase_latency(uint32_t nlanes, uint32_t stride, const L1SlotCfg&
 // row in a bank costs one wavefront-stage cycle and each further line in a tag bank one tag cycle.
 static void test_hit_latency() {
   auto c = base_cfg(8);
-  CHECK(l1_pipe_stages(1) == 17 && l1_pipe_stages(2) == 18, "pipe stages %u / %u", l1_pipe_stages(1), l1_pipe_stages(2));
+  CHECK(l1_pipe_stages(1) == 19 && l1_pipe_stages(2) == 20, "pipe stages %u / %u", l1_pipe_stages(1), l1_pipe_stages(2));
   for (uint32_t n = 1; n <= 32; ++n)
     CHECK(chase_latency(n, 4, c) == HIT_PIPE + 1 + L1_ARRAY_RSP_STAGES, "%u lanes one line got %u", n, chase_latency(n, 4, c));
   for (uint32_t n = 1; n <= 32; ++n) {

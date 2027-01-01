@@ -63,6 +63,7 @@
 #include "dxa_compl.h"
 #include "bg_unit.h"
 #endif
+#include "traffic_taps.h"
 
 using namespace vortex;
 
@@ -230,6 +231,10 @@ public:
     sm_sram_->FillDoneOut.bind(&sm_l1_->FillDoneIn);
     sm_l1_->MemReqOut.bind(&simobject_->dcache_req_out.at(0));
     simobject_->dcache_rsp_in.at(0).bind(&sm_l1_->MemRspIn);
+
+    if (TrafficStats::on()) {
+      this->count_traffic(name);
+    }
 
     // connect per-block lmem adapters to local memory ports
     for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
@@ -1347,6 +1352,51 @@ public:
   }
 
 private:
+  // What each client of the array and of the L1 asks for.
+  void count_traffic(const std::string& name) {
+    for (uint32_t b = 0; b < VX_CFG_NUM_LSU_BLOCKS; ++b) {
+      traffic::tap(sm_sram_->LsuReqIn.at(b), "sm_mem", "lsu", name);
+      traffic::tap(sm_l1_->LsuReqIn.at(b), "l1", "lsu", name);
+      traffic::tap(sm_sram_->CpaReqIn.at(b), "sm_mem", "cp_async", name);
+    }
+    {
+      uint32_t unit = TrafficStats::open("sm_mem", "l1", name);
+      sm_sram_->GlReqIn.tx_callback([unit](const SmSramReq& req, uint64_t cycle) {
+        uint32_t bytes = 0;
+        for (uint32_t i = 0; i < req.lanes.size(); ++i) {
+          if (req.mask.test(i)) {
+            bytes += __builtin_popcountll(req.lanes.at(i).byteen);
+          }
+        }
+        TrafficStats::add_bytes(unit, cycle, (req.op == SmSramOp::WRITE) ? TrafficClass::Write : TrafficClass::Read, bytes);
+      });
+    }
+    static const char* const readers[] = {"tensor", "tma", "sm2sm"};
+    for (uint32_t c = 0; c < sm_sram_->RowRdIn.size(); ++c) {
+      uint32_t unit = TrafficStats::open("sm_mem", readers[c], name);
+      sm_sram_->RowRdIn.at(c).tx_callback([unit](const SmSramRowRd&, uint64_t cycle) {
+        TrafficStats::add_bytes(unit, cycle, TrafficClass::Read, VX_CFG_SM_DATAPATH_BYTES);
+      });
+    }
+    static const char* const writers[] = {"l1_fill", "tma", "sm2sm"};
+    for (uint32_t c = 0; c < sm_sram_->WrIn.size(); ++c) {
+      uint32_t unit = TrafficStats::open("sm_mem", writers[c], name);
+      sm_sram_->WrIn.at(c).tx_callback([unit](const SmSramFill& fill, uint64_t cycle) {
+        uint32_t bytes = 0;
+        for (auto e : fill.byteen) {
+          bytes += (e != 0);
+        }
+        TrafficStats::add_bytes(unit, cycle, TrafficClass::Write, bytes);
+      });
+    }
+    for (uint32_t c = 0; c < sm_sram_->AmoIn.size(); ++c) {
+      uint32_t unit = TrafficStats::open("sm_mem", (c == 0) ? "tma" : "sm2sm", name);
+      sm_sram_->AmoIn.at(c).tx_callback([unit](const MemReq& req, uint64_t cycle) {
+        TrafficStats::add_bytes(unit, cycle, TrafficClass::Atomic, __builtin_popcountll(req.byteen));
+      });
+    }
+  }
+
   DlmemXlate::Ptr dlmem_xlate_;
   DlmemWTrack::Ptr dlmem_wtrack_;
   DlmemRelease::Ptr dlmem_release_;

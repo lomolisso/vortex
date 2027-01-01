@@ -622,6 +622,113 @@ module VX_mem_unit import VX_gpu_pkg::*; #(
         .busy             (l1_busy)
     );
 
+`ifdef TRAFFIC_STATS
+    // What each client of the array and of the L1 asks for. A compare-and-swap counts
+    // once, not per beat, so its tap is ahead of the two beats.
+    for (genvar b = 0; b < `VX_CFG_NUM_LSU_BLOCKS; ++b) begin : g_traffic_lsu
+        for (genvar g = 0; g < 3; ++g) begin : g_legs
+            wire fire;
+            wire rw;
+            wire [`VX_CFG_NUM_LSU_LANES-1:0] mask;
+            wire [`VX_CFG_NUM_LSU_LANES-1:0][LSU_WORD_SIZE-1:0] byteen, lane_byteen;
+            wire [`VX_CFG_NUM_LSU_LANES-1:0][MEM_ATTR_WIDTH-1:0] attr;
+            wire [`VX_CFG_NUM_LSU_LANES-1:0] lane_amo, lane_other;
+            if (g == 0) begin : g_local
+                assign fire   = lsu_lmem_if[b].req_valid && lsu_lmem_if[b].req_ready;
+                assign rw     = lsu_lmem_if[b].req_data.rw;
+                assign mask   = lsu_lmem_if[b].req_data.mask;
+                assign byteen = lsu_lmem_if[b].req_data.byteen;
+                assign attr   = lsu_lmem_if[b].req_data.user;
+            end else if (g == 1) begin : g_cp_async
+                assign fire   = cpa_lmem_if[b].req_valid && cpa_lmem_if[b].req_ready;
+                assign rw     = cpa_lmem_if[b].req_data.rw;
+                assign mask   = cpa_lmem_if[b].req_data.mask;
+                assign byteen = cpa_lmem_if[b].req_data.byteen;
+                assign attr   = cpa_lmem_if[b].req_data.user;
+            end else begin : g_global
+                assign fire   = lsu_dcache_if[b].req_valid && lsu_dcache_if[b].req_ready;
+                assign rw     = lsu_dcache_if[b].req_data.rw;
+                assign mask   = lsu_dcache_if[b].req_data.mask;
+                assign byteen = lsu_dcache_if[b].req_data.byteen;
+                assign attr   = lsu_dcache_if[b].req_data.user;
+            end
+            for (genvar i = 0; i < `VX_CFG_NUM_LSU_LANES; ++i) begin : g_lanes
+                mem_bus_attr_t a;
+                assign a = mem_bus_attr_t'(attr[i]);
+                `UNUSED_VAR (a)
+                assign lane_byteen[i] = byteen[i] & {LSU_WORD_SIZE{mask[i]}};
+                assign lane_amo[i]    = mask[i] && a.amo.amo_valid;
+                assign lane_other[i]  = mask[i] && (a.is_flush || a.is_inval);
+            end
+            VX_traffic_bytes #(
+                .LEVEL  ((g == 2) ? "l1" : "sm_mem"),
+                .CLIENT ((g == 1) ? "cp_async" : "lsu"),
+                .PLACE  (INSTANCE_ID)
+            ) traffic (
+                .clk   (clk),
+                .reset (reset),
+                .fire  (fire),
+                .cls   ((| lane_other) ? 2'd3 : (| lane_amo) ? 2'd2 : {1'b0, rw}),
+                .bytes ($countones(lane_byteen))
+            );
+        end
+    end
+
+    wire [`VX_CFG_NUM_LSU_LANES-1:0][LSU_WORD_SIZE-1:0] gl_byteen;
+    for (genvar i = 0; i < `VX_CFG_NUM_LSU_LANES; ++i) begin : g_traffic_gl
+        assign gl_byteen[i] = gl_req_data.lanes[i].byteen & {LSU_WORD_SIZE{gl_req_data.mask[i]}};
+    end
+    VX_traffic_bytes #(
+        .LEVEL  ("sm_mem"),
+        .CLIENT ("l1"),
+        .PLACE  (INSTANCE_ID)
+    ) traffic_gl (
+        .clk   (clk),
+        .reset (reset),
+        .fire  (gl_req_valid && gl_req_ready),
+        .cls   ({1'b0, gl_req_data.op == SM_SRAM_OP_WRITE}),
+        .bytes ($countones(gl_byteen))
+    );
+
+    for (genvar c = 0; c < 3; ++c) begin : g_traffic_rows
+        VX_traffic_bytes #(
+            .LEVEL  ("sm_mem"),
+            .CLIENT ((c == 0) ? "tensor" : (c == 1) ? "tma" : "sm2sm"),
+            .PLACE  (INSTANCE_ID)
+        ) traffic_rd (
+            .clk   (clk),
+            .reset (reset),
+            .fire  (rd_valid[c] && rd_ready[c]),
+            .cls   (2'd0),
+            .bytes (ROW_BYTES)
+        );
+        VX_traffic_bytes #(
+            .LEVEL  ("sm_mem"),
+            .CLIENT ((c == 0) ? "l1_fill" : (c == 1) ? "tma" : "sm2sm"),
+            .PLACE  (INSTANCE_ID)
+        ) traffic_wr (
+            .clk   (clk),
+            .reset (reset),
+            .fire  (wr_valid[c] && wr_ready[c]),
+            .cls   (2'd1),
+            .bytes ($countones(wr_data[c].byteen))
+        );
+    end
+    for (genvar a = 0; a < 2; ++a) begin : g_traffic_amo
+        VX_traffic_bytes #(
+            .LEVEL  ("sm_mem"),
+            .CLIENT ((a == 0) ? "tma" : "sm2sm"),
+            .PLACE  (INSTANCE_ID)
+        ) traffic (
+            .clk   (clk),
+            .reset (reset),
+            .fire  (amo_valid[a] && amo_ready[a]),
+            .cls   (2'd2),
+            .bytes ($countones(amo_byteen[a]))
+        );
+    end
+`endif
+
     assign empty = ~l1_busy;
 
 `ifdef PERF_ENABLE

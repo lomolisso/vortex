@@ -178,6 +178,72 @@ tests:
   touches: [hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/VX_kmu.sv, hw/rtl/core/VX_kmu_bus_arb.sv,
             sim/simx/cta_dispatcher.cpp, sim/simx/kmu/, sim/simx/processor.cpp,
             sw/kernel/include/vx_spawn2.h, tests/regression/multikernel]
+# Accesses counted by hand from the program's text against the traffic counters of
+# every memory level.
+- id: traffic-hand
+  via: script
+  driver: simx
+  env: {DRIVER: simx}
+  configs: &traffic_hand_configs "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_L2_SIZE=2097152"
+  touches: &traffic_hand_touches [hw/rtl, sim/common, sim/simx, sim/rtlsim, hw/scripts/traffic_stats.py,
+            tests/regression/traffic_hand]
+  run: &traffic_hand_run |
+    set -u
+    vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
+    tmp=$(mktemp -d); fail=0
+    ./ci/blackbox.sh --driver="$DRIVER" --app=traffic_hand --traffic_stats="$tmp/counters.tsv" > "$tmp/run.log" 2>&1 \
+      || { echo "FAIL: traffic_hand on $DRIVER"; tail -n 20 "$tmp/run.log"; fail=1; }
+    python3 "$vh/tests/regression/traffic_hand/check.py" "$tmp/counters.tsv" "$tmp/run.log" || fail=1
+    rm -rf "$tmp"
+    exit $fail
+- id: traffic-hand
+  via: script
+  driver: rtlsim
+  tier: nightly
+  env: {DRIVER: rtlsim, FAST_BUILD: "1"}
+  configs: *traffic_hand_configs
+  touches: *traffic_hand_touches
+  run: *traffic_hand_run
+# The same for a multicast, copies from SM to SM and messages between the SMs, all at once.
+- id: traffic-copies
+  via: script
+  driver: simx
+  env: {DRIVER: simx}
+  configs: &traffic_copies_configs "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_L2_ENABLE -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_L2_SIZE=2097152"
+  touches: &traffic_copies_touches [hw/rtl, sim/common, sim/simx, sim/rtlsim, hw/scripts/traffic_stats.py,
+            tests/regression/traffic_copies]
+  run: &traffic_copies_run |
+    set -u
+    vh=$(printf 'include config.mk\nall:\n\t@echo $(VORTEX_HOME)\n' | make -s -f -)
+    tmp=$(mktemp -d); fail=0
+    ./ci/blackbox.sh --driver="$DRIVER" --app=traffic_copies --traffic_stats="$tmp/counters.tsv" > "$tmp/run.log" 2>&1 \
+      || { echo "FAIL: traffic_copies on $DRIVER"; tail -n 20 "$tmp/run.log"; fail=1; }
+    python3 "$vh/tests/regression/traffic_copies/check.py" "$tmp/counters.tsv" "$tmp/run.log" || fail=1
+    rm -rf "$tmp"
+    exit $fail
+- id: traffic-copies
+  via: script
+  driver: rtlsim
+  tier: nightly
+  env: {DRIVER: rtlsim}
+  configs: *traffic_copies_configs
+  touches: *traffic_copies_touches
+  run: *traffic_copies_run
+# Short launches one after the other, on one SM and with an SM left idle: the
+# time from launch to idle on both models, printed per launch.
+- id: parity-multikernel
+  check: model_parity
+  via: blackbox
+  app: multikernel
+  shape: {cores: 1, l2cache: true}
+  touches: &mk_touches [hw/rtl/core/VX_cta_dispatch.sv, hw/rtl/VX_kmu.sv, sim/simx/cta_dispatcher.cpp, sim/simx/kmu/,
+            sim/simx/processor.cpp, sim/rtlsim/processor.cpp, tests/regression/multikernel]
+- id: parity-multikernel-2sm
+  check: model_parity
+  via: blackbox
+  app: multikernel
+  shape: {cores: 2, l2cache: true}
+  touches: *mk_touches
 # Warp lane gather (vx_wgather, vx_transpose4).
 - id: wgather
   via: blackbox

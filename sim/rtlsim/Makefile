@@ -150,11 +150,20 @@ SRCS += $(DPI_DIR)/dpi_util.cpp $(DPI_DIR)/dpi_float.cpp
 ifneq (,$(filter -DVX_CFG_EXT_TCU_ENABLE,$(XCONFIGS)))
 SRCS += $(DPI_DIR)/dpi_tcu.cpp
 endif
+# Traffic counters of every level: the variable names the file of the run.
+ifdef TRAFFIC_STATS
+SRCS += $(DPI_DIR)/dpi_traffic.cpp
+endif
 SRCS += $(SRC_DIR)/processor.cpp
 
 TOP = rtlsim_shim
 
 VL_FLAGS = --exe
+# Modules stay separate C++ functions: a GPU of 4 SMs builds in a quarter of the
+# time and then simulates about 1.5 times slower.
+ifdef FAST_BUILD
+VL_FLAGS += -fno-inline
+endif
 VL_FLAGS += --language 1800-2012 --assert -Wall -Wpedantic
 # Keep lint warnings visible but non-fatal: newer Verilator surfaces latent
 # UNUSED*/PINCONNECTEMPTY warnings in existing IP that older releases did not.
@@ -231,6 +240,11 @@ ifdef SAIF
 	CXXFLAGS += -DSAIF_OUTPUT
 endif
 
+ifdef TRAFFIC_STATS
+	# Verilator 5.050 stops with an internal error (V3Gate.cpp:986) when it merges equal logic of the counters
+	VL_FLAGS += -DTRAFFIC_STATS -fno-dedup
+	CXXFLAGS += -DTRAFFIC_STATS
+endif
 # Use counters of the memories: the variable names the file of the run
 ifdef RAM_STATS
 	VL_FLAGS += -DRAM_STATS

@@ -41,8 +41,12 @@
 #include <unordered_map>
 
 #include <dram_sim.h>
+#ifdef TRAFFIC_STATS
+#include <traffic_stats.h>
+#endif
 #include <vx_hash.h>
 #include <vl_options.h>
+#include <launch_cycles.h>
 #include <util.h>
 
 #ifndef TRACE_START_TIME
@@ -115,6 +119,13 @@ public:
     context_->randReset(VERILATOR_RESET_VALUE);
     context_->randSeed(50);
 
+  #ifndef TRAFFIC_STATS
+    if (auto file = std::getenv("TRAFFIC_STATS"); file && *file) {
+      std::fprintf(stderr, "TRAFFIC_STATS: this simulator was built without traffic counters; build it with TRAFFIC_STATS set\n");
+      std::exit(1);
+    }
+  #endif
+
     // turn off assertion before reset
     context_->assertOn(false);
 
@@ -181,6 +192,9 @@ public:
     // dangling through the model's own destruction.
     delete device_;
     delete context_;
+  #ifdef TRAFFIC_STATS
+    TrafficStats::finish();
+  #endif
   }
 
   void finish_model() {
@@ -209,6 +223,10 @@ public:
   #ifndef NDEBUG
     std::cout << std::dec << timestamp << ": [sim] run()" << std::endl;
   #endif
+  #ifdef TRAFFIC_STATS
+    TrafficStats::begin(TrafficStats::clock());
+  #endif
+    const uint64_t start_time = timestamp;
     // pulse start for one cycle
     device_->start = 1;
     this->tick();
@@ -240,12 +258,21 @@ public:
       if (monitor && monitor->enabled() && monitor->tick(*ram_))
         break;
     }
+  #ifdef TRAFFIC_STATS
+    TrafficStats::end(TrafficStats::clock());
+  #endif
+    LaunchCycles::add((timestamp - start_time) / 2);   // two steps a cycle
     if (cout_drainer) cout_drainer->tick(); // final flush
 
     this->cout_flush();
   }
 
   int dcr_write(uint32_t addr, uint32_t value) {
+  #ifdef TRAFFIC_STATS
+    if (addr == VX_DCR_KMU_STARTUP_ARG0 || addr == VX_DCR_KMU_STARTUP_ARG1) {
+      TrafficStats::arguments(TrafficStats::clock());
+    }
+  #endif
     device_->dcr_req_valid = 1;
     device_->dcr_req_rw    = 1;
     device_->dcr_req_addr  = addr;
@@ -312,6 +339,9 @@ private:
   }
 
   void tick() {
+  #ifdef TRAFFIC_STATS
+    ++TrafficStats::clock();
+  #endif
     device_->clk = 0;
     this->eval();
 

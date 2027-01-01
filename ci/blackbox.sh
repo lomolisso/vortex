@@ -19,7 +19,7 @@ ROOT_DIR=$SCRIPT_DIR/..
 show_usage()
 {
     echo "Vortex BlackBox Test Driver v1.0"
-    echo "Usage: $0 [[--preset=#name] [--clusters=#n] [--cores=#n] [--warps=#n] [--threads=#n] [--l2cache] [--l3cache] [[--driver=#name] [--target=#name] [--app=#app] [--args=#args] [--debug=#level] [--scope] [--vcd] [--saif[=#block][@#start:#stop]] [--ram_stats[=#file]] [--perf=#class] [--vcd_file=#file] [--saif_file=#file] [--log=logfile] [--nohup] [--help]]"
+    echo "Usage: $0 [[--preset=#name] [--clusters=#n] [--cores=#n] [--warps=#n] [--threads=#n] [--l2cache] [--l3cache] [[--driver=#name] [--target=#name] [--app=#app] [--args=#args] [--debug=#level] [--scope] [--vcd] [--saif[=#block][@#start:#stop]] [--ram_stats[=#file]] [--traffic_stats[=#file]] [--perf=#class] [--vcd_file=#file] [--saif_file=#file] [--log=logfile] [--nohup] [--help]]"
 }
 
 show_help()
@@ -32,6 +32,7 @@ show_help()
     echo "--app: any subfolder test under regression, graphics, mpi, opencl, or hip"
     echo "--perf: 0=disable, 1=core, 3=icache, 4=dcache, 5=l2cache, 6=l3cache, 7=mem,"
     echo "        11=tcu, 12=raster, 13=tex, 14=om, 15=rtu, 16=dxa"
+    echo "--traffic_stats: accesses, bytes and rates of every memory level, table by hw/scripts/traffic_stats.py (simx, rtlsim)"
     echo "--saif: activity of one block (instance path from TOP, with all below it; default all) over"
     echo "        cycles start to stop-1 (default the whole run), e.g. --saif=TOP.rtlsim_shim.vortex@2000:4000"
     echo "--ram_stats: use counters of every memory, table by hw/scripts/ram_stats.py (simx and all RTL drivers)"
@@ -64,6 +65,7 @@ DEFAULTS() {
     LOGFILE=run.log
     VCD_FILE=$PWD/trace.vcd
     SAIF_FILE=$PWD/trace.saif
+    TRAFFIC_FILE=
     SAIF_WHAT=
     RAM_STATS=
 }
@@ -87,6 +89,8 @@ parse_args() {
             --scope)    SCOPE=1 ;;
             --vcd)      VCD=1 ;;
             --saif)     SAIF=1 ;;
+            --traffic_stats)   TRAFFIC_FILE=$PWD/traffic_stats.tsv ;;
+            --traffic_stats=*) TRAFFIC_FILE=$(realpath -m "${i#*=}") ;;
             --saif=*)   SAIF=1; SAIF_WHAT=${i#*=} ;;
             --ram_stats)   RAM_STATS=$PWD/ram_stats.tsv ;;
             --ram_stats=*) RAM_STATS=$(realpath -m "${i#*=}") ;;
@@ -245,6 +249,10 @@ main() {
         export RAM_STATS
         rm -f "$RAM_STATS"
     fi
+    if [ -n "$TRAFFIC_FILE" ]; then
+        export TRAFFIC_STATS=$TRAFFIC_FILE
+        rm -f "$TRAFFIC_FILE"
+    fi
     [ $SAIF -eq 1 ] && rm -f "$SAIF_FILE"
 
     [ $TEMPBUILD -eq 1 ] || lock_build_dir
@@ -273,6 +281,9 @@ main() {
     run_app
     status=$?
 
+    if [ $status -eq 0 ] && [ -n "$TRAFFIC_FILE" ]; then
+        python3 "$(sed -n 's/^VORTEX_HOME ?= //p' "$ROOT_DIR/config.mk")/hw/scripts/traffic_stats.py" "$TRAFFIC_FILE" || status=1
+    fi
     if [ $status -eq 0 ] && [ -n "$RAM_STATS" ]; then
         python3 "$(sed -n 's/^VORTEX_HOME ?= //p' "$ROOT_DIR/config.mk")/hw/scripts/ram_stats.py" "$RAM_STATS" || status=1
     fi

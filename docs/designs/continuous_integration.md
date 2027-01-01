@@ -212,7 +212,11 @@ reads the check list from `testcase.py checks` rather than holding a copy.
 SimX is the RTL's timing model, not only a functional oracle. A parity case
 is **not** driver-expanded: the runner executes the same application,
 arguments and configuration on both drivers as two legs of one case, and
-compares the runtime's final `PERF: instrs=…, cycles=…` line.
+compares the instructions of the runtime's final `PERF: instrs=…` line and the
+cycles of the simulator's `PERF: launches=…, busy cycles=…` line: the time from
+each launch until the GPU is idle again, added over the launches. (The `cycles=`
+of the first line is the largest counter of any SM, and an idle SM's counter
+stands still, so it misses launches that ran on another SM.)
 
 - **Instructions must match exactly.** Both drivers are deterministic
   ISA-level executions, so any difference is functional divergence.

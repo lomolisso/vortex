@@ -8,7 +8,7 @@ TESTS := \
     arith printf diverge sort fence cache_order                       \
     vecadd vecadd_v1 sgemm sgemmx sgemm_v1 conv3 relu sgemv           \
     sgemm2 sgemm2_v1 madmax stencil3d raycast bfs jacobi pathfinder   \
-    softmax fp_flags fcsr_order fpu_rate half_cvt switch_join         \
+    softmax fp_flags fcsr_order fpu_rate half_cvt switch_join issue_rate \
     sgemm2_dxa sgemm2_dxa_mcast                                       \
     dxa_copy dxa_copy_mcast dxa_kmajor_check lmem_amo_dma lmem_lrsc_dma \
     lmem_fairness warp_fair                                           \
@@ -24,7 +24,7 @@ TESTS += cta_gang cluster_rank cluster_sync dlmem_local \
          dlmem_store dlmem_load dlmem_atomic dlmem_stress lmem_bar_order \
          dlmem_amo_order mbar_local mbar_wait mbar_remote \
          dxa_mbar dxa_load dxa_store dxa_bulk_mix dxa_rate dxa_crowd dxa_tmap dlmem_dxa dlmem_st_async dlmem_bulk atomic_fp mbar_ops cp_async \
-         mbar_init_fence
+         mbar_init_fence traffic code_miss
 endif
 
 # --- common exclude list ---------------------------------------------

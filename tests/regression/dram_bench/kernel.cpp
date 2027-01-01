@@ -25,6 +25,9 @@ static void chase(kernel_arg_t* arg) {
   uint64_t p = arg->list_addr;
   uint32_t n = arg->count;
   for (uint32_t pass = 0; pass < arg->passes; ++pass) {
+    // the second pass finds the lines in the L2 only, the third in the L1
+    if (pass == 1)
+      vx_l1_inval();
     for (uint32_t i = 0; i < n; ++i) {
       uint64_t t0 = vx_rdcycle();
       p = consume(ld(p));

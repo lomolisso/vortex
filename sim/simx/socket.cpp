@@ -43,6 +43,7 @@
 #include "dlmem/dlmem_ingress.h"
 #include "sm_port.h"
 #include "sm2sm_port.h"
+#include "traffic_taps.h"
 
 using namespace vortex;
 
@@ -356,6 +357,9 @@ public:
         l2.srcs.push_back({&shared_arb_->ReqOut.at(0), &shared_arb_->RspIn.at(0)});
     }
   #endif
+    if (TrafficStats::on()) {
+      this->count_traffic(name);
+    }
 
     // Each core's endpoints: the egress takes the load/store switches' remote
     // legs and reports completions to the core's access tracker, the ingress
@@ -580,6 +584,21 @@ public:
 #endif
 
 private:
+  // At the L1 and at the TMA engine, whichever port takes their requests, and
+  // where the SM's port on the network between the SMs takes its messages.
+  void count_traffic(const std::string& name) {
+    for (uint32_t i = 0; i < cores_.size(); ++i) {
+      const std::string place = name + "-core" + std::to_string(i);
+      auto& send = sm2sm_send_.at(i)->ReqIn;
+      traffic::tap_line(cores_.at(i)->dcache_req_out.at(0), "sm_port", "l1", place, sm_port_has_more);
+      traffic::tap(send.at(Sm2SmSend::CORE), "sm2sm", "request", place);
+    #ifdef VX_CFG_EXT_DXA_ENABLE
+      traffic::tap_line(dxa_core_->gmem_req_out.at(i), "sm_port", "tma", place, sm_port_has_more);
+      traffic::tap(send.at(Sm2SmSend::ENGINE), "sm2sm", "tma", place);
+    #endif
+    }
+  }
+
   Socket*                 simobject_;
   std::vector<Core::Ptr>  cores_;
   ExecDomain              domain_;

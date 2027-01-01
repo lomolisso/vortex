@@ -589,5 +589,15 @@ void DramSim::print_perf(const DramSim* const* systems, uint32_t count) {
   }
   if (several)
     print("dram-last-launch", false);
+  // for the comparison with the traffic counters, which name the channel by the address
+  if (std::getenv("TRAFFIC_STATS") != nullptr) {
+    for (uint32_t i = 0, channel = 0; i < count; ++i) {
+      for (uint32_t c = 0; c < systems[i]->impl_->num_channels(); ++c, ++channel) {
+        auto s = systems[i]->impl_->total(c);
+        fprintf(stdout, "PERF: dram-channel %u rd_bytes=%lu wr_bytes=%lu\n", channel,
+                (unsigned long)s.rd_bytes, (unsigned long)s.wr_bytes);
+      }
+    }
+  }
   print("dram", true);
 }

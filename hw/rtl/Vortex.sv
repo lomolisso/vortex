@@ -216,6 +216,43 @@ module Vortex import VX_gpu_pkg::*, VX_trace_pkg::*, VX_tlb_pkg::*; (
         .mem_bus_if     (mem_bus_if)
     );
 
+`ifdef TRAFFIC_STATS
+`ifndef VX_CFG_NOC_XBAR_ENABLE  // the slices count their own (VX_ltc)
+    for (genvar i = 0; i < L3_NUM_REQS; ++i) begin : g_traffic_l2
+        VX_traffic_line #(
+            .LEVEL      ("l2"),
+            .CLIENT     ((i < `VX_CFG_NUM_CLUSTERS * L2_MEM_PORTS) ? "sm" : "walker"),
+            .PLACE      ((i < `VX_CFG_NUM_CLUSTERS * L2_MEM_PORTS) ? `SFORMATF(("cluster%0d-port%0d", i / L2_MEM_PORTS, i % L2_MEM_PORTS)) : "walker"),
+            .DATA_SIZE  (L2_SECTOR_SIZE)
+        ) traffic (
+            .clk    (clk),
+            .reset  (reset),
+            .fire   (per_cluster_mem_bus_if[i].req_valid && per_cluster_mem_bus_if[i].req_ready),
+            .rw     (per_cluster_mem_bus_if[i].req_data.rw),
+            .addr   (64'(per_cluster_mem_bus_if[i].req_data.addr)),
+            .byteen (per_cluster_mem_bus_if[i].req_data.byteen),
+            .attr   (per_cluster_mem_bus_if[i].req_data.attr)
+        );
+    end
+`endif
+    for (genvar i = 0; i < L3_MEM_PORTS; ++i) begin : g_traffic_dram
+        VX_traffic_line #(
+            .LEVEL      ("dram"),
+            .CLIENT     ("l2"),
+            .PLACE      (`SFORMATF(("channel%0d", i))),
+            .DATA_SIZE  (L3_SECTOR_SIZE)
+        ) traffic (
+            .clk    (clk),
+            .reset  (reset),
+            .fire   (mem_bus_if[i].req_valid && mem_bus_if[i].req_ready),
+            .rw     (mem_bus_if[i].req_data.rw),
+            .addr   (64'(mem_bus_if[i].req_data.addr)),
+            .byteen (mem_bus_if[i].req_data.byteen),
+            .attr   ('0)
+        );
+    end
+`endif
+
     for (genvar i = 0; i < L3_MEM_PORTS; ++i) begin : g_mem_bus_if
         assign mem_req_valid[i]  = mem_bus_if[i].req_valid;
         assign mem_req_rw[i]     = mem_bus_if[i].req_data.rw;

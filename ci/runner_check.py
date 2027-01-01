@@ -10,7 +10,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testcase as tc  # noqa: E402
 import test_runner  # noqa: E402
 
-PERF = "echo 'PERF: instrs=10, cycles=20, IPC=0.500'; "
+PERF = ("echo 'PERF: instrs=10, cycles=20, IPC=0.500'; "
+        "echo 'PERF: launches=2, busy cycles=30, each: 20 10'; ")
 RUNS = [
     ("no error, exit 0", "echo 'PASSED!'", True),
     ("exit 1 without a word", "exit 1", False),

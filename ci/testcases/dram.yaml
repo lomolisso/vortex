@@ -1,7 +1,7 @@
 # Global memory: DramSim (Ramulator 2.1 HBM3 as on the H100, or the HBM2 model), its per-channel ports in every simulator, and the
 # dram_bench microbenchmarks. The H100 model is the default; the shapes set
 # its memory-side counts; compute stays one core. Every shape enables the
-# L2, so the chase's L2-hit pass is a real L2 hit.
+# L2, and the chase empties the L1 before its second pass, so that pass is a real L2 hit.
 #   h8:  2 partitions x 2 LTCs x 2 slices = 8 channels, 4 SMs (micro memory)
 #   h16: 2 x 2 x 4 = 16 channels, 16 SMs (nano)
 #   h4:  1 x 2 x 2 = 4 channels, 4 SMs
@@ -12,8 +12,8 @@ defaults:
             third_party/ramulator, hw/rtl/libs/VX_mem_bank_adapter.sv, sim/rtlsim, sim/xrtsim, sim/simx/mem,
             tests/regression/dram_bench, VX_config.toml]
 tests:
-  # Dependent chase over cold lines, then the same chain again from the L2:
-  # median, p10 and p90 of both and the miss-over-hit offset (H100REF line next to
+  # Dependent chase over cold lines, then the same chain again from the L2 and from the L1:
+  # median, p10 and p90 of each and the miss-over-hit offset (H100REF line next to
   # the H100's 242 of 17 §3).
   - id: chase-h8
     app: dram_bench
@@ -109,11 +109,12 @@ tests:
   # into channel 0 alone (its queue fills: backpressure) and then over every
   # channel, and the simulator's "PERF: dram" totals must show responses out of
   # request order, refused sends and, on xrtsim, one AXI B per DRAM write.
+  # 64 lines x 512 threads = 32 Ki lines (4 MiB) per placement.
   - id: stream-mix4-h8
     via: script
     driver: simx
     configs: *h8
-    env: {DRIVER: simx, ARGS: "stream -w 4 -c both -n 512", NEED: "ooo_rsps bp_stalls"}
+    env: {DRIVER: simx, ARGS: "stream -w 4 -c both -n 64", NEED: "ooo_rsps bp_stalls"}
     run: &counters_run |
       set -u
       tmp=$(mktemp -d)
@@ -143,14 +144,14 @@ tests:
     via: script
     driver: rtlsim
     configs: *h8
-    env: {DRIVER: rtlsim, ARGS: "stream -w 4 -c both -n 512", NEED: "ooo_rsps bp_stalls"}
+    env: {DRIVER: rtlsim, ARGS: "stream -w 4 -c both -n 64", NEED: "ooo_rsps bp_stalls"}
     run: *counters_run
   - id: xrt-stream-mix-h4
     via: script
     driver: xrt
     tier: full
     configs: "-DVX_CFG_DRAM_MODEL=H100 -DVX_CFG_GPCS_PER_PARTITION=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_L3_ENABLE"
-    env: {DRIVER: xrt, ARGS: "stream -w 4 -c both -n 512", NEED: "ooo_rsps bp_stalls wr_rsps", WR_EQ: "1"}
+    env: {DRIVER: xrt, ARGS: "stream -w 4 -c both -n 64", NEED: "ooo_rsps bp_stalls wr_rsps", WR_EQ: "1"}
     run: *counters_run
 
   # SimX against the RTL on the new per-channel paths (XLEN 64: the H100 model).
@@ -165,7 +166,7 @@ tests:
     app: dram_bench
     configs: *h8
     shape: {l2cache: true}
-    args: "stream -w 4 -c both -n 512"
+    args: "stream -w 4 -c both -n 64"
   # The same shape with the L2 address hash, in both models: the chase, one
   # channel's lines found through the hash, a kernel whose stride puts every
   # access on a few channels without it (lbm) and one with a regular stride.

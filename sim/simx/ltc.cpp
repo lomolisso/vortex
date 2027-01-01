@@ -16,6 +16,7 @@
 #include "hier_table.h"
 #ifdef VX_CFG_NOC_XBAR_ENABLE
 #include "l2_slice_unit.h"
+#include "traffic_taps.h"
 #endif
 
 using namespace vortex;
@@ -38,6 +39,10 @@ Ltc::Ltc(const SimContext& ctx, const char* name, uint32_t partition_id, uint32_
     slices_.push_back(L2SliceUnit::Create(sname, partition_id, s, credits));
     slices_.back()->HubReqOut.bind(&hub_req_out.at(i));
     hub_rsp_in.at(i).bind(&slices_.back()->HubRspIn);
+    if (TrafficStats::on()) {
+      traffic::tap_packets(slices_.back()->ReqIn, "l2", "sm", "partition" + std::to_string(partition_id) + "-slice" + std::to_string(s),
+                           partition_id * (VX_CFG_NUM_SLICES / VX_CFG_NUM_PARTITIONS) + s);
+    }
   }
 }
 

@@ -17,7 +17,9 @@
 #include "scheduler.h"
 #include "hash_place.h"
 #include "ram_stats.h"
+#include <launch_cycles.h>
 #include <VX_types.h>
+#include "traffic_taps.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -276,10 +278,34 @@ ProcessorImpl::ProcessorImpl()
     memsim_->mem_rsp_out.at(i).bind(&l3cache_->mem_rsp_in.at(i));
   }
 
+#ifndef VX_CFG_NOC_XBAR_ENABLE   // the slices count their own (ltc.cpp)
+  if (TrafficStats::on()) {
+    shadow_tags_ = std::make_unique<ShadowTags>();
+    for (uint32_t k = 0; k < l3cache_->core_req_in.size(); ++k) {
+      const bool sm = k < VX_CFG_NUM_CLUSTERS * VX_CFG_L2_MEM_PORTS;
+      const uint32_t gpc = k / VX_CFG_L2_MEM_PORTS, port = k % VX_CFG_L2_MEM_PORTS;
+      const uint32_t unit = TrafficStats::open("l2", sm ? "sm" : "walker",
+                                               sm ? "cluster" + std::to_string(gpc) + "-port" + std::to_string(port) : "walker");
+      // the page walker belongs to no partition
+      const int partition = sm ? int(k / VX_CFG_L2_MEM_PORTS / VX_CFG_GPCS_PER_PARTITION) : -1;
+      l3cache_->core_req_in.at(k).tx_callback([this, unit, partition](const MemReq& req, uint64_t cycle) {
+        uint32_t bytes = traffic::add_block(unit, cycle, req);
+        if (partition >= 0) {
+          shadow_tags_->access(partition, req.addr, bytes, traffic::class_of(req.op, req.flags));
+        }
+      });
+    }
+  }
+#endif
+
   // set up memory profiling
+  const bool traffic_on = TrafficStats::on();
   for (uint32_t i = 0; i < VX_CFG_L3_MEM_PORTS; ++i) {
-    memsim_->mem_req_in.at(i).tx_callback([&](const MemReq& req, uint64_t cycle){
-      __unused (cycle);
+    const uint32_t unit = traffic_on ? TrafficStats::open("dram", "l2", "channel" + std::to_string(i)) : 0;
+    memsim_->mem_req_in.at(i).tx_callback([this, traffic_on, unit](const MemReq& req, uint64_t cycle){
+      if (traffic_on) {
+        traffic::add_block(unit, cycle, req);
+      }
       perf_mem_reads_  += !req.is_write();
       perf_mem_writes_ += req.is_write();
       perf_mem_pending_reads_ += !req.is_write();
@@ -310,6 +336,7 @@ ProcessorImpl::~ProcessorImpl() {
   RamStats::finish();
   printf("PERF: cache write-back after the launches: %lu cycles, not in the cycles above\n", flush_cycles_);
   SimPlatform::instance().finalize();
+  TrafficStats::finish();
 }
 
 void ProcessorImpl::attach_ram(RAM* ram) {
@@ -391,6 +418,8 @@ void ProcessorImpl::flush_caches() {
 }
 
 int ProcessorImpl::run() {
+  const uint64_t start = SimPlatform::instance().cycles();
+  TrafficStats::begin(SimPlatform::instance().cycles());
   kmu_->start();
   this->forward_delegated_launch();
 
@@ -417,6 +446,15 @@ int ProcessorImpl::run() {
     done = (!any_running || faulted) && this->fabric_idle();
     perf_mem_latency_ += perf_mem_pending_reads_;
   } while (!done);
+  if (shadow_tags_) {
+    auto parts = shadow_tags_->take();
+    for (uint32_t p = 0; p < parts.size(); ++p) {
+      auto& t = parts[p];
+      TrafficStats::row("shadow", p, {t.reads, t.bytes, t.hits, t.hit_bytes, t.ro_hits, t.ro_bytes, t.written_hits, t.written_bytes});
+    }
+  }
+  TrafficStats::end(SimPlatform::instance().cycles());
+  LaunchCycles::add(SimPlatform::instance().cycles() - start);
 
   int exitcode = 0;
   for (auto& cluster : clusters_) {
@@ -455,6 +493,7 @@ void ProcessorImpl::reset() {
 bool ProcessorImpl::cycle() {
   // The first call starts the launch, as run() does.
   if (!is_cycle_initialized_) {
+    TrafficStats::begin(SimPlatform::instance().cycles());
     kmu_->start();
     this->forward_delegated_launch();
     is_cycle_initialized_ = true;

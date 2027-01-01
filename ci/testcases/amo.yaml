@@ -314,6 +314,13 @@ tests:
     shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
     args: "-tcas-global -tcas_ladder"
     touches: *org_amo_gl_touches
+  - id: model_parity-org-amo-cas-global-2sm
+    check: model_parity
+    app: amo
+    configs: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE"
+    shape: {cores: 2, warps: 4, threads: 32, l2cache: true}
+    args: "-tcas-global"
+    touches: *org_amo_gl_touches
   - id: org-amo-lrsc-aqrl
     via: blackbox
     drivers: [simx, rtlsim]

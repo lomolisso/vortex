@@ -101,10 +101,14 @@ while read -r checksum path extra; do
   fi
   tmp="$output.tmp"
   rm -f "$tmp"
-  echo "Downloading $path"
-  if [[ "$path" == source/* ]]; then
+  # VORTEX_DOWNLOADS: a folder with files fetched before, for machines without a network.
+  if [[ -n "${VORTEX_DOWNLOADS:-}" && -f "$VORTEX_DOWNLOADS/asap7/$path" ]]; then
+    cp "$VORTEX_DOWNLOADS/asap7/$path" "$tmp"
+  elif [[ "$path" == source/* ]]; then
+    echo "Downloading $path"
     fetch "${source_repository}/raw/${source_commit}/${path#source/}" "$tmp"
   else
+    echo "Downloading $path"
     fetch "${repository}/raw/${commit}/${path}" "$tmp"
   fi
   echo "$checksum  $tmp" | sha256sum --check --status || {

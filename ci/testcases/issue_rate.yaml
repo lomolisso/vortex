@@ -1,0 +1,22 @@
+# The design issues one instruction per cycle and issue slice. The test sends each slice's warps
+# (16 of them) through independent instructions of one unit, for the ALU, the FPU, and loads and
+# stores of shared memory, and fails when a slice stays below 95 % of that rate. Shared memory
+# moves one row per cycle for the SM, so four slices share it. `one` runs the warps of a single
+# slice, which shows the way from issue to the unit; `all` runs all four, which adds the front end
+# that they share.
+category: issue_rate
+defaults:
+  xlen: [64]
+  tier: full
+  via: blackbox
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=64"
+  touches: [hw/rtl/core, hw/rtl/fpu, hw/rtl/mem, sim/simx, VX_config.toml, tests/regression/issue_rate]
+tests:
+- id: issue_rate-one
+  app: issue_rate
+  args: "-s 1"
+  drivers: [simx, rtlsim]
+- id: issue_rate-all
+  app: issue_rate
+  args: "-s 4"
+  drivers: [simx, rtlsim]

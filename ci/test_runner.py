@@ -13,7 +13,8 @@ its failure is expected and does not fail CI (and an unexpected pass shows as
 XPASS). Use it only for triaged, documented breakage.
 
 A `check: model_parity` case runs the same app/args/configs on simx and rtlsim
-and compares the runtime's final `PERF: instrs=…, cycles=…` summary: retired
+and compares the runtime's final `PERF: instrs=…` summary and the simulator's busy
+cycles over all launches: retired
 instructions must match exactly (both are deterministic ISA-level executions,
 so any delta is functional divergence) and cycles must agree within the case's
 `tolerance` (SimX is the timing model of the RTL, not just a functional oracle).
@@ -27,8 +28,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testcase as tc  # noqa: E402
 
 # The device-level summary vx_device_dump_perf always prints (per-core lines
-# have a `coreN:` prefix and don't match). cycles is max across cores.
-_PERF_RE = re.compile(r"^PERF: instrs=(\d+), cycles=(\d+), IPC=", re.M)
+# have a `coreN:` prefix and don't match). Its cycles are the largest counter of
+# any SM, which stands still while that SM is idle: with several launches on
+# several SMs it depends on where each launch ran, so the parity check takes the
+# simulators' own busy time per launch.
+_PERF_RE = re.compile(r"^PERF: instrs=(\d+), cycles=\d+, IPC=", re.M)
+_BUSY_RE = re.compile(r"^PERF: launches=\d+, busy cycles=(\d+), each:([ \d]*)$", re.M)
 
 
 def _run(argv, env, name):
@@ -42,24 +47,33 @@ def _run(argv, env, name):
 
 
 def _run_one(case, xlen, driver):
-    """One parity leg: run under `driver`, return (instrs, cycles)."""
+    """One parity leg: run under `driver`, return (instrs, cycles, cycles of each launch)."""
     argv, env = case.run_command(xlen, driver=driver)
     out = _run(argv, env, "{} [{}]".format(case.id, driver))
     perf = _PERF_RE.findall(out)
     assert perf, "{} [{}]: no 'PERF: instrs=…, cycles=…' summary in output " \
                  "(app must call vx_device_dump_perf)".format(case.id, driver)
-    instrs, cycles = perf[-1]
-    return int(instrs), int(cycles)
+    busy = _BUSY_RE.findall(out)
+    assert busy, "{} [{}]: no 'PERF: launches=…, busy cycles=…' line of the " \
+                 "simulator".format(case.id, driver)
+    cycles, each = busy[-1]
+    return int(perf[-1]), int(cycles), [int(c) for c in each.split()]
 
 
 def _model_parity(case, xlen):
-    simx_instrs, simx_cycles = _run_one(case, xlen, "simx")
-    rtl_instrs, rtl_cycles = _run_one(case, xlen, "rtlsim")
+    simx_instrs, simx_cycles, simx_each = _run_one(case, xlen, "simx")
+    rtl_instrs, rtl_cycles, rtl_each = _run_one(case, xlen, "rtlsim")
     gap = abs(rtl_cycles - simx_cycles) / float(rtl_cycles)
     print("PARITY: {}: instrs simx={} rtlsim={}, cycles simx={} rtlsim={}, "
           "gap={:.2%} (tolerance {:.0%})".format(
               case.id, simx_instrs, rtl_instrs, simx_cycles, rtl_cycles,
               gap, case.tolerance))
+    # Launches of opposite sign cancel in the sum, so their gaps are shown.
+    if len(rtl_each) > 1 and len(rtl_each) == len(simx_each):
+        print("PARITY: {}: SimX against rtlsim per launch: {}".format(case.id, " ".join(
+            "{:+.1%}".format((s - r) / float(r)) for s, r in zip(simx_each, rtl_each))))
+    assert len(simx_each) == len(rtl_each), "{}: {} launches on simx, {} on rtlsim".format(
+        case.id, len(simx_each), len(rtl_each))
     assert simx_instrs == rtl_instrs, \
         "{}: retired-instruction mismatch (simx={}, rtlsim={}) — functional " \
         "divergence, not a timing gap".format(case.id, simx_instrs, rtl_instrs)

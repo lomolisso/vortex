@@ -227,11 +227,17 @@ cupbop() {
     fi
 
 
-    echo "downloading cupbop binaries..."
+    # VORTEX_DOWNLOADS: a folder with files fetched before, for machines without a network.
     CUPBOP_URL="https://www.dropbox.com/scl/fi/qxiofb0ejfxoog9m7tmae/cupbop.zip?rlkey=kcboy03c08xcn6yizd4nv8h88&st=7yuqftef&dl=1"
-
-    wget -O cupbop.zip "${CUPBOP_URL}" || curl -L -o cupbop.zip "${CUPBOP_URL}"
-    unzip -o cupbop.zip -d tests/
+    CUPBOP_SHA256=51459caf0881cf9424aa8fc72770840934ae521109dd69c07c883384ae739b7b
+    if [ -f "${VORTEX_DOWNLOADS:-}/cupbop.zip" ]; then
+        cp "$VORTEX_DOWNLOADS/cupbop.zip" cupbop.zip
+    else
+        echo "downloading cupbop binaries..."
+        wget -O cupbop.zip "${CUPBOP_URL}" || curl -L -o cupbop.zip "${CUPBOP_URL}"
+    fi
+    echo "$CUPBOP_SHA256  cupbop.zip" | sha256sum --check
+    python3 -m zipfile -e cupbop.zip tests/
     rm cupbop.zip
 
     echo "building simx runtime..."

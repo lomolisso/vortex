@@ -1049,6 +1049,69 @@ module VX_socket import VX_gpu_pkg::*, VX_tlb_pkg::*;
         assign dxa_acc_tag[c]   = (SOCKET_MEM_TAG_WIDTH-UUID_WIDTH)'(tma_acc_tag);
     `endif
         `UNUSED_VAR ({tma_acc_valid, tma_acc_amo, tma_acc_tag})
+
+    `ifdef TRAFFIC_STATS
+        // At the L1 and at the TMA engine, whichever port takes their requests.
+        VX_traffic_line #(
+            .LEVEL     ("sm_port"),
+            .CLIENT    ("l1"),
+            .PLACE     (`SFORMATF(("%s-core%0d", INSTANCE_ID, c))),
+            .DATA_SIZE (SM_PORT_LINE_SIZE)
+        ) traffic_l1 (
+            .clk    (clk),
+            .reset  (reset),
+            .fire   (per_core_dcache_bus_if[c].req_valid && per_core_dcache_bus_if[c].req_ready),
+            .rw     (per_core_dcache_bus_if[c].req_data.rw),
+            .addr   (64'(per_core_dcache_bus_if[c].req_data.addr)),
+            .byteen (per_core_dcache_bus_if[c].req_data.byteen),
+            .attr   (per_core_dcache_bus_if[c].req_data.attr)
+        );
+        // The SM's messages to other SMs, as its port on that network takes them.
+        VX_dlmem_pkg::dlmem_req_pkt_t dsm_req;
+        assign dsm_req = per_core_dlmem_req_out_if[c].data;
+        `UNUSED_VAR (dsm_req)
+        VX_traffic_bytes #(
+            .LEVEL  ("sm2sm"),
+            .CLIENT ("request"),
+            .PLACE  (`SFORMATF(("%s-core%0d", INSTANCE_ID, c)))
+        ) traffic_dsm (
+            .clk   (clk),
+            .reset (reset),
+            .fire  (per_core_dlmem_req_out_if[c].valid && per_core_dlmem_req_out_if[c].ready),
+            .cls   ((dsm_req.op == VX_dlmem_pkg::DLMEM_OP_LD) ? 2'd0 : (dsm_req.op == VX_dlmem_pkg::DLMEM_OP_AMO) ? 2'd2 : 2'd1),
+            .bytes ($countones(dsm_req.byteen))
+        );
+    `ifdef VX_CFG_EXT_DXA_ENABLE
+        VX_traffic_line #(
+            .LEVEL     ("sm_port"),
+            .CLIENT    ("tma"),
+            .PLACE     (`SFORMATF(("%s-core%0d", INSTANCE_ID, c))),
+            .DATA_SIZE (SM_PORT_LINE_SIZE)
+        ) traffic_tma (
+            .clk    (clk),
+            .reset  (reset),
+            .fire   (sm_dxa_gmem_bus_if[c].req_valid && sm_dxa_gmem_bus_if[c].req_ready),
+            .rw     (sm_dxa_gmem_bus_if[c].req_data.rw),
+            .addr   (64'(sm_dxa_gmem_bus_if[c].req_data.addr)),
+            .byteen (sm_dxa_gmem_bus_if[c].req_data.byteen),
+            .attr   (sm_dxa_gmem_bus_if[c].req_data.attr)
+        );
+        VX_dlmem_pkg::dlmem_line_pkt_t dsm_line;
+        assign dsm_line = dxa_row_if[c].data;
+        `UNUSED_VAR (dsm_line)
+        VX_traffic_bytes #(
+            .LEVEL  ("sm2sm"),
+            .CLIENT ("tma"),
+            .PLACE  (`SFORMATF(("%s-core%0d", INSTANCE_ID, c)))
+        ) traffic_dsm_line (
+            .clk   (clk),
+            .reset (reset),
+            .fire  (dxa_row_if[c].valid && dxa_row_if[c].ready),
+            .cls   (dsm_line.is_amo ? 2'd2 : 2'd1),
+            .bytes ($countones(dsm_line.byteen))
+        );
+    `endif
+    `endif
     end
 
     // Generate all cores

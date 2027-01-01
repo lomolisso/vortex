@@ -104,31 +104,30 @@ private:
 
 // Register stages of the SM L1 path outside the wavefront stage; with the
 // wavefronts and the bank read they make the load-to-use time of a hit.
-// L1_CORE_PRE_STAGES: the load's issue to its request leaving the LSU.
-// L1_CORE_POST_STAGES: its response at the LSU to the dependent issue.
+// L1_CORE_STAGES: the load's issue to its request leaving the LSU, and its
+// response at the LSU to the dependent issue; the same as for shared memory.
 // L1_HIT_STAGES: the request leaving the LSU to its hit response there.
 // L1_MISS_STAGES: the request leaving the LSU to the L1's memory request,
 // plus the L1's memory response to the response at the LSU.
 // OPC_ROUTE_STAGES: the operand collectors' routing stage when there is more
 // than one collector (VX_gpu_pkg OPC_ROUTE_STAGES).
 constexpr uint32_t OPC_ROUTE_STAGES    = (VX_CFG_NUM_OPCS > 1) ? 1 : 0;
-constexpr uint32_t L1_CORE_PRE_STAGES  = 7 + OPC_ROUTE_STAGES;   // issue 2, operand collect 2 (+ routing), dispatch to the LSU's request 3
-constexpr uint32_t L1_CORE_POST_STAGES = 3;   // the LSU's response to the commit 3, the dependent issue there
+constexpr uint32_t L1_CORE_STAGES      = 12 + OPC_ROUTE_STAGES;   // as VX_gpu_pkg LMEM_CORE_STAGES
 // Stages outside the wavefront stage (as VX_gpu_pkg).
+constexpr uint32_t L1_XLATE_STAGES     = 1;   // the DLMEM address translation, crossed by global loads too
 constexpr uint32_t L1_SWITCH_STAGES    = 2;
 constexpr uint32_t L1_IN_STAGES        = 1;
-constexpr uint32_t L1_TAG_STAGES       = 2;
+constexpr uint32_t L1_TAG_STAGES       = 1;   // read and compare; L1_IN_STAGES addresses the read
 constexpr uint32_t L1_COMMIT_STAGES    = 1;
 constexpr uint32_t L1_BANK_STAGES      = 1;
 constexpr uint32_t L1_ARRAY_RSP_STAGES = 1;
 constexpr uint32_t L1_RSP_STAGES       = 1;
 constexpr uint32_t L1_MISS_OUT_STAGES  = 2;   // MSHR allocate, egress register
 constexpr uint32_t L1_FILL_STAGES      = 1;
-constexpr uint32_t L1_HIT_STAGES       = L1_SWITCH_STAGES + L1_IN_STAGES + L1_TAG_STAGES + L1_COMMIT_STAGES
+constexpr uint32_t L1_HIT_STAGES       = L1_XLATE_STAGES + L1_SWITCH_STAGES + L1_IN_STAGES + L1_TAG_STAGES + L1_COMMIT_STAGES
                                        + L1_RSP_STAGES;
-constexpr uint32_t L1_MISS_STAGES      = L1_SWITCH_STAGES + L1_IN_STAGES + L1_TAG_STAGES + L1_MISS_OUT_STAGES
+constexpr uint32_t L1_MISS_STAGES      = L1_XLATE_STAGES + L1_SWITCH_STAGES + L1_IN_STAGES + L1_TAG_STAGES + L1_MISS_OUT_STAGES
                                        + L1_FILL_STAGES + 2 * L1_BANK_STAGES + L1_ARRAY_RSP_STAGES + L1_RSP_STAGES;
-constexpr uint32_t L1_CORE_STAGES        = L1_CORE_PRE_STAGES + L1_CORE_POST_STAGES;
 constexpr uint32_t L1_PIPE_OVERHEAD      = L1_CORE_STAGES + L1_HIT_STAGES;
 constexpr uint32_t L1_MISS_PIPE_OVERHEAD = L1_CORE_STAGES + L1_MISS_STAGES;
 

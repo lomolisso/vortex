@@ -158,10 +158,10 @@ uint64_t whole_chunks(uint64_t bytes) { return (bytes + CHUNK - 1) / CHUNK * CHU
 vx_dram_loc_t loc_of(uint64_t addr) { return vx_dram_map(local_line(addr), &g_geom); }
 
 int run_chase(kernel_arg_t& arg) {
-  uint32_t n = count ? count : 256;
+  uint32_t n = count ? (count + 1) & ~1u : 256;  // even: the chain's end behind the latencies is 8 bytes wide
   arg.count = n;
-  arg.passes = 2;
-  // one node per DRAM line, visited in a random cycle; the span exceeds the L1 and fits the L2
+  arg.passes = 3;  // cold, from the L2 (the kernel empties the L1), from the L1
+  // one node per DRAM line, visited in a random cycle
   Buf b = alloc(n * LINE, LINE);
   std::vector<uint32_t> perm(n);
   for (uint32_t i = 0; i < n; ++i) perm[i] = i;
@@ -171,17 +171,19 @@ int run_chase(kernel_arg_t& arg) {
   for (uint32_t i = 0; i < n; ++i)
     data[perm[i] * LINE / 8] = b.addr + perm[(i + 1) % n] * LINE;
   upload(b, data);
-  Buf out = alloc(4ull * 2 * n + 8, 64);
+  const uint64_t lat_bytes = 4ull * arg.passes * n;
+  Buf out = alloc(lat_bytes + 8, 64);
   arg.list_addr = b.addr + perm[0] * LINE;
   arg.out_addr = out.addr;
-  auto ev = launch(arg, 1, 1, 4 * 2 * n);
-  auto res = download(out, 4ull * 2 * n + 8, ev);
+  auto ev = launch(arg, 1, 1, lat_bytes);
+  auto res = download(out, lat_bytes + 8, ev);
   vx_event_release(ev);
   auto lat = reinterpret_cast<const uint32_t*>(res.data());
-  std::vector<uint32_t> miss(lat, lat + n), hit(lat + n, lat + 2 * n);
+  std::vector<uint32_t> miss(lat, lat + n), hit(lat + n, lat + 2 * n), l1(lat + 2 * n, lat + 3 * n);
   uint64_t end = res.back();
   printf("PERF: chase dram_miss median=%u p10=%u p90=%u\n", pct(miss, 50), pct(miss, 10), pct(miss, 90));
   printf("PERF: chase l2_hit median=%u p10=%u p90=%u\n", pct(hit, 50), pct(hit, 10), pct(hit, 90));
+  printf("PERF: chase l1_hit median=%u p10=%u p90=%u\n", pct(l1, 50), pct(l1, 10), pct(l1, 90));
   printf("PERF: chase offset=%d (DRAM miss over L2 hit, SM cycles)\n", int(pct(miss, 50)) - int(pct(hit, 50)));
 #ifdef VX_CFG_DRAM_MODEL_H100
   // 17 §3 DR-03: reference data for task G, not a target.
