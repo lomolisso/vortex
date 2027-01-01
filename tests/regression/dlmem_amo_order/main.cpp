@@ -16,6 +16,9 @@
 //            local and remote lanes, lr.d.aq/sc.d.rl and a global amoadd.d.aqrl
 //            for N rounds; every counter is checked
 //   -n N     producer rounds (default 2000)
+//   -l N     launches that share the rounds equally (default 1): blocks that only
+//            wait do so for a whole launch, and the RTL stops a warp that waits
+//            200,000 cycles
 //   -f       control: vx_fence() and a plain amoswap.d instead of .rl
 //   -F       rank 3 floods rank 1 with window stores and rank 1 hammers its
 //            own banks with atomics
@@ -50,6 +53,7 @@ constexpr uint32_t kTileElems = 1024;
 const char* kernel_file = "kernel.vxbin";
 uint32_t mode    = MODE_MP;
 uint32_t iters   = 2000;
+uint32_t launches = 1;
 uint32_t fence   = 0;
 uint32_t flood   = 0;
 uint32_t dxa     = 0;
@@ -67,7 +71,7 @@ bool     requested = false;
   } while (0)
 
 void usage() {
-  std::printf("Usage: [-m mp|mpaq|lat|wide] [-n rounds] [-f] [-F] [-D] [-B] [-v] [-h]\n");
+  std::printf("Usage: [-m mp|mpaq|lat|wide] [-n rounds] [-l launches] [-f] [-F] [-D] [-B] [-v] [-h]\n");
 }
 
 uint32_t parse_count(const char* s) {
@@ -84,7 +88,7 @@ uint32_t parse_count(const char* s) {
 void parse_args(int argc, char** argv) {
   requested = (argc > 1);
   int c;
-  while ((c = getopt(argc, argv, "m:n:fFDBvh")) != -1) {
+  while ((c = getopt(argc, argv, "m:n:l:fFDBvh")) != -1) {
     switch (c) {
       case 'm':
         if (!std::strcmp(optarg, "mp")) {
@@ -101,6 +105,7 @@ void parse_args(int argc, char** argv) {
         }
         break;
       case 'n': iters   = parse_count(optarg); break;
+      case 'l': launches = parse_count(optarg); break;
       case 'f': fence   = 1;                   break;
       case 'F': flood   = 1;                   break;
       case 'D': dxa     = 1;                   break;
@@ -110,7 +115,8 @@ void parse_args(int argc, char** argv) {
       default:  usage(); std::exit(-1);
     }
   }
-  if (optind < argc || iters == 0 || ((mode == MODE_LAT || mode == MODE_WIDE) && (fence || flood || dxa || busy))) {
+  if (optind < argc || iters == 0 || launches == 0 || iters % launches != 0 ||
+      ((mode == MODE_LAT || mode == MODE_WIDE) && (fence || flood || dxa || busy))) {
     usage();
     std::exit(-1);
   }
@@ -191,6 +197,66 @@ int check_lat(const uint32_t* lat) {
   return errors;
 }
 
+// The checks of one launch of `rounds` rounds and nb lanes per block.
+int check_launch(const std::vector<uint32_t>& out, uint32_t rounds, uint32_t nb) {
+  int errors = 0;
+  for (uint32_t b = 0; b < K; ++b) {
+    const uint32_t* o = &out[b * OUT_WORDS];
+    if (o[OUT_RAN] != 1 || o[OUT_RANK] != b) {
+      std::printf("*** block %u: ran %u, rank %u\n", b, o[OUT_RAN], o[OUT_RANK]);
+      ++errors;
+    }
+  }
+  const uint32_t* o0 = &out[0];
+  const uint32_t* o1 = &out[1 * OUT_WORDS];
+  const uint32_t* o2 = &out[2 * OUT_WORDS];
+  const uint32_t* o3 = &out[3 * OUT_WORDS];
+  std::printf("dlmem_amo_order: ranks on cores %u %u %u %u\n",
+              o0[OUT_CORE], o1[OUT_CORE], o2[OUT_CORE], o3[OUT_CORE]);
+  if (!errors && (o1[OUT_CORE] == o0[OUT_CORE] || o2[OUT_CORE] == o0[OUT_CORE])) {
+    std::printf("*** ranks 1 and 2 must sit on other cores than rank 0: nothing would cross the network\n");
+    ++errors;
+  }
+
+  if (!errors) {
+    if (mode == MODE_LAT) {
+      errors += check_lat(&out[K * OUT_WORDS]);
+    } else if (mode == MODE_WIDE) {
+      uint64_t g = 0;
+      std::memcpy(&g, &out[K * OUT_WORDS], sizeof(g));
+      const uint64_t want = (uint64_t)rounds * K * nb;
+      std::printf("dlmem_amo_order: wide, %u lanes per block, wrong words per rank %u %u %u %u,"
+                  " global count %lu of %lu\n", nb, o0[OUT_VIOL], o1[OUT_VIOL], o2[OUT_VIOL],
+                  o3[OUT_VIOL], (unsigned long)g, (unsigned long)want);
+      if (o0[OUT_VIOL] || o1[OUT_VIOL] || o2[OUT_VIOL] || o3[OUT_VIOL]) {
+        std::printf("*** a counter or an .aq AMO's old value is wrong, or an SC kept failing\n");
+        ++errors;
+      }
+      if (g != want) {
+        std::printf("*** the global amoadd.d.aqrl count is wrong\n");
+        ++errors;
+      }
+    } else {
+      std::printf("dlmem_amo_order: %u violations in %u flag observations, first at FLAG %u with DATA %u;"
+                  " rank 1 work %u, rank 3 flood stores %u\n",
+                  o2[OUT_VIOL], o2[OUT_READS], o2[OUT_FIRST_F], o2[OUT_FIRST_D],
+                  o1[OUT_WORK], o3[OUT_WORK]);
+      if (o2[OUT_VIOL]) {
+        std::printf("*** the consumer read DATA older than the FLAG it had seen\n");
+        ++errors;
+      }
+      if (o2[OUT_READS] == 0) {
+        std::printf("*** the consumer observed no flag value\n");
+        ++errors;
+      }
+      if (busy)
+        std::printf("dlmem_amo_order: slowest producer round %u cycles beside a warp that keeps storing\n",
+                    o0[OUT_SLOWEST]);
+    }
+  }
+  return errors;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -209,8 +275,8 @@ int main(int argc, char** argv) {
   CHECK(vx_device_query(dev, VX_CAPS_NUM_CORES,         &cores));
   CHECK(vx_device_query(dev, VX_CAPS_DLMEM_MAX_CLUSTER, &max_cluster));
   CHECK(vx_device_query(dev, VX_CAPS_ISA_FLAGS,         &isa));
-  std::printf("dlmem_amo_order: %s mode, %u cores, largest cluster %u, %u rounds, %s release%s%s\n",
-              mode_name(), (uint32_t)cores, (uint32_t)max_cluster, iters,
+  std::printf("dlmem_amo_order: %s mode, %u cores, largest cluster %u, %u rounds in %u launches, %s release%s%s\n",
+              mode_name(), (uint32_t)cores, (uint32_t)max_cluster, iters, launches,
               fence ? "fence + amoswap.d" : "amoswap.d.rl", flood ? ", flood" : "", dxa ? ", DXA on rank 1" : "");
 
   if (!(isa & VX_ISA_EXT_DLMEM) || !(isa & VX_ISA_STD_A) || (dxa && !(isa & VX_ISA_EXT_DXA))) {
@@ -247,12 +313,11 @@ int main(int argc, char** argv) {
   const uint64_t out_bytes = out.size() * sizeof(uint32_t);
   vx_buffer_h out_buf = nullptr;
   CHECK(vx_buffer_create(dev, out_bytes, VX_MEM_READ_WRITE, &out_buf));
-  CHECK(vx_enqueue_write(q, out_buf, 0, out.data(), out_bytes, 0, nullptr, nullptr));
 
   amo_arg_t arg = {};
   CHECK(vx_buffer_address(out_buf, &arg.out_addr));
   arg.mode       = mode;
-  arg.iters      = iters;
+  arg.iters      = iters / launches;
   arg.fence      = fence;
   arg.flood      = flood;
   arg.dxa        = dxa;
@@ -286,67 +351,17 @@ int main(int argc, char** argv) {
   li.cluster_policy = VX_CLUSTER_POLICY_SPREAD;
   li.cluster_flags = (K > VX_CLUSTER_MAX_PORTABLE) ? VX_CLUSTER_FLAG_NON_PORTABLE : 0;
 
-  vx_event_h launch_ev = nullptr, read_ev = nullptr;
-  CHECK(vx_enqueue_launch(q, &li, 0, nullptr, &launch_ev));
-  CHECK(vx_enqueue_read(q, out.data(), out_buf, 0, out_bytes, 1, &launch_ev, &read_ev));
-  CHECK(vx_event_wait_value(read_ev, 1, VX_TIMEOUT_INFINITE));
-  vx_event_release(read_ev);
-  vx_event_release(launch_ev);
-
   int errors = 0;
-  for (uint32_t b = 0; b < K; ++b) {
-    const uint32_t* o = &out[b * OUT_WORDS];
-    if (o[OUT_RAN] != 1 || o[OUT_RANK] != b) {
-      std::printf("*** block %u: ran %u, rank %u\n", b, o[OUT_RAN], o[OUT_RANK]);
-      ++errors;
-    }
-  }
-  const uint32_t* o0 = &out[0];
-  const uint32_t* o1 = &out[1 * OUT_WORDS];
-  const uint32_t* o2 = &out[2 * OUT_WORDS];
-  const uint32_t* o3 = &out[3 * OUT_WORDS];
-  std::printf("dlmem_amo_order: ranks on cores %u %u %u %u\n",
-              o0[OUT_CORE], o1[OUT_CORE], o2[OUT_CORE], o3[OUT_CORE]);
-  if (!errors && (o1[OUT_CORE] == o0[OUT_CORE] || o2[OUT_CORE] == o0[OUT_CORE])) {
-    std::printf("*** ranks 1 and 2 must sit on other cores than rank 0: nothing would cross the network\n");
-    ++errors;
-  }
-
-  if (!errors) {
-    if (mode == MODE_LAT) {
-      errors += check_lat(&out[K * OUT_WORDS]);
-    } else if (mode == MODE_WIDE) {
-      uint64_t g = 0;
-      std::memcpy(&g, &out[K * OUT_WORDS], sizeof(g));
-      const uint64_t want = (uint64_t)iters * K * nb;
-      std::printf("dlmem_amo_order: wide, %u lanes per block, wrong words per rank %u %u %u %u,"
-                  " global count %lu of %lu\n", nb, o0[OUT_VIOL], o1[OUT_VIOL], o2[OUT_VIOL],
-                  o3[OUT_VIOL], (unsigned long)g, (unsigned long)want);
-      if (o0[OUT_VIOL] || o1[OUT_VIOL] || o2[OUT_VIOL] || o3[OUT_VIOL]) {
-        std::printf("*** a counter or an .aq AMO's old value is wrong, or an SC kept failing\n");
-        ++errors;
-      }
-      if (g != want) {
-        std::printf("*** the global amoadd.d.aqrl count is wrong\n");
-        ++errors;
-      }
-    } else {
-      std::printf("dlmem_amo_order: %u violations in %u flag observations, first at FLAG %u with DATA %u;"
-                  " rank 1 work %u, rank 3 flood stores %u\n",
-                  o2[OUT_VIOL], o2[OUT_READS], o2[OUT_FIRST_F], o2[OUT_FIRST_D],
-                  o1[OUT_WORK], o3[OUT_WORK]);
-      if (o2[OUT_VIOL]) {
-        std::printf("*** the consumer read DATA older than the FLAG it had seen\n");
-        ++errors;
-      }
-      if (o2[OUT_READS] == 0) {
-        std::printf("*** the consumer observed no flag value\n");
-        ++errors;
-      }
-      if (busy)
-        std::printf("dlmem_amo_order: slowest producer round %u cycles beside a warp that keeps storing\n",
-                    o0[OUT_SLOWEST]);
-    }
+  for (uint32_t l = 0; l < launches; ++l) {
+    std::fill(out.begin(), out.end(), 0);
+    vx_event_h launch_ev = nullptr, read_ev = nullptr;
+    CHECK(vx_enqueue_write(q, out_buf, 0, out.data(), out_bytes, 0, nullptr, nullptr));
+    CHECK(vx_enqueue_launch(q, &li, 0, nullptr, &launch_ev));
+    CHECK(vx_enqueue_read(q, out.data(), out_buf, 0, out_bytes, 1, &launch_ev, &read_ev));
+    CHECK(vx_event_wait_value(read_ev, 1, VX_TIMEOUT_INFINITE));
+    vx_event_release(read_ev);
+    vx_event_release(launch_ev);
+    errors += check_launch(out, arg.iters, nb);
   }
 
   vx_kernel_release(kernel);

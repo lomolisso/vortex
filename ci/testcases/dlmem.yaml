@@ -1839,7 +1839,8 @@ tests:
     drivers: [simx, rtlsim]
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 4, l2cache: true}
-    args: "-m mp -n 500 -B -f"
+    # Two launches: rank 3 only waits, and the RTL stops a warp that waits 200,000 cycles.
+    args: "-m mp -n 500 -l 2 -B -f"
   # Global memory written by one SM and announced to another over the SM-to-SM
   # network: no old word behind a cluster release, and old words without it,
   # which shows that the signal came first. One L2 slice is slowed and a third SM
