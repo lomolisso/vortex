@@ -134,7 +134,6 @@ module VX_issue_top import VX_gpu_pkg::*; #(
         assign issued_valids[i] = issue_sched_if[i].valid;
         `UNUSED_VAR (issue_sched_if[i].wis)
         `UNUSED_VAR (issue_sched_if[i].ex_type)
-        `UNUSED_VAR (issue_sched_if[i].commits)
     end
     assign issued_warps_cnt = ISSUE_ISW_SIZEW'($countones(issued_valids));
 

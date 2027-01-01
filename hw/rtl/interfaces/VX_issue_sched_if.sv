@@ -18,20 +18,17 @@ interface VX_issue_sched_if import VX_gpu_pkg::*; ();
     wire                    valid;
     wire [ISSUE_WIS_W-1:0]  wis;
     wire [EX_BITS-1:0]      ex_type;
-    wire                    commits; // of a WGMMA only the last micro-op does
 
     modport master (
         output valid,
         output wis,
-        output ex_type,
-        output commits
+        output ex_type
     );
 
     modport slave (
         input valid,
         input wis,
-        input ex_type,
-        input commits
+        input ex_type
     );
 
 endinterface

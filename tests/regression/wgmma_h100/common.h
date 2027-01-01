@@ -70,6 +70,7 @@ typedef struct {
   uint32_t groups, chain, zero_first, tma;
   uint32_t layout, lbo_a, sbo_a, lbo_b, sbo_b;
   uint32_t fill_lo, fill_hi, img_stride, nboxes, tx_bytes, mbar_off, distinct_a;
+  uint32_t one_commit;                 // rate mode: one commit_group behind the chain, not one per wgmma
   uint32_t blk_outer[MAP_COUNT];       // outer rows of one block's tensor in each map
   // Ring mode: 2 stages, each an A and a B tile of one wgmma, refilled by a
   // producer warp (the block's warp 4) through full/empty mbarriers. Stage s's

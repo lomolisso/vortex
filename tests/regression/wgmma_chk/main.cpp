@@ -22,11 +22,27 @@
 //              at least 8 cycles between the two reads if the instruction names an
 //              accumulator (the last micro-op writes its bank eight cycles after
 //              its issue, the first clock read may issue one cycle after it)
+//   -m formats chains of eight wgmmas of different types and widths, back to back on
+//              the same registers, warps skewed, a commit behind each or behind all,
+//              the registers read with and without a wait_group. -g 1 with -L 1: a
+//              chain takes at most 10 % more than the sum of the longer of each
+//              wgmma's micro-ops and rows
 //   -m rate    cycles per wgmma at random warp skews, layouts and majors
 //   -m hold    a warp holds back its wgmma until another warpgroup's completed
 //   -m turns   as hold, in both directions for -c steps: the late warps of two
 //              warpgroups take turns, each issues its next wgmma only when the
 //              other's is complete, while the other six warps run ahead
+//   -m lead    the warps of a warpgroup run ahead of one of them, warps 1-3 by 64
+//              wgmmas and warp 0 by the 6 it may, into a bar.sync that the late
+//              warp executes before its own
+//   -m mixed   one warp runs one wgmma ahead and reads registers that only the
+//              finished one before wrote, in front of the others' bar.sync
+//   -m groups  24 wgmmas with a commit each, warps -c cycles apart: wait_group N
+//              returns with the wgmma N before the last, for N of 7 to 0
+//   -m edge    -c times a commit at every distance from its wgmma, so in the
+//              cycle in which it completes as well
+//   -m unequal one warp has another descriptor than the other three of its
+//              warpgroup: the simulator must stop with a message
 //   -t pair -n N -a k|mn -b k|mn    fixed instead of random per launch
 //   -w warps per block, -g tensor warpgroups, -b blocks, -S shared bytes
 //   -r launches from -i on, -v prints the warps' programs, -s seed, -c wgmmas (rand: steps; stress: streamed / 8)
@@ -282,7 +298,8 @@ uint32_t dot(uint32_t pair, const uint32_t* aw, const uint32_t* bw, uint32_t c, 
   return got;
 }
 
-// Operand elements. cls: 0 narrow, 1 wide, 2 a few specials, 3 many subnormals, 4 small integers (ties).
+// Operand elements. cls: 0 narrow, 1 wide, 2 a few specials, 3 many subnormals, 4 small integers (ties),
+// 5 so small that the sums stay near one: their bits are of use as f32 and as two f16.
 uint32_t element(Rng& g, uint32_t pair, int cls) {
   const Fmt f = fmt_of(pair);
   const uint32_t r = (uint32_t)g.next(), x = (uint32_t)(g.next() >> 32);
@@ -293,6 +310,8 @@ uint32_t element(Rng& g, uint32_t pair, int cls) {
     e = f.eb == 8 ? bias - 30 + (int)(x % 60) : (int)(x % top);
   else if (cls == 3 && x % 2)
     e = 0;
+  else if (cls == 5)
+    e = bias - 3 + (int)(x % 2);
   else
     e = bias - 3 + (int)(x % 6);
   if (cls == 4)
@@ -476,8 +495,11 @@ struct Group {
     }
   }
 
+  int force_cls = -1;
   void begin() {
     cls = g.below(5);
+    if (force_cls >= 0)
+      cls = force_cls;
     L[w0].push_back(op(OP_MBINIT, 0, mb));
     L[w0].push_back(op(OP_MBINIT, 0, mb + 8));
     bar();
@@ -543,10 +565,11 @@ struct Group {
       }
     return v;
   }
-  void model(int i) {
+  // On the first of `parts` equal parts of the columns.
+  void model(int i, uint32_t parts = 1) {
     const auto A = operand(a[i], s.a_mn, 64), B = operand(b[i], s.b_mn, s.n);
     for (uint32_t m = 0; m < 64; ++m)
-      for (uint32_t n = 0; n < s.n; ++n)
+      for (uint32_t n = 0; n < s.n / parts; ++n)
         for (uint32_t k = 0; k < 2; ++k) {
           uint32_t& d = D[m * s.n + n];
           d = dot(s.pair, &A[m * 8 + 4 * k], &B[n * 8 + 4 * k], d, (audits++ % 13) == 0);
@@ -557,6 +580,73 @@ struct Group {
     x.da = a[i].enc(); x.db = b[i].enc();
     x.da2 = a[j].enc(); x.db2 = b[j].enc();
     return x;
+  }
+};
+
+// Chains of different types on one warpgroup's registers. T has a group for each
+// input type: its operands and one pair of descriptors for up to 128 columns.
+struct Formats {
+  Prog& P;
+  Rng& g;
+  Lists& L;
+  uint32_t block, id;
+  std::vector<Group*> T;
+  std::vector<uint32_t> R[4];                          // registers [r][lane] of each warp
+  uint64_t audits = 0;
+
+  void link(const link_t& k) {
+    const Group& t = *T[input_of(k.pair)];
+    const bool packed = k.pair == PAIR_F16F16;
+    const auto A = t.operand(t.a[0], t.s.a_mn, 64), B = t.operand(t.b[0], t.s.b_mn, k.n);
+    for (uint32_t w = 0; w < 4; ++w)
+      for (uint32_t r = 0; r < (packed ? k.n / 4 : k.n / 2); ++r)
+        for (uint32_t l = 0; l < 32; ++l) {
+          uint32_t& x = R[w][r * 32 + l];
+          const uint32_t m = 16 * w + l / 4 + 8 * (packed ? r % 2 : (r / 2) % 2);
+          uint32_t v[2] = {packed ? x & 0xffff : x, x >> 16};
+          for (uint32_t h = 0; h < (packed ? 2u : 1u); ++h) {
+            const uint32_t n = packed ? 8 * (r / 2) + 2 * (l % 4) + h : 8 * (r / 4) + 2 * (l % 4) + r % 2;
+            for (uint32_t i = 0; i < 2; ++i)
+              v[h] = dot(k.pair, &A[m * 8 + 4 * i], &B[n * 8 + 4 * i], v[h], (audits++ % 13) == 0);
+          }
+          x = packed ? (v[0] & 0xffff) | (v[1] << 16) : v[0];
+        }
+  }
+
+  void add(uint32_t which, uint32_t turns, uint32_t how, uint32_t seg, const uint32_t* delay) {
+    op_t x[4];
+    for (uint32_t w = 0; w < 4; ++w) {
+      x[w] = op(OP_FORMATS, turns, (uint32_t)P.c.size(), which, P.out_words, how);
+      R[w].resize(32 * 32);
+      for (auto& v : R[w])                             // two f16 of 1/8 to 2 in magnitude
+        v = ((uint32_t)g.next() & 0x83ff83ffu) | ((12 + g.below(4)) << 26) | ((12 + g.below(4)) << 10);
+      P.c.insert(P.c.end(), R[w].begin(), R[w].end());
+      for (const Group* t : T)
+        for (int ab = 0; ab < 2; ++ab) {
+          const uint64_t d = (ab ? t->b[0] : t->a[0]).enc() | (uint64_t)(ab ? t->s.b_mn : t->s.a_mn) << 52;
+          P.c.push_back((uint32_t)d);
+          P.c.push_back((uint32_t)(d >> 32));
+        }
+      P.out_words += 32 * 32;
+    }
+    for (uint32_t i = 0; i < turns; ++i)
+      for (const link_t& k : kChain[which])
+        link(k);
+    for (uint32_t w = 0; w < 4; ++w) {
+      if (delay && delay[w])
+        L[4 * id + w].push_back(op(OP_SPIN, delay[w]));
+      L[4 * id + w].push_back(x[w]);
+      P.expect.push_back({x[w].p2, w, block, id, seg, R[w]});
+    }
+  }
+
+  // The tensor unit's cycles for a chain, by the design: per wgmma the longer of
+  // its micro-ops and the rows it reads.
+  static uint32_t cycles(uint32_t which) {
+    uint32_t sum = 0;
+    for (const link_t& k : kChain[which])
+      sum += std::max(k.n, 16 + k.n / 4);
+    return sum;
   }
 };
 
@@ -722,9 +812,9 @@ void seal(Prog& P, const Lists& L) {
 }
 
 void print(const Lists& L) {
-  static const char* names[OP_COUNT] = {"end", "init", "out", "mma", "burst", "wait0", "wait1", "spin", "bar", "fblk", "fglb",
+  static const char* names[OP_COUNT] = {"end", "init", "out", "mma", "burst", "mixed", "groups", "edge", "wait0", "wait1", "spin", "bar", "fblk", "fglb",
                                         "proxy", "copy", "mbinit", "tma", "mbwait", "stamp", "lsh", "lgl", "ssh", "ash",
-                                        "tmaloop", "bstore", "sflood", "lflood", "calc", "behind"};
+                                        "tmaloop", "bstore", "sflood", "lflood", "calc", "behind", "formats"};
   for (size_t w = 0; w < L.size(); ++w) {
     std::printf("  w%zu:", w);
     for (const op_t& x : L[w]) {
@@ -784,6 +874,10 @@ int main(int argc, char** argv) {
     std::printf("Error: shape\nFAILED!\n");
     return 1;
   }
+  if (o.mode == "groups" && G != 1) {
+    std::printf("Error: groups times one warpgroup\nFAILED!\n");
+    return 1;
+  }
   if (o.mode == "turns" && G != 2 && G != 4) {
     std::printf("Error: turns needs 2 or 4 warpgroups\nFAILED!\n");
     return 1;
@@ -816,9 +910,10 @@ int main(int argc, char** argv) {
     // Shared memory of a block: control words, a 1 KB row area for the other
     // warps and their bulk copies, one region per warpgroup; the last region ends
     // with the block's window.
+    const uint32_t areas = o.mode == "formats" ? kInputs * G : G;   // one per input type
     const uint32_t extra = 1024 + (o.mode == "mix" ? W : W > 4 * G ? W - 4 * G : 0) * 2048;
-    const uint32_t size = std::min(24576u, (smem - extra) / G / 2048 * 2048);
-    const uint32_t org = smem - G * size;
+    const uint32_t size = std::min(24576u, (smem - extra) / areas / 2048 * 2048);
+    const uint32_t org = smem - areas * size;
     Prog P;
     uint32_t skew[4] = {};
     int layout = -1;
@@ -831,7 +926,34 @@ int main(int argc, char** argv) {
     }
     for (uint32_t bl = 0; bl < o.blocks; ++bl) {
       Lists L(W);
-      for (uint32_t gi = 0; gi < G; ++gi) {
+      for (uint32_t gi = 0; o.mode == "formats" && gi < G; ++gi) {
+        static const uint32_t type[kInputs] = {PAIR_F16F16, PAIR_BF16F32, PAIR_E4M3F32, PAIR_E5M2F32};
+        Shape shape[kInputs];
+        std::vector<Group> t;
+        t.reserve(kInputs);
+        for (uint32_t i = 0; i < kInputs; ++i) {
+          const uint32_t e = esize(type[i]), n = i ? 64 : 128;
+          shape[i] = Shape{type[i], n, e == 2 && g.pct(50), e == 2 && g.pct(50), e, n / (i ? 2 : 4), i == 0};
+          t.push_back(Group{P, g, shape[i], L, bl, gi, 4 * gi, Region{(org + (kInputs * gi + i) * size) & kMask, size},
+                            16 * (kInputs * gi + i), {}, {}});
+          t[i].force_cls = 5;
+          t[i].begin();
+        }
+        Formats f{P, g, L, bl, gi, {&t[0], &t[1], &t[2], &t[3]}, {}};
+        for (uint32_t i = 0; i < 4; ++i) {              // as they come: two warpgroups, skews, registers read at once
+          uint32_t delay[4];
+          for (uint32_t& d : delay)
+            d = i == 0 ? 0 : random_delay(g);
+          f.add((it + gi + i) % kChainCount, 1 + g.below(2), (i & 1) | (g.pct(40) ? 2 : 0), i, delay);
+        }
+        for (uint32_t i = 0; G == 1 && i < 3; ++i) {    // the rate: the code warm, then 6 and 2 turns
+          static const uint32_t turns[3] = {1, 6, 2};
+          t[0].bar();
+          t[0].all(op(OP_SPIN, 50));
+          f.add(it % kChainCount, turns[i], ((it / kChainCount) & 1) | 2 | (2 * i + 1) << 2, 4 + i, nullptr);
+        }
+      }
+      for (uint32_t gi = 0; o.mode != "formats" && gi < G; ++gi) {
         Group grp{P, g, s, L, bl, gi, 4 * gi, Region{(org + gi * size) & kMask, size}, 16 * gi, {}, {}};
         const op_t meet = op(OP_BAR, W, 7);
         if (o.mode == "rand" || o.mode == "cross") {
@@ -897,11 +1019,10 @@ int main(int argc, char** argv) {
             grp.bar();
             for (uint32_t w = 0; w < 4; ++w) {
               L[4 * gi + w].push_back(op(OP_SPIN, 50 + skew[w]));
-              L[4 * gi + w].push_back(op(OP_STAMP, 0, 2 * part));
-              L[4 * gi + w].push_back(grp.mma(OP_BURST, n[part], 0, 1));
+              op_t burst = grp.mma(OP_BURST, n[part], 0, 1);
+              burst.p0 = 2 * part + 1;
+              L[4 * gi + w].push_back(burst);
             }
-            grp.all(op(OP_WAIT0));
-            grp.all(op(OP_STAMP, 0, 2 * part + 1));
             for (uint32_t i = 0; i < 4 * n[part]; ++i) {
               grp.model(0);
               grp.model(1);
@@ -986,6 +1107,70 @@ int main(int argc, char** argv) {
             grp.model(i & 1);
           }
           grp.out();
+        } else if (o.mode == "lead") {
+          const uint32_t late = it % 4, n = 64;
+          const op_t wall = op(OP_BAR, 4, 1 + gi);
+          grp.begin();
+          grp.init();
+          grp.bar();
+          for (uint32_t w = 0; w < 4; ++w) {
+            const uint32_t ahead = w == late ? 0 : w == 0 ? 6 : n;
+            for (uint32_t i = 0; i <= n; ++i) {
+              if (i == ahead)
+                L[4 * gi + w].push_back(wall);
+              if (i < n)
+                L[4 * gi + w].push_back(grp.mma(OP_MMA, 0, i & 1, i & 1));
+            }
+          }
+          for (uint32_t i = 0; i < n; ++i)
+            grp.model(i & 1);
+          grp.out();
+        } else if (o.mode == "mixed") {
+          grp.begin();
+          grp.init();
+          for (uint32_t i = 0; i < o.steps; ++i) {
+            grp.bar();
+            op_t x = grp.mma(OP_MIXED, 0, 0, 1);
+            x.p1 = i % 4;
+            x.p2 = 1 + gi;
+            grp.model(0);
+            for (uint32_t w = 0; w < 4; ++w) {
+              const std::vector<uint32_t> v = grp.frag(w);
+              x.p0 = P.out_words;
+              L[4 * gi + w].push_back(x);
+              P.expect.push_back({P.out_words, w, bl, gi, grp.seg, {v.begin() + v.size() / 2, v.end()}});
+              P.out_words += v.size() / 2;
+            }
+            ++grp.seg;
+            grp.model(1, 2);
+          }
+          grp.out();
+        } else if (o.mode == "groups") {
+          grp.begin();
+          grp.init();
+          grp.bar();
+          // Twice, the times are those of the second run: the first one brings the code
+          // into the instruction caches, or a miss would be timed as a late release.
+          for (uint32_t run = 0; run < 2; ++run)
+            for (uint32_t w = 0; w < 4; ++w)
+              L[4 * gi + w].push_back(grp.mma(OP_GROUPS, 50 + ((w + it) % 4) * o.steps, 0, 1));
+          for (uint32_t i = 0; i < 48; ++i)
+            grp.model(i & 1);
+          grp.out();
+        } else if (o.mode == "edge") {
+          grp.begin();
+          grp.init();
+          grp.all(grp.mma(OP_EDGE, o.steps, 0, 0));
+          for (uint32_t i = 0; i < o.steps; ++i)
+            grp.model(0);
+          grp.out();
+        } else if (o.mode == "unequal") {
+          grp.begin();
+          grp.init();
+          for (uint32_t w = 0; w < 4; ++w)
+            L[4 * gi + w].push_back(grp.mma(OP_MMA, 0, w == 2, 0));
+          grp.model(0);
+          grp.out();
         } else if (o.mode == "hold") {
           // Warp 3 of warpgroup 0 issues its wgmma only after warpgroup 1's is complete.
           grp.begin();
@@ -1050,6 +1235,20 @@ int main(int argc, char** argv) {
         if (w >= 4 * G)
           longest = std::max(longest, st(w, 2));
       }
+    } else if (o.mode == "groups") {
+      // The last wgmmas complete one operation apart: 2 k-steps x 4 micro-ops per
+      // group of 8 columns, or the rows it reads if they take longer.
+      const uint32_t each = std::max(s.n, 16 + s.n / 4), slack = 12;
+      for (uint32_t w = 0; w < 4; ++w) {
+        std::printf("  warp %u: wait_group 7 to 0 return after", w);
+        for (uint32_t i = 1; i < 8; ++i) {
+          const uint64_t dt = st(w, i) - st(w, i - 1);
+          const bool good = i < 5 || (dt + slack >= each && dt <= each + slack);
+          ok &= good;
+          std::printf(" %llu%s", (unsigned long long)dt, good ? "" : " (wrong)");
+        }
+        std::printf(" cycles more, %u from wait_group 2 on\n", each);
+      }
     } else if (o.mode == "behind") {
       for (uint32_t w = 0; w < 4 * G; ++w) {
         std::printf("  BEHIND warp %u: other %llu, reads", w, (unsigned long long)st(w, 0));
@@ -1067,10 +1266,23 @@ int main(int argc, char** argv) {
         }
         std::printf("\n");
       }
+    } else if (o.mode == "formats" && G == 1) {
+      auto last = [&](uint32_t i) { return (double)std::max({st(0, i), st(1, i), st(2, i), st(3, i)}); };
+      const double r = ((last(3) - last(2)) - (last(5) - last(4))) / 4.0;
+      // Three or four instructions per wgmma, at best one of a warp every 9 cycles.
+      const uint32_t which = it % kChainCount, per = 3 + ((it / kChainCount) & 1), front = 9 * per * kLinks;
+      const uint32_t tensor = Formats::cycles(which);
+      std::printf("  RATE chain %u, %u instructions per wgmma: %.1f cycles, the tensor unit needs %u, the front end %u\n", which, per, r,
+                  tensor, front);
+      if (o.limit && tensor > front && r > 1.1 * tensor) {
+        std::printf("  over the limit of %.1f\n", 1.1 * tensor);
+        ok = false;
+      }
     } else if (o.mode == "rate") {
-      double r = 0;
-      for (uint32_t w = 0; w < 4; ++w)
-        r = std::max(r, ((double)(st(w, 3) - st(w, 2)) - (double)(st(w, 5) - st(w, 4))) / 24.0);
+      // A wgmma starts when all four warps have issued it: a chain runs from the
+      // last warp's start to the last warp's end.
+      auto last = [&](uint32_t i) { return (double)std::max({st(0, i), st(1, i), st(2, i), st(3, i)}); };
+      const double r = ((last(3) - last(2)) - (last(5) - last(4))) / 24.0;
       worst = std::max(worst, r);
       std::printf("  RATE swizzle %d skews %u %u %u %u: %.2f cycles per wgmma\n", layout, skew[0], skew[1], skew[2], skew[3], r);
       if (o.limit && r > o.limit) {

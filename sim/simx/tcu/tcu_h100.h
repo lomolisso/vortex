@@ -13,8 +13,8 @@
 
 #pragma once
 
-// WGMMA as on the H100 (VX_CFG_EXT_TCU_ENABLE): what a block shows the operand
-// fetch (tcu_fetch.h) of a micro-op, the event trace, and the micro-op order.
+// WGMMA as on the H100 (VX_CFG_EXT_TCU_ENABLE): an operation of the tensor
+// unit, the order of its micro-ops, and the event trace.
 
 #include <array>
 #include <cstdio>
@@ -22,29 +22,28 @@
 #include <cstring>
 #include <string>
 #include "types.h"
-#include "instr.h"
 #include "debug.h"
 #include "tcu_desc_ref.h"
-#include <vx_fe_isa.h>
 
 namespace vortex {
 
-// A WGMMA compute micro-op at a TCU block's input in one cycle, as the
-// operand fetch sees it, with the block's slot base.
-struct TcuH100Obs {
-  bool     valid    = false;
-  bool     first    = false;
-  bool     a_smem   = false;
-  bool     esize16  = false;
-  uint32_t step_m   = 0;
-  uint32_t step_n   = 0;
-  uint32_t step_k   = 0;
-  uint32_t cd_nregs = 0;
-  uint32_t wid      = 0;
-  bool     packed   = false;  // a packed f16 D
-  uint64_t desc_a   = 0;
-  uint64_t desc_b   = 0;
-  uint64_t slot_base = 0;  // the block's byte offset in the local memory
+// An operation: one WGMMA of the four warps of a warpgroup, one warp per TCU
+// block. All four warps issue the same one.
+struct TcuOp {
+  uint32_t wg     = 0;
+  uint32_t fmt_s  = 0;
+  uint32_t fmt_d  = 0;
+  uint32_t esize  = 2;     // bytes of an A or B element
+  bool     packed = false; // a packed f16 D
+  uint32_t lg_n   = 3;     // accumulator registers
+  uint64_t desc_a = 0;
+  uint64_t desc_b = 0;
+  uint64_t base   = 0;     // the CTA's byte offset in the shared memory
+
+  bool operator==(const TcuOp& o) const {
+    return wg == o.wg && fmt_s == o.fmt_s && fmt_d == o.fmt_d && lg_n == o.lg_n
+        && desc_a == o.desc_a && desc_b == o.desc_b && base == o.base;
+  }
 };
 
 // Operand-fetch events as CSV on stderr (VORTEX_TCU_CSV=1), in the format the
@@ -58,7 +57,7 @@ inline bool tcu_csv_on() {
   return on;
 }
 
-// block < 0 prints "-" (the shared B pieces).
+// block < 0 prints "-" (the shared B pieces, the sequencer).
 inline void tcu_csv(uint64_t cycle, const char* unit, int32_t block, const char* event,
                     const std::string& arg) {
   if (!tcu_csv_on())
@@ -69,10 +68,12 @@ inline void tcu_csv(uint64_t cycle, const char* unit, int32_t block, const char*
     std::fprintf(stderr, "TCSV,%lu,%s,%d,%s,%s\n", (unsigned long)cycle, unit, block, event, arg.c_str());
 }
 
-// Micro-op expansion of a WGMMA: ctr runs over the NRC accumulator registers
-// and, outside them, over the k-steps (and for a packed f16 D the two halves),
-// so every register is revisited NRC micro-ops later. Micro-op (h, n' = 2j+e,
-// k) computes rows 8h..8h+7 of the warp's 16 and the B columns 8j + 2q + e.
+// The micro-ops of an operation: k-step by k-step, in it one group of 8 columns
+// after the other, and in a group the two row halves h and the two column
+// parities e, so a B piece is used in four cycles in a row. Micro-op (k, j, h, e)
+// computes rows 8h..8h+7 of the warp's 16 and the columns 8j + 2q + e. An f32
+// accumulator has a register for each (j, h, e); a packed f16 one holds both
+// parities in a register, whose halves e are written in turn after h.
 namespace tcu_h100 {
 
 constexpr uint32_t KW       = 4;   // 32-bit k-words per micro-op
@@ -86,40 +87,34 @@ inline bool packed(uint32_t fmt_d) {
   return fmt_d == FMT_FP16;
 }
 
-inline uint32_t uop_count(const IntrTcuArgs& args) {
-  return nrc(args.cd_nregs) * (packed(args.fmt_d) ? 4 : 2);
+constexpr uint32_t KSTEPS = 2;
+
+struct Step {
+  uint32_t k, j, h, e;
+};
+
+// 8-column groups of an operation.
+inline uint32_t groups(const TcuOp& op) {
+  return 1u << (op.packed ? op.lg_n - 1 : op.lg_n - 2);
 }
 
-// The accumulator register of a micro-op, from the steps it carries.
-inline uint32_t acc_reg(const IntrTcuArgs& args) {
-  const uint32_t j = args.step_n >> 1;
-  return packed(args.fmt_d) ? ((j << 1) | args.step_m)
-                            : ((j << 2) | (args.step_m << 1) | (args.step_n & 1));
+inline uint32_t uop_count(const TcuOp& op) {
+  return KSTEPS * 4 * groups(op);
 }
 
-// The micro-ops name no accumulator: the tensor unit reads and writes f0..NRC-1
-// at the register file itself, and the scoreboard holds the others off.
-inline void uop_fill(Instr& uop, const IntrTcuArgs& args, uint32_t ctr, uint32_t total) {
-  const uint32_t n  = nrc(args.cd_nregs);
-  const uint32_t lg = log2ceil(n);
-  const uint32_t r  = ctr % n;
-  uint32_t h, j, e, k;
-  if (packed(args.fmt_d)) {
-    h = r & 1; j = r >> 1; e = (ctr >> lg) & 1; k = ctr >> (lg + 1);
-  } else {
-    e = r & 1; h = (r >> 1) & 1; j = r >> 2; k = ctr >> lg;
-  }
-  const bool first = (ctr == 0);
-  const bool last  = (ctr == total - 1);
-  uop.set_op_type(TcuType::WGMMA);
-  uop.set_args(IntrTcuArgs{args.is_a_smem, args.cd_nregs, args.fmt_s, args.fmt_d,
-                           h, 2 * j + e, k, first ? 1u : 0u, last ? 1u : 0u, 0});
-  if (first) {
-    uop.set_src_reg(0, VX_FE_UR_WG_DESC, RegType::Uniform);
-    uop.set_src_reg(1, VX_FE_UR_WG_DESC + 1, RegType::Uniform);
-  }
-  uop.set_fu_lock(first);
-  uop.set_fu_unlock(last);
+inline Step step(const TcuOp& op, uint32_t ctr) {
+  const uint32_t x = ctr & 3, g = ctr >> 2;
+  Step s;
+  s.j = g % groups(op);
+  s.k = g / groups(op);
+  s.h = op.packed ? (x & 1) : (x >> 1);
+  s.e = op.packed ? (x >> 1) : (x & 1);
+  return s;
+}
+
+// The accumulator register of a micro-op.
+inline uint32_t acc_reg(const TcuOp& op, const Step& s) {
+  return op.packed ? ((s.j << 1) | s.h) : ((s.j << 2) | (s.h << 1) | s.e);
 }
 
 } // namespace tcu_h100

@@ -99,6 +99,10 @@ module VX_issue_credit_top import VX_gpu_pkg::*; #(
     assign tcu_acc_if.wr_data  = '0;
     assign tcu_acc_if.wr_last  = 1'b0;
     `UNUSED_VAR (tcu_acc_if.rd_data)
+    VX_tcu_seq_if    tcu_seq_if();
+    assign tcu_seq_if.start_valid = 1'b0;
+    assign tcu_seq_if.start_wis   = '0;
+    `UNUSED_VAR ({tcu_seq_if.grp_valid, tcu_seq_if.grp_wis, tcu_seq_if.grp_number})
 `endif
     `UNUSED_VAR ({wb_warp, wb_rd})
 
@@ -141,13 +145,13 @@ module VX_issue_credit_top import VX_gpu_pkg::*; #(
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .acc_done_valid (1'b0),
         .acc_done_wis  ('0),
+        .tcu_seq_if    (tcu_seq_if),
     `endif
         .ibuffer_if    (ibuffer_if),
         .scoreboard_if (scoreboard_if),
         `UNUSED_PIN (issued_valid),
         `UNUSED_PIN (issued_wis),
-        `UNUSED_PIN (issued_ex),
-        `UNUSED_PIN (issued_commits)
+        `UNUSED_PIN (issued_ex)
     );
 
     VX_operands #(

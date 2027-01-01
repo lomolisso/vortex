@@ -31,12 +31,12 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
     VX_dispatch_if.master   dispatch_if [NUM_EX_UNITS],
 `ifdef VX_CFG_EXT_TCU_ENABLE
     VX_tcu_acc_if.slave     tcu_acc_if,
+    VX_tcu_seq_if.slave     tcu_seq_if,
 `endif
     input warp_drain_t [PER_ISSUE_WARPS-1:0] warp_drain,
     output wire             warp_issued,
     output wire [ISSUE_WIS_W-1:0] warp_issued_wis,
-    output wire [EX_BITS-1:0] warp_issued_ex,
-    output wire             warp_issued_commits
+    output wire [EX_BITS-1:0] warp_issued_ex
 );
     VX_ibuffer_if ibuffer_if [PER_ISSUE_WARPS]();
     VX_scoreboard_if scoreboard_if();
@@ -78,13 +78,13 @@ module VX_issue_slice import VX_gpu_pkg::*; #(
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .acc_done_valid (tcu_acc_if.wr_valid && tcu_acc_if.wr_last),
         .acc_done_wis   (tcu_acc_if.wr_wis),
+        .tcu_seq_if     (tcu_seq_if),
     `endif
         .ibuffer_if     (ibuffer_if),
         .scoreboard_if  (scoreboard_if),
         .issued_valid   (warp_issued),
         .issued_wis     (warp_issued_wis),
-        .issued_ex      (warp_issued_ex),
-        .issued_commits (warp_issued_commits)
+        .issued_ex      (warp_issued_ex)
     );
 
     VX_operands #(

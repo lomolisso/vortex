@@ -250,19 +250,35 @@ tests:
     via: script
     run: "make -C hw/unittest/serial_div_shapes run"
     touches: [hw/rtl/libs/VX_serial_div.sv, hw/unittest/serial_div_shapes]
-  # The tensor unit's operand fetch (RV64): four blocks replay WGMMA micro-op
-  # sequences against a shared memory that refuses row reads at random, warps up
-  # to thousands of cycles apart, two warpgroups in turn, random descriptors
-  # (every swizzle mode, K- and MN-major, 16- and 8-bit elements, LBO/SBO, starts
-  # across 256 KB) and memory rewritten between WGMMAs. Every operand word against
-  # sw/common/tcu_desc_ref.h, the row reads and cycles of a steady tile, a
-  # coverage check, and RTL against SimX cycle by cycle.
+  # The tensor unit's operand reader (RV64): a stream of operations, each the
+  # WGMMA of four warps, against a shared memory that refuses row reads at random:
+  # random descriptors (every swizzle mode, K- and MN-major, 16- and 8-bit
+  # elements, LBO/SBO, starts across 256 KB), sizes, reply latencies and pauses.
+  # Every operand word against sw/common/tcu_desc_ref.h, the micro-op order, each
+  # piece read exactly once, the cycles of a steady stream, a coverage check, and
+  # RTL against SimX cycle by cycle.
   - id: hw-tcu-fetch
     via: script
     run: "make -C hw/unittest run-tcu-fetch"
     touches: [hw/rtl/tcu/VX_tcu_fetch.sv, hw/rtl/tcu/VX_tcu_smem_addr.sv, hw/rtl/tcu/VX_tcu_pkg.sv, hw/rtl/VX_gpu_pkg.sv,
               hw/rtl/VX_define.vh, sim/simx/tcu/tcu_fetch.h, sim/simx/mem/sm_sram.h, hw/unittest/tcu_fetch,
               hw/unittest/common.mk, hw/unittest/Makefile, tests/unittest/tcu_fetch, sw/common/tcu_desc_ref.h]
+  # The commit and wait groups of a tensor block against their definition: a wait
+  # is released in the first possible cycle and never before, with more than 8
+  # groups open and with a commit_group in the cycle in which its WGMMA is done.
+  - id: hw-tcu-groups
+    via: script
+    run: "make -C hw/unittest run-tcu-groups"
+    touches: [hw/rtl/tcu/VX_tcu_groups.sv, hw/rtl/VX_gpu_pkg.sv, hw/unittest/tcu_groups,
+              hw/unittest/common.mk, hw/unittest/Makefile]
+  # The WGMMA sequencer while others take cycles of the shared memory's row port:
+  # no micro-op reads a register in the cycle that writes it, whichever half, for
+  # all accumulator formats back to back; its order, its rate, no WGMMA is stuck.
+  - id: hw-tcu-wgmma
+    via: script
+    run: "make -C hw/unittest run-tcu-wgmma"
+    touches: [hw/rtl/tcu/VX_tcu_wgmma.sv, hw/rtl/tcu/VX_tcu_fetch.sv, hw/rtl/tcu/VX_tcu_pkg.sv,
+              hw/rtl/VX_gpu_pkg.sv, hw/unittest/tcu_wgmma, hw/unittest/common.mk, hw/unittest/Makefile]
   # One issue slice, hazard check to the units' inputs, with one, two and four
   # operand collectors and with instructions of one and of two packets: under
   # random stalls, slow results and barriers nothing is lost, reordered or stuck
@@ -307,7 +323,7 @@ tests:
     run: "make -C hw/unittest run-acc-order"
     touches: [hw/rtl/core/VX_issue_slice.sv, hw/rtl/core/VX_scoreboard.sv, hw/rtl/core/VX_operands.sv,
               hw/rtl/core/VX_opc_unit.sv, hw/rtl/core/VX_ibuffer.sv, hw/rtl/core/VX_dispatcher.sv,
-              hw/rtl/tcu/VX_tcu_uops.sv, hw/rtl/interfaces/VX_tcu_acc_if.sv, hw/rtl/interfaces/VX_writeback_if.sv,
+              hw/rtl/interfaces/VX_tcu_seq_if.sv, hw/rtl/interfaces/VX_tcu_acc_if.sv, hw/rtl/interfaces/VX_writeback_if.sv,
               hw/rtl/VX_gpu_pkg.sv, VX_config.toml, hw/unittest/acc_order, hw/unittest/common.mk, hw/unittest/Makefile]
   # The SimX twin of hw-issue-credit for the order in which the collectors hand
   # instructions over.

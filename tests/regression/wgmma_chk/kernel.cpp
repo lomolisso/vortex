@@ -21,9 +21,80 @@ INL void spin(uint32_t n) {
     ;
 }
 
+// One wgmma as the bare instructions: its descriptors, then the wgmma. Nothing
+// comes between two of them that the test does not put there.
+template <uint32_t Pair, uint32_t N>
+INL void link(uint64_t da, uint64_t db) {
+  constexpr bool packed = Pair == PAIR_F16F16;
+  constexpr uint32_t nrc = packed ? N / 4 : N / 2;
+  constexpr uint32_t flags = (nrc == 8 ? 0 : nrc == 16 ? 2 : 4) | 8;
+  constexpr uint32_t fmd = packed ? vt::fp16::id : vt::fp32::id;
+  constexpr uint32_t fms = Pair == PAIR_BF16F32 ? vt::bf16::id : Pair == PAIR_E4M3F32 ? vt::fp8::id
+                         : Pair == PAIR_E5M2F32 ? vt::bf8::id : vt::fp16::id;
+  __asm__ volatile (VX_UASM_R2UR(8, "%[da]") VX_UASM_R2UR(9, "%[db]")
+                    ".insn r %[insn], 1, 2, x%[fmd], x%[fms], x%[flags]"
+    :: [insn]"i"(RISCV_CUSTOM0), [fmd]"i"(fmd), [fms]"i"(fms), [flags]"i"(flags), [da]"r"(da), [db]"r"(db)
+    : "memory", "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
+      "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31");
+}
+
+// No float of the compiler's may live from the loads to the stores: all code
+// between them is integer code, and the function has no floating-point variable.
+template <uint32_t C, bool Commit>
+__attribute__((noinline)) void chain(const kernel_arg_t* arg, const op_t* p, uint64_t* stamp) {
+  const uint32_t lane = threadIdx.x % 32, n = p->n, how = p->p3;
+  const uint32_t* c = (const uint32_t*)arg->c + p->p0 + lane;
+  const uint64_t* desc = (const uint64_t*)((const uint32_t*)arg->c + p->p0 + 32 * 32);
+  uint32_t* o = (uint32_t*)arg->out + p->p2 + lane;
+  uint64_t a[kInputs], b[kInputs];
+  vt::detail::unroll_for<kInputs>([&](auto i) __attribute__((always_inline)) {
+    a[(size_t)i] = desc[2 * (size_t)i];
+    b[(size_t)i] = desc[2 * (size_t)i + 1];
+    use((uint32_t)a[(size_t)i]);
+    use((uint32_t)b[(size_t)i]);
+  });
+  vt::detail::unroll_for<32>([&](auto r) __attribute__((always_inline)) {
+    const uint32_t v = c[(size_t)r * 32];
+    __asm__ volatile ("fmv.w.x f%1, %0" :: "r"(v), "i"((int)(size_t)r) : "memory");
+  });
+  const uint64_t t0 = now();
+  for (uint32_t i = n; i != 0; --i) {
+    vt::detail::unroll_for<kLinks>([&](auto l) __attribute__((always_inline)) {
+      constexpr link_t k = kChain[C][decltype(l)::value];
+      link<k.pair, k.n>(a[input_of(k.pair)], b[input_of(k.pair)]);
+      if constexpr (Commit)
+        wgmma_commit_group();
+    });
+  }
+  if constexpr (!Commit)
+    wgmma_commit_group();
+  if (how & 2)
+    wgmma_wait_group<0>();
+  const uint64_t t1 = now();
+  vt::detail::unroll_for<32>([&](auto r) __attribute__((always_inline)) {
+    uint32_t v;
+    __asm__ volatile ("fmv.x.w %0, f%1" : "=r"(v) : "i"((int)(size_t)r) : "memory");
+    o[(size_t)r * 32] = v;
+  });
+  if ((how >> 2) != 0 && lane == 0) {
+    stamp[(how >> 2) - 1] = t0;
+    stamp[how >> 2] = t1;
+  }
+}
+
+template <bool Commit>
+INL void chains(const kernel_arg_t* arg, const op_t* p, uint64_t* stamp) {
+  switch (p->p1) {
+  case 0: chain<0, Commit>(arg, p, stamp); break;
+  case 1: chain<1, Commit>(arg, p, stamp); break;
+  default: chain<2, Commit>(arg, p, stamp); break;
+  }
+}
+
 template <int N, typename Dt, typename At, bool TA, bool TB>
 __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
   using Acc = h::acc<N, Dt>;
+  constexpr int u = std::is_same_v<Dt, vt::fp16> ? 2 : 1;
   const uint32_t lane = threadIdx.x % 32;
   const uint32_t me = blockIdx.x * arg->warps + threadIdx.x / 32;
   const op_t* p = (const op_t*)arg->ops + ((const uint32_t*)arg->prog)[me];
@@ -76,13 +147,96 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
     }
     case OP_BURST: {
       const uint64_t da = p->da, db = p->db, da2 = p->da2, db2 = p->db2;
-      for (uint32_t i = p->n; i != 0; --i) {
+      const uint32_t n = p->n, timed_at = p->p0;
+      // The descriptors are in registers before the cycle is taken.
+      use(n);
+      use(timed_at);
+      use((uint32_t)da);
+      use((uint32_t)db);
+      use((uint32_t)da2);
+      use((uint32_t)db2);
+      const uint64_t t0 = now();
+      for (uint32_t i = n; i != 0; --i) {
         vt::detail::unroll_for<4>([&](auto) __attribute__((always_inline)) {
           h::wgmma<N, Dt, At, At, TA, TB>(da, db, d);
           wgmma_commit_group();
           h::wgmma<N, Dt, At, At, TA, TB>(da2, db2, d);
           wgmma_commit_group();
         });
+      }
+      // With operations of their own for the wait and the cycles, the interpreter's
+      // loads, which may miss, would count as time of the chain.
+      if (timed_at != 0) {
+        wgmma_wait_group<0>();
+        const uint64_t t1 = now();
+        if (lane == 0) {
+          stamp[timed_at - 1] = t0;
+          stamp[timed_at] = t1;
+        }
+      }
+      break;
+    }
+    case OP_MIXED:
+      if constexpr (N >= 32 * u) {
+        using Half = h::acc<N / 2, Dt>;
+        const uint64_t da = p->da, db = p->db, da2 = p->da2, db2 = p->db2;
+        const bool lead = (threadIdx.x / 32) % 4 == p->p1;
+        uint32_t* o = (uint32_t*)arg->out + p->p0 + lane;
+        const uint32_t id = p->p2;
+        Half e;
+        h::wgmma<N, Dt, At, At, TA, TB>(da, db, d);
+        wgmma_commit_group();
+        if (!lead)
+          bar_sync(id, 128);
+        // The registers of the first half of the columns come first in both.
+        vt::detail::unroll_for<Half::NRC>([&](auto r) __attribute__((always_inline)) { e.data[r] = d.data[r]; });
+        h::wgmma<N / 2, Dt, At, At, TA, TB>(da2, db2, e);
+        wgmma_commit_group();
+        wgmma_wait_group<1>();
+        vt::detail::unroll_for<Half::NRC>([&](auto r) __attribute__((always_inline)) {
+          o[(size_t)r * 32] = d.bits(Half::NRC + r);
+        });
+        if (lead)
+          bar_sync(id, 128);
+        vt::detail::unroll_for<Half::NRC>([&](auto r) __attribute__((always_inline)) { d.data[r] = e.data[r]; });
+      }
+      break;
+    case OP_GROUPS: {
+      const uint64_t da = p->da, db = p->db, da2 = p->da2, db2 = p->db2;
+      uint64_t t[8];
+      spin(p->n);
+      vt::detail::unroll_for<12>([&](auto) __attribute__((always_inline)) {
+        h::wgmma<N, Dt, At, At, TA, TB>(da, db, d);
+        wgmma_commit_group();
+        h::wgmma<N, Dt, At, At, TA, TB>(da2, db2, d);
+        wgmma_commit_group();
+      });
+      wgmma_wait_group<7>(); t[0] = now();
+      wgmma_wait_group<6>(); t[1] = now();
+      wgmma_wait_group<5>(); t[2] = now();
+      wgmma_wait_group<4>(); t[3] = now();
+      wgmma_wait_group<3>(); t[4] = now();
+      wgmma_wait_group<2>(); t[5] = now();
+      wgmma_wait_group<1>(); t[6] = now();
+      wgmma_wait_group<0>(); t[7] = now();
+      if (lane == 0)
+        vt::detail::unroll_for<8>([&](auto i) __attribute__((always_inline)) { stamp[(size_t)i] = t[(size_t)i]; });
+      break;
+    }
+    case OP_EDGE: {
+      const uint64_t da = p->da, db = p->db;
+      const uint32_t n = p->n;
+      for (uint32_t i = 0; i < n; ++i) {
+        h::wgmma<N, Dt, At, At, TA, TB>(da, db, d);
+        if (i & 1) __asm__ volatile (".rept 1\n nop\n .endr");
+        if (i & 2) __asm__ volatile (".rept 2\n nop\n .endr");
+        if (i & 4) __asm__ volatile (".rept 4\n nop\n .endr");
+        if (i & 8) __asm__ volatile (".rept 8\n nop\n .endr");
+        if (i & 16) __asm__ volatile (".rept 16\n nop\n .endr");
+        if (i & 32) __asm__ volatile (".rept 32\n nop\n .endr");
+        if (i & 64) __asm__ volatile (".rept 64\n nop\n .endr");
+        wgmma_commit_group();
+        wgmma_wait_group<0>();
       }
       break;
     }
@@ -238,6 +392,12 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
         stamp[p->p0] = dt;
       break;
     }
+    case OP_FORMATS:
+      if (p->p3 & 1)
+        chains<true>(arg, p, stamp);
+      else
+        chains<false>(arg, p, stamp);
+      break;
     default: break;
     }
   }

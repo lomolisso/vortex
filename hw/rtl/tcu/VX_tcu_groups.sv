@@ -13,214 +13,154 @@
 
 `include "VX_define.vh"
 
-// wgmma commit/wait groups of the warps of one TCU block.
+// wgmma commit and wait groups of the warps of one TCU block.
 //
-// Per warp: `issued` counts WGMMAs whose first compute uop was accepted,
-// `done` those whose last compute result retired. commit_group pushes
-// `issued` into a FIFO of group boundaries; a group is pending while its
-// boundary exceeds `done`. wait_group N releases its warp once at most N
-// groups are pending. A warp always uses the same block and its uops arrive
-// in order, so the counts of one block are complete for its warps.
-// Each retire, wait and commit drops the warp's boundaries at or below
-// `done`, so the ones held stay within [done, issued].
+// The boundary that a commit_group sets is the number of the warp's last WGMMA
+// in front of it; the scoreboard gives it when the commit_group issues. It is
+// pending until that WGMMA is done. wait_group N releases its warp once at most N
+// groups are pending. N is at most 7, so the 8 newest boundaries decide, and
+// a further one takes the place of the oldest.
 //
-// Timing: satisfied in cycle T (the wait's accept or the satisfying retire)
-// -> unlock pulse at T+1 -> warp schedulable at T+2. One pulse per cycle;
-// simultaneous releases go out lowest warp first.
+// Timing: a wait accepted in cycle T is compared in T+1 and releases its warp in
+// T+2; the last write of a WGMMA in cycle D counts from D+1. One release per
+// cycle, lowest warp first.
 
 module VX_tcu_groups import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter BLOCK_ID = 0
 ) (
-    input wire                  clk,
-    input wire                  reset,
+    input wire                       clk,
+    input wire                       reset,
 
-    input wire                  issue_valid,
-    input wire [NW_WIDTH-1:0]   issue_wid,
+    // a commit_group behind the warp's WGMMA grp_number
+    input wire                       grp_valid,
+    input wire [ISSUE_WIS_W-1:0]     grp_wis,
+    input wire [TCU_WGMMA_CNT_W-1:0] grp_number,
 
-    input wire                  done_valid,
-    input wire [NW_WIDTH-1:0]   done_wid,
+    // the last write of the warp's oldest WGMMA
+    input wire                       done_valid,
+    input wire [ISSUE_WIS_W-1:0]     done_wis,
 
-    // an accepted commit_group or wait_group
-    input wire                  req_valid,
-    input wire                  req_is_wait,
-    input wire [NW_WIDTH-1:0]   req_wid,
-    input wire [2:0]            req_n,
+    // a wait_group wait_n
+    input wire                       wait_valid,
+    input wire [ISSUE_WIS_W-1:0]     wait_wis,
+    input wire [2:0]                 wait_n,
 
-    // The retire counts of this block's warps, and those of every block: a
-    // warpgroup is the warps of one slice index across the blocks.
-    output wire [PER_ISSUE_WARPS-1:0][5:0] done_cnt,
-    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][PER_ISSUE_WARPS-1:0][5:0] done_cnt_all,
-
-    VX_sched_unlock_if.master   unlock_if
+    VX_sched_unlock_if.master        unlock_if
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
     localparam PW     = PER_ISSUE_WARPS;
-    localparam DEPTH  = 8;
-    localparam PTR_W  = `CLOG2(DEPTH);
-    localparam SIZE_W = `CLOG2(DEPTH + 1);
-    // The held boundaries and `issued` stay within [done, done + WGMMAs in
-    // flight], far below 2^(CNT_W-1), so the modular compare is exact.
-    localparam CNT_W  = 6;
+    localparam GROUPS = 8;
+    localparam PTR_W  = `CLOG2(GROUPS);
+    localparam SIZE_W = `CLOG2(GROUPS + 1);
+    localparam CNT_W  = TCU_WGMMA_CNT_W;
 
     // The warps of one block are those of one issue slice.
     `STATIC_ASSERT (`VX_CFG_NUM_TCU_BLOCKS == `VX_CFG_ISSUE_WIDTH,
         ("wgmma groups need one TCU block per issue slice"))
 
-    reg [CNT_W-1:0]  issued_r [PW];
-    reg [CNT_W-1:0]  done_r   [PW];
-    reg [CNT_W-1:0]  fifo_r   [PW][DEPTH];
-    reg [PTR_W-1:0]  head_r   [PW];
-    reg [SIZE_W-1:0] size_r   [PW];
-    reg [PW-1:0]     waiting_r;
-    reg [2:0]        wait_n_r [PW];
-    reg [PW-1:0]     ready_r;
-    reg              unlock_valid_r;
-    reg [NW_WIDTH-1:0] unlock_wid_r;
+    wire [PW-1:0] sat;   // a waiting warp whose groups are done
 
-    wire [ISSUE_WIS_W-1:0] issue_wis = wid_to_wis(issue_wid);
-    wire [ISSUE_WIS_W-1:0] done_wis  = wid_to_wis(done_wid);
-    wire [ISSUE_WIS_W-1:0] req_wis   = wid_to_wis(req_wid);
+    for (genvar w = 0; w < PW; ++w) begin : g_warps
+        reg [CNT_W-1:0]             done_r;
+        reg [GROUPS-1:0][CNT_W-1:0] number_r;
+        reg [GROUPS-1:0]            pending_r;
+        reg [PTR_W-1:0]             next_r;
+        reg                         waiting_r;
+        reg [2:0]                   wait_n_r;
 
-    // boundaries of warp w above d
-    function automatic logic [SIZE_W-1:0] pending(input logic [ISSUE_WIS_W-1:0] w, input logic [CNT_W-1:0] d);
-        logic [CNT_W-1:0] diff;
-        pending = '0;
-        for (integer j = 0; j < DEPTH; ++j) begin
-            diff = fifo_r[w][PTR_W'(head_r[w] + PTR_W'(j))] - d;
-            if ((SIZE_W'(j) < size_r[w]) && (diff != '0) && ~diff[CNT_W-1]) begin
-                pending = pending + SIZE_W'(1);
+        wire grp_fire  = grp_valid && (grp_wis == ISSUE_WIS_W'(w));
+        wire done_fire = done_valid && (done_wis == ISSUE_WIS_W'(w));
+        wire wait_fire = wait_valid && (wait_wis == ISSUE_WIS_W'(w));
+
+        // With what is done in this cycle: a boundary set now would miss it later.
+        wire [CNT_W-1:0] done_n = done_r + CNT_W'(done_fire);
+
+        always @(posedge clk) begin
+            if (reset) begin
+                done_r    <= '0;
+                pending_r <= '0;
+                next_r    <= '0;
+                waiting_r <= 1'b0;
+            end else begin
+                done_r <= done_n;
+                for (integer i = 0; i < GROUPS; ++i) begin
+                    if (grp_fire && (next_r == PTR_W'(i))) begin
+                        pending_r[i] <= (grp_number != done_n);
+                    end else if (number_r[i] == done_n) begin
+                        pending_r[i] <= 1'b0;
+                    end
+                end
+                next_r    <= next_r + PTR_W'(grp_fire);
+                waiting_r <= wait_fire || (waiting_r && ~sat[w]);
+            end
+            if (grp_fire) begin
+                number_r[next_r] <= grp_number;
+            end
+            if (wait_fire) begin
+                wait_n_r <= wait_n;
             end
         end
-    endfunction
 
-    // A wgmma is one operation of the whole warpgroup, so a group is complete
-    // once every warp of the warpgroup has retired past its boundary: the
-    // boundaries are compared against the smallest retire count of the
-    // warpgroup, read from the registers (a retire counts from the next
-    // cycle). A waiting warp is re-checked every cycle; boundaries are dropped
-    // only by the warp's own commit and wait requests.
-    `STATIC_ASSERT (CNT_W == 6, ("wgmma group counts are 6 bits wide"))
-    `STATIC_ASSERT (`VX_CFG_ISSUE_WIDTH == 4, ("a warpgroup spans four blocks"))
+        wire [SIZE_W-1:0] size;
+        `POP_COUNT (size, pending_r);
+        assign sat[w] = waiting_r && (size <= SIZE_W'(wait_n_r));
 
-    for (genvar w = 0; w < PW; ++w) begin : g_done_cnt
-        assign done_cnt[w] = done_r[w];
-    end
+        `RUNTIME_ASSERT (~wait_fire || ~waiting_r, ("%t: %s second wgmma wait of a warp: wid=%0d",
+            $time, INSTANCE_ID, wis_to_wid(ISSUE_WIS_W'(w), ISSUE_ISW_W'(BLOCK_ID))))
 
-    logic [CNT_W-1:0] wg_done [PW];
-    always @(*) begin
-        for (integer w = 0; w < PW; ++w) begin
-            logic [CNT_W-1:0] m, diff;
-            m = done_r[w];
-            for (integer b = 0; b < `VX_CFG_ISSUE_WIDTH; ++b) begin
-                diff = done_cnt_all[b][w] - m;
-                if (diff[CNT_W-1]) m = done_cnt_all[b][w];
+    `ifdef DBG_TRACE_TCU
+        always @(posedge clk) begin
+            if (~reset && grp_fire) begin
+                `TRACE(2, ("%t: %s commit_group: wid=%0d, issued=%0d, done=%0d\n",
+                    $time, INSTANCE_ID, wis_to_wid(ISSUE_WIS_W'(w), ISSUE_ISW_W'(BLOCK_ID)), grp_number, done_n))
             end
-            wg_done[w] = m;
+            if (~reset && wait_fire) begin
+                `TRACE(2, ("%t: %s wait_group: wid=%0d, n=%0d, pending=%0d\n",
+                    $time, INSTANCE_ID, wis_to_wid(ISSUE_WIS_W'(w), ISSUE_ISW_W'(BLOCK_ID)), wait_n, size))
+            end
+            if (~reset && done_fire) begin
+                `TRACE(2, ("%t: %s wgmma done: wid=%0d, number=%0d\n",
+                    $time, INSTANCE_ID, wis_to_wid(ISSUE_WIS_W'(w), ISSUE_ISW_W'(BLOCK_ID)), done_n))
+            end
         end
+    `endif
     end
 
-    wire [CNT_W-1:0] done_inc = done_r[done_wis] + CNT_W'(1);
+    reg [PW-1:0] ready_r;
+    wire [PW-1:0] ready_n = ready_r | sat;
+    wire [PW-1:0] pick;
+    wire [`LOG2UP(PW)-1:0] pick_wis;
+    wire pick_valid;
 
-    wire [SIZE_W-1:0] req_pending = pending(req_wis, wg_done[req_wis]);
-    wire [SIZE_W-1:0] req_live    = req_pending;
-
-    wire req_wait = req_valid && req_is_wait;
-    wire req_commit = req_valid && ~req_is_wait;
-    wire sat_req  = req_wait && (req_pending <= SIZE_W'(req_n));
-
-    reg [PW-1:0] sat_wait;
-    always @(*) begin
-        for (integer w = 0; w < PW; ++w) begin
-            sat_wait[w] = waiting_r[w]
-                       && (pending(ISSUE_WIS_W'(w), wg_done[w]) <= SIZE_W'(wait_n_r[w]));
-        end
-    end
-
-    reg [PW-1:0] ready_n;
-    reg [PW-1:0] pick;
-    always @(*) begin
-        ready_n = ready_r | sat_wait;
-        if (sat_req)  ready_n[req_wis]  = 1'b1;
-        pick = '0;
-        for (integer w = PW-1; w >= 0; --w) begin
-            if (ready_n[w]) pick = PW'(1) << w;
-        end
-    end
-
-    wire [ISSUE_WIS_W-1:0] pick_wis;
-    VX_onehot_encoder #(
+    VX_priority_encoder #(
         .N (PW)
     ) pick_enc (
-        .data_in  (pick),
-        .data_out (pick_wis),
-        `UNUSED_PIN (valid_out)
+        .data_in    (ready_n),
+        .onehot_out (pick),
+        .index_out  (pick_wis),
+        .valid_out  (pick_valid)
     );
 
+    reg unlock_valid_r;
+    reg [NW_WIDTH-1:0] unlock_wid_r;
     always @(posedge clk) begin
         if (reset) begin
-            for (integer w = 0; w < PW; ++w) begin
-                issued_r[w] <= '0;
-                done_r[w]   <= '0;
-                head_r[w]   <= '0;
-                size_r[w]   <= '0;
-            end
-            waiting_r      <= '0;
             ready_r        <= '0;
             unlock_valid_r <= 1'b0;
         end else begin
-            if (issue_valid) begin
-                issued_r[issue_wis] <= issued_r[issue_wis] + CNT_W'(1);
-            end
-            if (done_valid) begin
-                done_r[done_wis] <= done_inc;
-            end
-            if (req_valid) begin
-                // drop the retired boundaries; a commit then pushes
-                head_r[req_wis] <= head_r[req_wis] + PTR_W'(size_r[req_wis] - req_live);
-                size_r[req_wis] <= req_live + SIZE_W'(req_commit);
-            end
-            waiting_r <= (waiting_r | (PW'(req_wait && ~sat_req) << req_wis)) & ~sat_wait;
             ready_r        <= ready_n & ~pick;
-            unlock_valid_r <= (pick != '0);
+            unlock_valid_r <= pick_valid;
         end
-        if (req_commit) begin
-            fifo_r[req_wis][PTR_W'(head_r[req_wis] + PTR_W'(size_r[req_wis]))] <= issued_r[req_wis];
-        end
-        if (req_wait) begin
-            wait_n_r[req_wis] <= req_n;
-        end
-        unlock_wid_r <= wis_to_wid(pick_wis, ISSUE_ISW_W'(BLOCK_ID));
+        unlock_wid_r <= wis_to_wid(ISSUE_WIS_W'(pick_wis), ISSUE_ISW_W'(BLOCK_ID));
     end
 
     assign unlock_if.valid = unlock_valid_r;
     assign unlock_if.wid   = unlock_wid_r;
 
-    `RUNTIME_ASSERT(~req_commit || (req_pending != SIZE_W'(DEPTH)),
-        ("%t: %s wgmma group overflow: wid=%0d", $time, INSTANCE_ID, req_wid))
-    `RUNTIME_ASSERT(~req_wait || ~waiting_r[req_wis],
-        ("%t: %s second wgmma wait of a warp: wid=%0d", $time, INSTANCE_ID, req_wid))
-    `RUNTIME_ASSERT(~done_valid || (done_r[done_wis] != issued_r[done_wis]),
-        ("%t: %s wgmma retire without an issue: wid=%0d", $time, INSTANCE_ID, done_wid))
-    `RUNTIME_ASSERT(~issue_valid || ((issued_r[issue_wis] - done_r[issue_wis]) < CNT_W'(1 << (CNT_W-1))),
-        ("%t: %s too many wgmmas in flight: wid=%0d", $time, INSTANCE_ID, issue_wid))
-    `RUNTIME_ASSERT(~req_valid || (wid_to_isw(req_wid) == ISSUE_ISW_W'(BLOCK_ID)),
-        ("%t: %s wgmma group op of another block: wid=%0d", $time, INSTANCE_ID, req_wid))
-
 `ifdef DBG_TRACE_TCU
     always @(posedge clk) begin
-        if (~reset && req_commit) begin
-            `TRACE(2, ("%t: %s commit_group: wid=%0d, issued=%0d, done=%0d, pending=%0d\n",
-                $time, INSTANCE_ID, req_wid, issued_r[req_wis], done_r[req_wis], req_pending + SIZE_W'(1)))
-        end
-        if (~reset && req_wait) begin
-            `TRACE(2, ("%t: %s wait_group: wid=%0d, n=%0d, pending=%0d\n",
-                $time, INSTANCE_ID, req_wid, req_n, req_pending))
-        end
-        if (~reset && done_valid) begin
-            `TRACE(2, ("%t: %s wgmma-retire: wid=%0d, done=%0d\n", $time, INSTANCE_ID, done_wid, done_inc))
-        end
         if (~reset && unlock_valid_r) begin
             `TRACE(2, ("%t: %s wait-unlock: wid=%0d\n", $time, INSTANCE_ID, unlock_wid_r))
         end
@@ -228,4 +168,3 @@ module VX_tcu_groups import VX_gpu_pkg::*; #(
 `endif
 
 endmodule
-

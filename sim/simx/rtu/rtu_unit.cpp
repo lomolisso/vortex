@@ -394,6 +394,9 @@ Instr::Ptr RtuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
     default:
       std::abort();
     }
+    // The RTU takes in one ray at a time.
+    uop->set_fu_lock(uop_index == 0);
+    uop->set_fu_unlock(uop_index + 1 == total);
   } else {
     std::abort();  // only TRACE / GETWF / GETW are SFU macro-ops
   }

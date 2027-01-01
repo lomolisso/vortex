@@ -11,7 +11,12 @@ enum : uint32_t {
   OP_INIT,      // accumulators from c + p0 (32-bit words [r][lane]), then wgmma fence
   OP_OUT,       // accumulators to out + p0
   OP_MMA,       // wgmma(da, db), commit
-  OP_BURST,     // n x 8 wgmmas alternating (da, db), (da2, db2), no wait
+  OP_BURST,     // n x 8 wgmmas alternating (da, db), (da2, db2), no wait;
+                // p0 != 0: wait_group 0 behind them, cycles before and after to stamps p0 - 1 and p0
+  OP_MIXED,     // wgmma(da, db), then one of half the columns (da2, db2); warp p1 reads the other half of
+                // the registers, to out + p0, before bar.sync p2, the others execute it between the two
+  OP_GROUPS,    // after n cycles 24 wgmmas with a commit each, then wait_group 7, 6 .. 0: cycle of each to stamps 0..7
+  OP_EDGE,      // n times a wgmma, 0 .. n-1 instructions, commit, wait_group 0
   OP_WAIT0,
   OP_WAIT1,
   OP_SPIN,      // n cycles
@@ -37,6 +42,10 @@ enum : uint32_t {
   OP_BEHIND,    // wgmma, the clock, one instruction, the clock: the cycles between the two clock
                 // reads to stamp p0; p1 = 0: the instruction names no
                 // accumulator, 1-3: it reads one of f0-7, f8-15, f16-31, 4-6: it writes one
+  OP_FORMATS,   // chain p1 of kChain n times on the registers from c + p0 (32 of them, then the descriptors of A
+                // and B of each input type), registers to out + p2. p3: 1 a commit behind every wgmma, not one
+                // at the end; 2 wait_group 0 before the registers are read; from 4 on, p3 >> 2 is the stamp of
+                // the start plus one, the next one the end
   OP_COUNT
 };
 
@@ -46,6 +55,22 @@ typedef struct {
 } op_t;
 
 constexpr uint32_t kStamps = 8;
+
+// Chains of wgmmas of different types and widths, all on the registers from f0
+// on, whatever the one before left there: {pair, N}.
+typedef struct { uint32_t pair, n; } link_t;
+constexpr uint32_t kChainCount = 3, kLinks = 8;
+constexpr link_t kChain[kChainCount][kLinks] = {
+  {{PAIR_F16F32, 64}, {PAIR_F16F16, 128}, {PAIR_F16F32, 16}, {PAIR_F16F16, 32},
+   {PAIR_BF16F32, 32}, {PAIR_F16F16, 64}, {PAIR_E4M3F32, 16}, {PAIR_E5M2F32, 64}},
+  {{PAIR_F16F16, 32}, {PAIR_E4M3F32, 64}, {PAIR_F16F16, 128}, {PAIR_F16F32, 16},
+   {PAIR_BF16F32, 16}, {PAIR_F16F16, 32}, {PAIR_BF16F32, 64}, {PAIR_F16F16, 64}},
+  {{PAIR_F16F32, 16}, {PAIR_F16F16, 32}, {PAIR_E4M3F32, 16}, {PAIR_F16F16, 32},
+   {PAIR_E5M2F32, 16}, {PAIR_BF16F32, 32}, {PAIR_F16F16, 64}, {PAIR_E4M3F32, 32}},
+};
+// The input type of a pair: f16, bf16, e4m3, e5m2.
+constexpr uint32_t kInputs = 4;
+constexpr uint32_t input_of(uint32_t pair) { return pair <= PAIR_F16F16 ? 0 : pair - 1; }
 
 // Loads, integer, float and special-register results of one warp: `word` is a
 // word of the image (4 KB), `special` the lane's number. The product is exact, so

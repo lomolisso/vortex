@@ -28,7 +28,7 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
     input  wire [31:0]                  in_tag,
     input  wire [7:0]                   in_warp,
     input  wire [7:0]                   in_unit,
-    input  wire                         in_wgmma,
+    input  wire [1:0]                   in_kind,    // 0 plain, 1 WGMMA, 2 commit_group, 3 the warp's end
     input  wire [7:0]                   in_cd,
     input  wire                         in_f16,
     input  wire [LANES-1:0]             in_tmask,
@@ -68,21 +68,24 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
     output wire [NU-1:0][7:0]           out_warp,
     output wire [NU-1:0][2:0][LANES-1:0][XLEN-1:0] out_data,
     input  wire [NU-1:0]                out_ready,
-    output wire                         out_first,      // of the tensor unit's micro-op
-    output wire                         out_last,
-    output wire [7:0]                   out_m,
-    output wire [7:0]                   out_n,
+
+    input  wire                         start_valid,    // the tensor unit starts a warp's oldest WGMMA
+    input  wire [7:0]                   start_warp,
+    output wire                         grp_valid,      // a commit_group issued behind WGMMA grp_number
+    output wire [7:0]                   grp_warp,
+    output wire [7:0]                   grp_number,
 
     output wire                         issued,
     output wire [7:0]                   issued_warp,
     output wire [7:0]                   issued_unit,
-    output wire                         issued_commits,
 
     output wire [31:0]                  num_warps,
     output wire [31:0]                  num_units,
     output wire [31:0]                  num_opcs,
     output wire [31:0]                  num_banks,
     output wire [31:0]                  tensor_unit,
+    output wire [31:0]                  sfu_unit,
+    output wire [31:0]                  queue_size,
     output wire [31:0]                  desc_ur
 );
     assign num_warps   = 32'(PER_ISSUE_WARPS);
@@ -90,6 +93,8 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
     assign num_opcs    = 32'(`VX_CFG_NUM_OPCS);
     assign num_banks   = 32'(`VX_CFG_NUM_GPR_BANKS);
     assign tensor_unit = 32'(EX_TCU);
+    assign sfu_unit    = 32'(EX_SFU);
+    assign queue_size  = 32'(`VX_CFG_TCU_WGMMA_QUEUE);
     assign desc_ur     = 32'(TCU_WG_DESC_UR);
 
     `STATIC_ASSERT (SIMD_COUNT == 1, ("the bench's instructions are one packet"))
@@ -97,10 +102,11 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
     VX_decode_if     decode_if();
     VX_writeback_if  writeback_if();
     VX_tcu_acc_if    tcu_acc_if();
+    VX_tcu_seq_if    tcu_seq_if();
     VX_dispatch_if   dispatch_if [NU]();
 
     `UNUSED_VAR ({in_warp, in_unit, in_cd, in_rs, in_rd, wb_warp, wb_rd})
-    `UNUSED_VAR ({acc_rd_warp, acc_rd_reg, acc_wr_warp, acc_wr_reg})
+    `UNUSED_VAR ({acc_rd_warp, acc_rd_reg, acc_wr_warp, acc_wr_reg, start_warp})
     `UNUSED_VAR (decode_if.ibuf_pop)
 
     // one slice drives its own warps only
@@ -113,7 +119,13 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
         in_data.tmask    = in_tmask;
         in_data.PC       = PC_BITS'(in_tag);
         in_data.ex_type  = EX_BITS'(in_unit);
-        if (in_wgmma) begin
+        if (in_kind == 2'd2) begin
+            in_data.op_type = INST_OP_BITS'(INST_TCU_COMMIT);
+        end
+        if (in_kind == 2'd3) begin
+            in_data.op_type = INST_OP_BITS'(INST_SFU_TMC);
+        end
+        if (in_kind == 2'd1) begin
             in_data.op_type                  = INST_OP_BITS'(INST_TCU_WGMMA);
             in_data.op_args.tcu.a_from_smem  = 1'b1;
             in_data.op_args.tcu.cd_nregs     = in_cd[1:0];
@@ -166,6 +178,12 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
     assign tcu_acc_if.wr_data  = acc_wr_data;
     assign tcu_acc_if.wr_last  = acc_wr_last;
 
+    assign tcu_seq_if.start_valid = start_valid;
+    assign tcu_seq_if.start_wis   = ISSUE_WIS_W'(start_warp);
+    assign grp_valid              = tcu_seq_if.grp_valid;
+    assign grp_warp               = 8'(tcu_seq_if.grp_wis);
+    assign grp_number             = 8'(tcu_seq_if.grp_number);
+
     wire [ISSUE_WIS_W-1:0] slice_wis;
     wire [EX_BITS-1:0] slice_ex;
     assign issued_warp = 8'(slice_wis);
@@ -180,11 +198,11 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
         .writeback_if  (writeback_if),
         .dispatch_if   (dispatch_if),
         .tcu_acc_if    (tcu_acc_if),
+        .tcu_seq_if    (tcu_seq_if),
         .warp_drain    ('1),
         .warp_issued         (issued),
         .warp_issued_wis     (slice_wis),
-        .warp_issued_ex      (slice_ex),
-        .warp_issued_commits (issued_commits)
+        .warp_issued_ex      (slice_ex)
     );
 
     for (genvar e = 0; e < NU; ++e) begin : g_out
@@ -195,9 +213,5 @@ module VX_acc_order_top import VX_gpu_pkg::*; #(
         assign dispatch_if[e].ready = out_ready[e];
         `UNUSED_VAR (dispatch_if[e].data)
     end
-    assign out_first = dispatch_if[EX_TCU].data.op_args.tcu.is_first_uop;
-    assign out_last  = dispatch_if[EX_TCU].data.op_args.tcu.is_last_uop;
-    assign out_m     = 8'(dispatch_if[EX_TCU].data.op_args.tcu.step_m);
-    assign out_n     = 8'(dispatch_if[EX_TCU].data.op_args.tcu.step_n);
 
 endmodule

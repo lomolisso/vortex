@@ -193,8 +193,9 @@ __attribute__((noinline)) void run(const kernel_arg_t* arg, char* lm) {
 // The steady rate: a chain of C wgmmas, no wait inside, that alternates between
 // a few operand pairs, so that every descriptor stays in a register: one
 // reloaded from the stack holds its wgmma back until the load returns. Warp w
-// starts w * skew cycles late.
-template <int N, typename Dt, typename At, int C>
+// starts w * skew cycles late. Every wgmma is its own group, or with OneCommit
+// the whole chain is one: then the front end has one instruction less per wgmma.
+template <int N, typename Dt, typename At, int C, bool OneCommit>
 __attribute__((noinline)) void run_rate(const kernel_arg_t* arg, char* lm) {
   using Acc = h::acc<N, Dt>;
   const uint32_t t = threadIdx.x, warp = t / 32;
@@ -221,8 +222,7 @@ __attribute__((noinline)) void run_rate(const kernel_arg_t* arg, char* lm) {
   // start to different turns in the chains, whose difference is then no rate.
   const uint32_t loops = 1 + (arg->skew * warp + kSpinTurn / 2) / kSpinTurn;
   // Two passes over the same code from the same accumulators; the second one
-  // counts. The first brings the code into the instruction cache. Its warps start
-  // in step, so that it reads the needed rows only, whatever its misses cost.
+  // counts. The first brings the code into the instruction cache.
   Acc d;
   uint64_t t0 = 0, t1 = 0;
   uint32_t passes = 2;
@@ -237,7 +237,8 @@ __attribute__((noinline)) void run_rate(const kernel_arg_t* arg, char* lm) {
     t0 = csr_read(VX_CSR_MCYCLE);
     vt::detail::unroll_for<C>([&](auto i) __attribute__((always_inline)) {
       h::wgmma<N, Dt, At, At, false, false>(da[i % kRateTiles], db[i % kRateTiles], d, true);
-      wgmma_commit_group();
+      if constexpr (!OneCommit || i == C - 1)
+        wgmma_commit_group();
     });
     wgmma_wait_group<0>();
     t1 = csr_read(VX_CSR_MCYCLE);
@@ -257,12 +258,22 @@ __attribute__((noinline)) void run_rate(const kernel_arg_t* arg, char* lm) {
 }
 
 // The rate is measured on the widest tile, K-major.
-template <typename Dt, typename At>
-void rate(const kernel_arg_t* arg, char* lm) {
+template <typename Dt, typename At, int C>
+void rate_chain(const kernel_arg_t* arg, char* lm) {
   constexpr int N = std::is_same_v<Dt, vt::fp16> ? 128 : 64;
+  if (arg->one_commit)
+    run_rate<N, Dt, At, C, true>(arg, lm);
+  else
+    run_rate<N, Dt, At, C, false>(arg, lm);
+}
+
+// Not inlined: with these branches inside body() clang's register allocator
+// crashes while it hoists spills.
+template <typename Dt, typename At>
+__attribute__((noinline)) void rate(const kernel_arg_t* arg, char* lm) {
   switch (arg->chain) {
-  case kRateChains[0]: run_rate<N, Dt, At, kRateChains[0]>(arg, lm); break;
-  case kRateChains[1]: run_rate<N, Dt, At, kRateChains[1]>(arg, lm); break;
+  case kRateChains[0]: rate_chain<Dt, At, kRateChains[0]>(arg, lm); break;
+  case kRateChains[1]: rate_chain<Dt, At, kRateChains[1]>(arg, lm); break;
   }
 }
 

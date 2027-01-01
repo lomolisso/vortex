@@ -46,9 +46,6 @@ package VX_tcu_pkg;
     // Set configuration parameters
     localparam TCU_NT = `VX_CFG_NUM_THREADS;
 
-    localparam TCU_WG_NRA = 4;  // A registers per warp (fixed)
-    localparam TCU_WG_NR = 32;  // max NRC (C/D registers, variable via cd_nregs)
-
     localparam TCU_NR = 8;
     localparam TCU_DK = 0;
     localparam TCU_DP = 0;
@@ -86,30 +83,6 @@ package VX_tcu_pkg;
     localparam TCU_B_BLOCK_SIZE = TCU_TC_K * TCU_TC_N;
     localparam TCU_B_SUB_BLOCKS = TCU_BLOCK_CAP / TCU_B_BLOCK_SIZE;
 
-    // WGMMA per-warp tile dimensions (NRA=4 fixed, NRC=NR variable).
-    // Derived from block geometry: xtileM = 2*tcM, xtileK = 2*tcK.
-    localparam TCU_WG_TILE_M = 2 * TCU_TC_M;
-    localparam TCU_WG_TILE_K = 2 * TCU_TC_K;
-    localparam TCU_WG_FEDP_K = TCU_TC_K;
-    localparam TCU_WG_TILE_N = (TCU_WG_NR * TCU_NT) / TCU_WG_TILE_M;
-
-    // WG step counts: block geometry (TC_M/TC_N/TC_K) unchanged, tile is larger
-    localparam TCU_WG_M_STEPS = TCU_WG_TILE_M / TCU_TC_M;
-    localparam TCU_WG_N_STEPS = TCU_WG_TILE_N / TCU_TC_N;
-    localparam TCU_WG_K_STEPS = TCU_WG_TILE_K / TCU_WG_FEDP_K;
-
-    localparam TCU_WG_UOPS = TCU_WG_M_STEPS * TCU_WG_N_STEPS * TCU_WG_K_STEPS;
-
-    // WG A/B micro-tiling (block geometry is shared with non-WG)
-    localparam TCU_WG_A_BLOCK_SIZE = TCU_TC_M * TCU_TC_K;
-    localparam TCU_WG_A_DATA_SIZE  = TCU_TC_M * TCU_WG_FEDP_K;
-    localparam TCU_WG_A_SUB_BLOCKS = TCU_BLOCK_CAP / TCU_WG_A_BLOCK_SIZE;
-
-    localparam TCU_WG_B_BLOCK_SIZE = TCU_WG_FEDP_K * TCU_TC_N;
-    localparam TCU_WG_B_SUB_BLOCKS = TCU_BLOCK_CAP / TCU_WG_B_BLOCK_SIZE;
-
-    localparam TCU_WG_RS2_WIDTH = (TCU_WG_B_BLOCK_SIZE > TCU_BLOCK_CAP) ? TCU_WG_B_BLOCK_SIZE : TCU_BLOCK_CAP;
-
     localparam TCU_MIN_FMT_WIDTH = 4; //int4
     localparam TCU_MAX_ELT_RATIO = 32 / TCU_MIN_FMT_WIDTH;
 
@@ -120,7 +93,6 @@ package VX_tcu_pkg;
 
     // Register base addresses
     localparam TCU_RC    = 0;
-    localparam TCU_WG_RA = 24;     // WGMMA A register base (fixed f24..f27)
     localparam TCU_RA = 10;
     localparam TCU_RB = (TCU_NRB == 4) ? 28 : 24;
 
@@ -304,10 +276,9 @@ package VX_tcu_pkg;
                 trace_fmt(level, op_args.tcu.fmt_s);
                 `TRACE(level, ("."));
                 trace_fmt(level, op_args.tcu.fmt_d);
-                `TRACE(level, (".%0d.%sS.%0d.%0d",
+                `TRACE(level, (".%0d.%sS",
                     (op_args.tcu.cd_nregs == 2'd0) ? 8 : (op_args.tcu.cd_nregs == 2'd1) ? 16 : 32,
-                    op_args.tcu.a_from_smem ? "S" : "R",
-                    op_args.tcu.step_m, op_args.tcu.step_n));
+                    op_args.tcu.a_from_smem ? "S" : "R"));
             end
             INST_TCU_COMMIT: `TRACE(level, ("WGMMA.COMMIT_GROUP"))
             INST_TCU_WAIT:   `TRACE(level, ("WGMMA.WAIT_GROUP.%0d", op_args.tcu.step_m))
@@ -317,6 +288,19 @@ package VX_tcu_pkg;
 `endif
 
     `DECL_EXECUTE_T (tcu, `VX_CFG_NUM_TCU_LANES);
+
+    // A WGMMA's micro-op, the same one in the four blocks of its warpgroup.
+    typedef struct packed {
+        logic [ISSUE_WIS_W-1:0]   wis;
+        logic [RV_REGS_BITS-1:0]  regno;  // the accumulator
+        logic                     f16;    // it holds two f16 per lane, of which
+        logic                     high;   // this micro-op computes one
+        logic                     last;   // the WGMMA's last one
+    } tcu_wg_op_t;
+
+    // From a WGMMA's micro-op to its result in the register file: two cycles to
+    // read the accumulator, one into the dot product, one behind it.
+    localparam TCU_ACC_LATENCY = `VX_CFG_TCU_LATENCY + 4;
 
 endpackage
 

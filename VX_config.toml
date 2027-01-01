@@ -688,6 +688,8 @@ VX_CFG_TCU_INT4_ENABLE = false
 # The TCU runs WGMMA as on the H100: smem descriptors into the CTA's local memory,
 # the H100 accumulator fragment layout, f16 accumulators packed two per register.
 # Needs 32 threads, ISSUE_WIDTH 4, DXA and the TFR or DPI backend.
+# WGMMAs that warp 0 of a warpgroup may have issued before they start: their commands wait in the tensor unit.
+VX_CFG_TCU_WGMMA_QUEUE = 6
 
 [dxa]
 # Cluster-level DXA engine count, decoupled from cores/socket size.

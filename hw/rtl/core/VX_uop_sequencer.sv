@@ -129,9 +129,7 @@ module VX_uop_sequencer import
     // TCU uop expander
     // ------------------------------------------------------------------
     assign uop_in_valid[UOP_TCU] = (uop_in_data.ex_type == EX_TCU)
-        && (uop_in_data.op_type == INST_TCU_WMMA
-        || uop_in_data.op_type == INST_TCU_WGMMA
-        );
+                                && (uop_in_data.op_type == INST_TCU_WMMA);
     VX_tcu_uops tcu_uops (
         .clk       (clk),
         .reset     (reset),
@@ -219,7 +217,7 @@ module VX_uop_sequencer import
     always_comb begin
         if (uop_active) begin
             output_if.data     = uop_data;
-            // fu_lock is set by the uop expander (e.g. VX_tcu_uops)
+            // fu_lock is set by the uop expander (e.g. VX_gfx_uops)
         end else if (input_if.valid && rel_valid) begin
             output_if.data = rel_sent ? rel_op : rel_cfence;
         end else begin

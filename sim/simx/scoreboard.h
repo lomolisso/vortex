@@ -68,11 +68,21 @@ public:
   // run in order and do not wait for each other.
   void reserve_acc(const instr_trace_t* trace);
 
-  // The warp's oldest WGMMA writes its last register in `cycle`.
-  void acc_done_at(uint32_t wid, uint64_t cycle);
+  // A WGMMA waits at issue for a number, and warp 0 of a warpgroup, whose
+  // command the tensor unit stores, for a place in its queue.
+  bool acc_full(const instr_trace_t* trace) const;
 
-  // Applies what is done by now, before the cycle's issue decision.
+  // The oldest WGMMA of the four warps of warpgroup wg starts (its command
+  // leaves the queue), or writes its last register, in `cycle`.
+  void acc_started_at(uint32_t wg, uint64_t cycle);
+  void acc_done_at(uint32_t wg, uint64_t cycle);
+
+  // Applies what has started and is done by now, before the cycle's issue decision.
   void acc_update();
+
+  uint8_t acc_issued(uint32_t wid) const { return acc_.at(wid).issued; }
+  uint8_t acc_done(uint32_t wg) const { return acc_wg_.at(wg).done; }
+  bool acc_pending(uint32_t wid) const { return this->acc_issued(wid) != this->acc_done(wid / 4); }
 #endif
 
 protected:
@@ -110,13 +120,20 @@ private:
 
   struct acc_state_t {
     uint8_t issued = 0;
-    uint8_t done = 0;
     std::array<uint8_t, ACC_BLOCKS> number{};
     std::array<bool, ACC_BLOCKS> valid{};
   };
 
+  // Counted once for the four warps of a warpgroup: a WGMMA is theirs together.
+  struct acc_wg_t {
+    uint8_t started = 0;
+    uint8_t done = 0;
+  };
+
   std::vector<acc_state_t> acc_;
-  std::deque<std::pair<uint64_t, uint32_t>> acc_done_;  // cycle, warp
+  std::vector<acc_wg_t> acc_wg_;
+  std::deque<std::pair<uint64_t, uint32_t>> acc_started_;  // cycle, warpgroup
+  std::deque<std::pair<uint64_t, uint32_t>> acc_done_;
 
   bool acc_marked(uint32_t wid, const RegOpd& reg) const;
   uint32_t acc_older_writers(const instr_trace_t* trace) const;

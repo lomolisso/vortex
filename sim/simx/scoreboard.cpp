@@ -29,6 +29,7 @@ Scoreboard::Scoreboard(const SimContext& ctx, const char* name)
   }
 #ifdef VX_CFG_EXT_TCU_ENABLE
   acc_.resize(VX_CFG_NUM_WARPS);
+  acc_wg_.resize(VX_CFG_NUM_WARPS / 4);
 #endif
   this->on_reset();
 }
@@ -49,6 +50,8 @@ void Scoreboard::on_reset() {
   issues_ = 0;
 #ifdef VX_CFG_EXT_TCU_ENABLE
   std::fill(acc_.begin(), acc_.end(), acc_state_t{});
+  std::fill(acc_wg_.begin(), acc_wg_.end(), acc_wg_t{});
+  acc_started_.clear();
   acc_done_.clear();
 #endif
 }
@@ -62,15 +65,13 @@ bool Scoreboard::acc_marked(uint32_t wid, const RegOpd& reg) const {
   return reg.type == RegType::Float && acc_.at(wid).valid.at(acc_block(reg.idx));
 }
 
-// Older instructions that still write an accumulator of this WGMMA, whose
-// first micro-op waits for them all.
+// Older instructions that still write an accumulator of this WGMMA, which
+// waits for them all.
 uint32_t Scoreboard::acc_older_writers(const instr_trace_t* trace) const {
   auto tcu_p = std::get_if<TcuType>(&trace->op_type);
   if (tcu_p == nullptr || !tcu_is_wgmma(*tcu_p))
     return 0;
   auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
-  if (!args.is_first_uop)
-    return 0;
   const uint32_t regs = uint32_t(in_use_regs_.at(trace->wid).at((int)RegType::Float).to_ullong());
   return regs & uint32_t((uint64_t(1) << tcu_h100::nrc(args.cd_nregs)) - 1);
 }
@@ -79,7 +80,6 @@ void Scoreboard::reserve_acc(const instr_trace_t* trace) {
   auto& s = acc_.at(trace->wid);
   auto args = std::get<IntrTcuArgs>(trace->instr_ptr->get_args());
   ++s.issued;
-  __assert(s.issued != s.done, "more WGMMAs in flight than their numbers tell apart");
   const uint32_t last = acc_block(tcu_h100::nrc(args.cd_nregs) - 1);
   for (uint32_t b = 0; b <= last; ++b) {
     s.number.at(b) = s.issued;
@@ -87,17 +87,39 @@ void Scoreboard::reserve_acc(const instr_trace_t* trace) {
   }
 }
 
-void Scoreboard::acc_done_at(uint32_t wid, uint64_t cycle) {
-  acc_done_.push_back({cycle, wid});
+bool Scoreboard::acc_full(const instr_trace_t* trace) const {
+  auto tcu_p = std::get_if<TcuType>(&trace->op_type);
+  if (tcu_p == nullptr || !tcu_is_wgmma(*tcu_p))
+    return false;
+  const uint8_t issued = this->acc_issued(trace->wid);
+  const auto& g = acc_wg_.at(trace->wid / 4);
+  return uint8_t(issued - g.done) == 255
+      || (trace->wid % 4 == 0 && uint8_t(issued - g.started) >= VX_CFG_TCU_WGMMA_QUEUE);
+}
+
+void Scoreboard::acc_started_at(uint32_t wg, uint64_t cycle) {
+  acc_started_.push_back({cycle, wg});
+}
+
+void Scoreboard::acc_done_at(uint32_t wg, uint64_t cycle) {
+  acc_done_.push_back({cycle, wg});
 }
 
 void Scoreboard::acc_update() {
-  while (!acc_done_.empty() && acc_done_.front().first <= SimPlatform::instance().cycles()) {
-    auto& s = acc_.at(acc_done_.front().second);
-    ++s.done;
-    for (uint32_t b = 0; b < ACC_BLOCKS; ++b) {
-      if (s.number.at(b) == s.done)
-        s.valid.at(b) = false;
+  const uint64_t now = SimPlatform::instance().cycles();
+  while (!acc_started_.empty() && acc_started_.front().first <= now) {
+    ++acc_wg_.at(acc_started_.front().second).started;
+    acc_started_.pop_front();
+  }
+  while (!acc_done_.empty() && acc_done_.front().first <= now) {
+    const uint32_t wg = acc_done_.front().second;
+    const uint8_t done = ++acc_wg_.at(wg).done;
+    for (uint32_t w = 4 * wg; w < 4 * wg + 4; ++w) {
+      auto& s = acc_.at(w);
+      for (uint32_t b = 0; b < ACC_BLOCKS; ++b) {
+        if (s.number.at(b) == done)
+          s.valid.at(b) = false;
+      }
     }
     acc_done_.pop_front();
   }

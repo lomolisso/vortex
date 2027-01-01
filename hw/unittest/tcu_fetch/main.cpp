@@ -28,18 +28,6 @@ double sc_time_stamp() { return double(timestamp); }
 
 using namespace tcu_fetch_cases;
 
-template <typename T>
-static void setf(T& s, uint32_t lsb, uint32_t w, uint64_t v) {
-  const uint64_t m = ((w >= 64) ? ~0ull : ((1ull << w) - 1)) << lsb;
-  s = T((uint64_t(s) & ~m) | ((v << lsb) & m));
-}
-template <std::size_t N>
-static void setf(VlWide<N>& s, uint32_t lsb, uint32_t w, uint64_t v) {
-  for (uint32_t i = 0; i < w; ++i) {
-    const uint32_t p = lsb + i, bit = 1u << (p % 32);
-    if ((v >> i) & 1) s[p / 32] |= bit; else s[p / 32] &= ~bit;
-  }
-}
 template <std::size_t N>
 static uint32_t getf(const VlWide<N>& s, uint32_t lsb, uint32_t w) {
   uint32_t v = 0;
@@ -57,10 +45,8 @@ public:
     vcd_.open("trace.vcd");
   #endif
     top_.reset = 1;
-    top_.op_valid = 0;
     top_.op_fire = 0;
     top_.start_valid = 0;
-    top_.coming = 0;
     top_.mem_req_ready = 0;
     top_.mem_rsp_valid = 0;
     for (int i = 0; i < 4; ++i) { this->phase(0); this->phase(1); }
@@ -76,28 +62,16 @@ public:
   const char* name() const override { return "RTL"; }
 
   void eval(const Inputs& in, uint64_t rsp_tag, Outputs& out) override {
-    constexpr uint32_t WID_W = 31 - __builtin_clz(VX_CFG_NUM_WARPS);
     constexpr uint32_t ROW_W = LMEM_LOG - 7;
-    for (uint32_t b = 0; b < NB; ++b) {
-      const auto& o = in.op[b];
-      setf(top_.op_valid, b, 1, o.valid);
-      setf(top_.op_first, b, 1, o.first);
-      setf(top_.op_wid, b * WID_W, WID_W, o.wid);
-      setf(top_.op_step_m, b * 4, 4, o.m);
-      setf(top_.op_step_n, b * 5, 5, o.n);
-      setf(top_.op_step_k, b * 4, 4, o.k);
-      setf(top_.op_cd_nregs, b * 2, 2, o.cd);
-      setf(top_.op_packed, b, 1, o.packed);
-      setf(top_.op_esize16, b, 1, o.esize16);
-      setf(top_.op_desc_a, b * 64, 64, o.da);
-      setf(top_.op_desc_b, b * 64, 64, o.db);
-      setf(top_.op_slot_base, b * LMEM_LOG, LMEM_LOG, o.base);
-    }
     top_.op_fire = 0;
-    top_.start_valid = in.start_valid;
-    top_.start_wid = in.start_wid;
-    for (uint32_t w = 0; w < VX_CFG_NUM_WARPS; ++w)
-      setf(top_.coming, w, 1, in.coming[w]);
+    top_.start_valid = 0;
+    top_.start_desc_a = in.start.da;
+    top_.start_desc_b = in.start.db;
+    top_.start_base = in.start.base;
+    top_.start_cd_nregs = in.start.lg_n - 3;
+    top_.start_packed = in.start.packed;
+    top_.start_esize16 = in.start.e16;
+    top_.start_user = 0;
     top_.mem_req_ready = in.req_ready;
     top_.mem_rsp_valid = in.rsp_valid;
     top_.mem_rsp_tag = uint32_t(rsp_tag);
@@ -122,19 +96,22 @@ public:
         r.row[c] = getf(top_.mem_req_row, c * ROW_W, ROW_W);
       }
     }
+    out.start_ready = top_.start_count != 2;
+    out.ready = top_.op_ready;
+    if (!out.ready) return;
+    out.step = Step{top_.op_k, top_.op_j, top_.op_h, top_.op_e};
+    out.last = top_.op_last;
     for (uint32_t b = 0; b < NB; ++b) {
-      out.ready[b] = (top_.op_ready >> b) & 1;
-      if (!out.ready[b]) continue;
       for (uint32_t w = 0; w < 32; ++w)
         out.a[b][w] = top_.op_a[32 * b + w];
       for (uint32_t w = 0; w < 16; ++w)
-        out.b[b][w] = top_.op_b[32 * b + 16 * (in.op[b].n & 1) + w];
+        out.b[b][w] = top_.op_b[w];
     }
   }
 
-  void clock(const bool fire[NB]) override {
-    for (uint32_t b = 0; b < NB; ++b)
-      setf(top_.op_fire, b, 1, fire[b]);
+  void clock(bool fire, bool start) override {
+    top_.op_fire = fire;
+    top_.start_valid = start;
     this->phase(0);
     this->phase(1);
   }

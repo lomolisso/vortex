@@ -37,11 +37,13 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     input  wire [`VX_CFG_NUM_WARPS-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] tcu_slot_base,
     input  wire [`VX_CFG_NUM_WARPS-1:0]        tcu_wg_rank_ok,
 
-    // A CTA starts on a warp, and the tensor micro-ops that leave issue
-    input  wire                                tcu_start_valid,
-    input  wire [NW_WIDTH-1:0]                 tcu_start_wid,
-    input  wire [`VX_CFG_ISSUE_WIDTH-1:0]      tcu_issue_valid,
-    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0] tcu_issue_wid,
+    // Per block, a commit_group behind the warp's WGMMA grp_number; and the start
+    // of a warp's oldest WGMMA, the same for all blocks
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0]      grp_valid,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][ISSUE_WIS_W-1:0] grp_wis,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][TCU_WGMMA_CNT_W-1:0] grp_number,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0]      start_valid,
+    output wire [`VX_CFG_ISSUE_WIDTH-1:0][ISSUE_WIS_W-1:0] start_wis,
 
     // Per block, the release of a warp whose wgmma wait_group is satisfied
     output wire [`VX_CFG_NUM_TCU_BLOCKS-1:0]               unlock_valid,
@@ -62,6 +64,8 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0][INST_OP_BITS-1:0] dispatch_op_type,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0][TCU_FMT_WIDTH-1:0] dispatch_fmt_s,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0][TCU_FMT_WIDTH-1:0] dispatch_fmt_d,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0][1:0] dispatch_cd_nregs,
+    input  wire [`VX_CFG_ISSUE_WIDTH-1:0] dispatch_a_from_smem,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0][3:0] dispatch_step_m,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0][4:0] dispatch_step_n,
     input  wire [`VX_CFG_ISSUE_WIDTH-1:0][3:0] dispatch_step_k,
@@ -116,6 +120,7 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
     VX_dispatch_if dispatch_if[`VX_CFG_ISSUE_WIDTH]();
     VX_commit_if   commit_if  [`VX_CFG_ISSUE_WIDTH]();
     VX_tcu_acc_if  acc_if     [`VX_CFG_ISSUE_WIDTH]();
+    VX_tcu_seq_if  seq_if     [`VX_CFG_ISSUE_WIDTH]();
 
     VX_sched_unlock_if unlock_if [`VX_CFG_NUM_TCU_BLOCKS]();
     for (genvar i = 0; i < `VX_CFG_NUM_TCU_BLOCKS; ++i) begin : g_unlock
@@ -142,6 +147,8 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
             dispatch_if[i].data.op_type             = dispatch_op_type[i];
             dispatch_if[i].data.op_args.tcu.fmt_s   = dispatch_fmt_s[i];
             dispatch_if[i].data.op_args.tcu.fmt_d   = dispatch_fmt_d[i];
+            dispatch_if[i].data.op_args.tcu.cd_nregs = dispatch_cd_nregs[i];
+            dispatch_if[i].data.op_args.tcu.a_from_smem = dispatch_a_from_smem[i];
             dispatch_if[i].data.op_args.tcu.step_m  = dispatch_step_m[i];
             dispatch_if[i].data.op_args.tcu.step_n  = dispatch_step_n[i];
             dispatch_if[i].data.op_args.tcu.step_k  = dispatch_step_k[i];
@@ -151,6 +158,13 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
             dispatch_if[i].data.sop                 = dispatch_sop[i];
             dispatch_if[i].data.eop                 = dispatch_eop[i];
         end
+
+        // ---- WGMMA counts ----------------------------------------------------
+        assign seq_if[i].grp_valid  = grp_valid[i];
+        assign seq_if[i].grp_wis    = grp_wis[i];
+        assign seq_if[i].grp_number = grp_number[i];
+        assign start_valid[i]       = seq_if[i].start_valid;
+        assign start_wis[i]         = seq_if[i].start_wis;
 
         // ---- Accumulators ----------------------------------------------------
         assign acc_rd_valid[i] = acc_if[i].rd_valid;
@@ -194,12 +208,9 @@ module VX_tcu_unit_top import VX_gpu_pkg::*, VX_tcu_pkg::*; (
         .tcu_row_if  (tcu_row_if),
         .tcu_slot_base  (tcu_slot_base),
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
-        .tcu_start_valid (tcu_start_valid),
-        .tcu_start_wid  (tcu_start_wid),
-        .tcu_issue_valid (tcu_issue_valid),
-        .tcu_issue_wid  (tcu_issue_wid),
         .unlock_if   (unlock_if),
         .acc_if      (acc_if),
+        .seq_if      (seq_if),
         .dispatch_if (dispatch_if),
         .commit_if   (commit_if)
     );

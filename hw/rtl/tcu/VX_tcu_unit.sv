@@ -32,15 +32,10 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     input wire [`VX_CFG_NUM_WARPS-1:0][`VX_CFG_LMEM_LOG_SIZE-1:0] tcu_slot_base,
     // each warp's CTA rank agrees with its warp id mod 4
     input wire [`VX_CFG_NUM_WARPS-1:0] tcu_wg_rank_ok,
-    // a CTA starts on this warp
-    input wire               tcu_start_valid,
-    input wire [NW_WIDTH-1:0] tcu_start_wid,
-    // tensor micro-ops that leave issue
-    input wire [`VX_CFG_ISSUE_WIDTH-1:0] tcu_issue_valid,
-    input wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0] tcu_issue_wid,
-
     // Per block, the accumulators at the register file
     VX_tcu_acc_if.master     acc_if [`VX_CFG_ISSUE_WIDTH],
+    // Per block, the scoreboard's counts of the WGMMAs
+    VX_tcu_seq_if.master     seq_if [`VX_CFG_ISSUE_WIDTH],
 
     // Per block, the release of a warp whose wgmma wait_group is satisfied.
     VX_sched_unlock_if.master unlock_if [`VX_CFG_NUM_TCU_BLOCKS],
@@ -60,12 +55,6 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
 
     VX_execute_if #(
         .data_t (tcu_execute_t)
-    ) per_block_execute_if[BLOCK_SIZE]();
-
-    // commit_group and wait_group are taken here, ahead of the AGU/core
-    // split: they use no FEDP slot, operand fetch or metadata path.
-    VX_execute_if #(
-        .data_t (tcu_execute_t)
     ) lane_execute_if[BLOCK_SIZE]();
 
     VX_lane_dispatch #(
@@ -79,21 +68,9 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         .execute_if (lane_execute_if)
     );
 
-    wire [BLOCK_SIZE-1:0] grp_req_fire;
-    wire [BLOCK_SIZE-1:0] grp_req_ready;
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_grp_split
-        wire is_grp = (lane_execute_if[bi].data.op_type == INST_TCU_COMMIT)
-                   || (lane_execute_if[bi].data.op_type == INST_TCU_WAIT);
-        assign per_block_execute_if[bi].valid = lane_execute_if[bi].valid && ~is_grp;
-        assign per_block_execute_if[bi].data  = lane_execute_if[bi].data;
-        assign lane_execute_if[bi].ready = is_grp ? grp_req_ready[bi] : per_block_execute_if[bi].ready;
-        assign grp_req_fire[bi] = lane_execute_if[bi].valid && is_grp && grp_req_ready[bi];
-    end
-
-    VX_result_if #(
-        .data_t (tcu_result_t)
-    ) per_block_result_if[BLOCK_SIZE]();
-
+    // Only a WMMA goes to the cores as an instruction. A WGMMA leaves its command
+    // with the sequencer, a wait_group its number with the groups; they and
+    // commit_group, which the groups have from the scoreboard, commit at once.
     VX_execute_if #(
         .data_t (tcu_execute_t)
     ) core_execute_if[BLOCK_SIZE]();
@@ -102,55 +79,29 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         .data_t (tcu_result_t)
     ) core_result_if[BLOCK_SIZE]();
 
+    tcu_execute_t          lane_data [BLOCK_SIZE];
+    wire [BLOCK_SIZE-1:0]  cmd_ready, cmd_fire, wgmma_fire;
     for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_split
-        assign core_execute_if[bi].valid = per_block_execute_if[bi].valid;
-        assign core_execute_if[bi].data  = per_block_execute_if[bi].data;
-        assign per_block_execute_if[bi].ready = core_execute_if[bi].ready;
-    end
-
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_result_passthru
-        assign per_block_result_if[bi].valid = core_result_if[bi].valid;
-        assign per_block_result_if[bi].data  = core_result_if[bi].data;
-        assign core_result_if[bi].ready      = per_block_result_if[bi].ready;
+        wire is_wmma = (lane_execute_if[bi].data.op_type == INST_TCU_WMMA);
+        assign lane_data[bi] = lane_execute_if[bi].data;
+        assign core_execute_if[bi].valid = lane_execute_if[bi].valid && is_wmma;
+        assign core_execute_if[bi].data  = lane_execute_if[bi].data;
+        assign lane_execute_if[bi].ready = is_wmma ? core_execute_if[bi].ready : cmd_ready[bi];
+        assign cmd_fire[bi]   = lane_execute_if[bi].valid && ~is_wmma && cmd_ready[bi];
+        assign wgmma_fire[bi] = cmd_fire[bi] && (lane_execute_if[bi].data.op_type == INST_TCU_WGMMA);
     end
 
     // -----------------------------------------------------------------------
-    // WGMMA operands: the warpgroup's fetch engine
+    // WGMMAs
     // -----------------------------------------------------------------------
 
-    wire [BLOCK_SIZE-1:0]                                          exec_valid_w;
-    wire [BLOCK_SIZE-1:0]                                          exec_ready_w;
-    tcu_execute_t                                                  exec_data_w [BLOCK_SIZE];
-    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_obs
-        assign exec_valid_w[bi]    = core_execute_if[bi].valid;
-        assign exec_ready_w[bi]    = core_execute_if[bi].ready;
-        assign exec_data_w[bi]     = core_execute_if[bi].data;
-    end
-
-    // The warps with a tensor micro-op between issue and their block.
-    wire [`VX_CFG_NUM_WARPS-1:0] coming;
-    for (genvar w = 0; w < `VX_CFG_NUM_WARPS; ++w) begin : g_coming
-        localparam B = 32'(wid_to_isw(NW_WIDTH'(w)));
-        wire none;
-        VX_pending_size #(
-            .SIZE (64)
-        ) in_flight (
-            .clk   (clk),
-            .reset (reset),
-            .incr  (tcu_issue_valid[B] && (tcu_issue_wid[B] == NW_WIDTH'(w))),
-            .decr  (lane_execute_if[B].valid && lane_execute_if[B].ready && (lane_execute_if[B].data.header.wid == NW_WIDTH'(w))),
-            .empty (none),
-            `UNUSED_PIN (alm_empty),
-            `UNUSED_PIN (full),
-            `UNUSED_PIN (alm_full),
-            `UNUSED_PIN (size)
-        );
-        assign coming[w] = ~none;
-    end
-
-    wire [BLOCK_SIZE-1:0][TCU_WG_A_DATA_SIZE-1:0][`VX_CFG_XLEN-1:0] operand_a;
-    wire [BLOCK_SIZE-1:0][TCU_WG_RS2_WIDTH-1:0][`VX_CFG_XLEN-1:0] operand_b;
-    wire [BLOCK_SIZE-1:0]                                         operand_ready;
+    wire                                 wg_start_valid;
+    wire [ISSUE_WIS_W-1:0]               wg_start_wis;
+    wire                                 wg_op_valid;
+    tcu_wg_op_t                          wg_op;
+    wire [TCU_FMT_WIDTH-1:0]             wg_fmt_s;
+    wire [BLOCK_SIZE-1:0][31:0][31:0]    wg_a;
+    wire [15:0][31:0]                    wg_b;
 
     VX_tcu_wgmma #(
         .INSTANCE_ID (`SFORMATF(("%s-wgmma", INSTANCE_ID))),
@@ -161,19 +112,24 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     `ifdef PERF_ENABLE
         .tcu_perf       (tcu_perf),
     `endif
-        .exec_valid     (exec_valid_w),
-        .exec_ready     (exec_ready_w),
-        .exec_data      (exec_data_w),
+        .cmd_valid      (wgmma_fire),
+        .cmd_data       (lane_data),
         .slot_base      (tcu_slot_base),
         .wg_rank_ok     (tcu_wg_rank_ok),
-        .start_valid    (tcu_start_valid),
-        .start_wid      (tcu_start_wid),
-        .coming         (coming),
+        .start_valid    (wg_start_valid),
+        .start_wis      (wg_start_wis),
         .tcu_row_if     (tcu_row_if),
-        .operand_a      (operand_a),
-        .operand_b      (operand_b),
-        .operand_ready  (operand_ready)
+        .op_valid       (wg_op_valid),
+        .op_data        (wg_op),
+        .op_fmt_s       (wg_fmt_s),
+        .op_a           (wg_a),
+        .op_b           (wg_b)
     );
+
+    for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_seq_if
+        assign seq_if[bi].start_valid = wg_start_valid;
+        assign seq_if[bi].start_wis   = wg_start_wis;
+    end
 
     // -----------------------------------------------------------------------
     // TCU core instances
@@ -186,9 +142,11 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
             `SCOPE_IO_BIND (block_idx)
             .clk        (clk),
             .reset      (reset),
-            .tbuf_rs1_data (operand_a[block_idx]),
-            .tbuf_rs2_data (operand_b[block_idx]),
-            .tbuf_ready    (operand_ready[block_idx]),
+            .wg_valid   (wg_op_valid),
+            .wg_op      (wg_op),
+            .wg_fmt_s   (wg_fmt_s),
+            .wg_a       (wg_a[block_idx]),
+            .wg_b       (wg_b),
             .acc_if     (acc_if[block_idx]),
             .execute_if (core_execute_if[block_idx]),
             .result_if  (core_result_if[block_idx])
@@ -196,7 +154,7 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
     end
 
     // -----------------------------------------------------------------------
-    // wgmma groups: per-block trackers and the commit/wait results, which
+    // wgmma groups, and the commits of the instructions without a result, which
     // yield to the core results.
     // -----------------------------------------------------------------------
 
@@ -204,53 +162,44 @@ module VX_tcu_unit import VX_gpu_pkg::*, VX_tcu_pkg::*; #(
         .data_t (tcu_result_t)
     ) gather_result_if[BLOCK_SIZE]();
 
-    wire [BLOCK_SIZE-1:0][PER_ISSUE_WARPS-1:0][5:0] grp_done_cnt;
-
     for (genvar bi = 0; bi < BLOCK_SIZE; ++bi) begin : g_groups
-        wire is_wgmma_op = (core_execute_if[bi].data.op_type == INST_TCU_WGMMA);
-        wire wg_issue = core_execute_if[bi].valid && core_execute_if[bi].ready
-                     && is_wgmma_op && core_execute_if[bi].data.op_args.tcu.is_first_uop;
-
         VX_tcu_groups #(
             .INSTANCE_ID (`SFORMATF(("%s-groups%0d", INSTANCE_ID, bi))),
             .BLOCK_ID    (bi)
         ) groups (
             .clk         (clk),
             .reset       (reset),
-            .issue_valid (wg_issue),
-            .issue_wid   (core_execute_if[bi].data.header.wid),
+            .grp_valid   (seq_if[bi].grp_valid),
+            .grp_wis     (seq_if[bi].grp_wis),
+            .grp_number  (seq_if[bi].grp_number),
             .done_valid  (acc_if[bi].wr_valid && acc_if[bi].wr_last),
-            .done_wid    (wis_to_wid(acc_if[bi].wr_wis, ISSUE_ISW_W'(bi))),
-            .req_valid   (grp_req_fire[bi]),
-            .req_is_wait (lane_execute_if[bi].data.op_type == INST_TCU_WAIT),
-            .req_wid     (lane_execute_if[bi].data.header.wid),
-            .req_n       (lane_execute_if[bi].data.op_args.tcu.step_m[2:0]),
-            .done_cnt    (grp_done_cnt[bi]),
-            .done_cnt_all(grp_done_cnt),
+            .done_wis    (acc_if[bi].wr_wis),
+            .wait_valid  (cmd_fire[bi] && (lane_data[bi].op_type == INST_TCU_WAIT)),
+            .wait_wis    (wid_to_wis(lane_data[bi].header.wid)),
+            .wait_n      (lane_data[bi].op_args.tcu.step_m[2:0]),
             .unlock_if   (unlock_if[bi])
         );
 
-        // commit and wait retire without a result
-        reg          grp_rsp_valid_r;
-        tcu_header_t grp_rsp_header_r;
-        wire grp_rsp_fire = grp_rsp_valid_r && gather_result_if[bi].ready && ~per_block_result_if[bi].valid;
-        assign grp_req_ready[bi] = ~grp_rsp_valid_r || grp_rsp_fire;
+        reg          cmd_rsp_valid_r;
+        tcu_header_t cmd_rsp_header_r;
+        wire cmd_rsp_fire = cmd_rsp_valid_r && gather_result_if[bi].ready && ~core_result_if[bi].valid;
+        assign cmd_ready[bi] = ~cmd_rsp_valid_r || cmd_rsp_fire;
         always @(posedge clk) begin
             if (reset) begin
-                grp_rsp_valid_r <= 1'b0;
-            end else if (grp_req_ready[bi]) begin
-                grp_rsp_valid_r <= grp_req_fire[bi];
+                cmd_rsp_valid_r <= 1'b0;
+            end else if (cmd_ready[bi]) begin
+                cmd_rsp_valid_r <= cmd_fire[bi];
             end
-            if (grp_req_fire[bi]) begin
-                grp_rsp_header_r <= lane_execute_if[bi].data.header;
+            if (cmd_fire[bi]) begin
+                cmd_rsp_header_r <= lane_data[bi].header;
             end
         end
 
-        assign gather_result_if[bi].valid = per_block_result_if[bi].valid || grp_rsp_valid_r;
-        assign gather_result_if[bi].data  = per_block_result_if[bi].valid
-            ? per_block_result_if[bi].data
-            : tcu_result_t'({grp_rsp_header_r, (NUM_LANES * `VX_CFG_XLEN)'(0)});
-        assign per_block_result_if[bi].ready = gather_result_if[bi].ready;
+        assign gather_result_if[bi].valid = core_result_if[bi].valid || cmd_rsp_valid_r;
+        assign gather_result_if[bi].data  = core_result_if[bi].valid
+            ? core_result_if[bi].data
+            : tcu_result_t'({cmd_rsp_header_r, (NUM_LANES * `VX_CFG_XLEN)'(0)});
+        assign core_result_if[bi].ready = gather_result_if[bi].ready;
     end
 
     // -----------------------------------------------------------------------

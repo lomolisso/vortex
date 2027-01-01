@@ -13,26 +13,21 @@
 
 #pragma once
 
-// Scenarios and checks of the WGMMA operand fetch, for the RTL bench
+// Scenarios and checks of the WGMMA operand reader, for the RTL bench
 // (hw/unittest/tcu_fetch: VX_tcu_fetch and SimX's TcuFetch cycle by cycle on
 // the same inputs) and for SimX alone (tests/unittest/tcu_fetch).
 //
-// Four blocks replay the micro-ops of WGMMA programs against a random shared
-// memory. Every operand word is checked, when its micro-op leaves, against
-// the element addresses of the descriptor golden.
+// A stream of operations is read from a random shared memory. When a micro-op
+// leaves, its step is checked against the order of the specification and every
+// operand word of the four blocks against the element addresses of the
+// descriptor golden. Every piece must have been read exactly once.
 //
-//   layout   the 8 chunks of a piece lie in 8 columns, for every layout,
-//            start and slot base: one access per piece is always enough
-//   rate     one warpgroup, every reply latency from 1 to 8 cycles, warps 0,
-//            1, 2, 40 and 200 cycles apart: cycles per WGMMA and row reads
-//   late     one warp comes when the others are several WGMMAs ahead or have
-//            finished: they never wait for it, and once it has caught up every
-//            piece is read once again
-//   crossed  two warpgroups that the blocks take in opposite order
-//   long     hundreds of WGMMAs per warp, the warps of a warpgroup up to a
-//            whole CTA apart
-//   random   descriptors, types, warpgroup order, latency, back-pressure, CTA
-//            restarts and new memory contents
+//   layout  the 8 chunks of a piece lie in 8 columns, for every layout, start
+//           and slot base: one access per piece is always enough
+//   rate    operations back to back, for every reply latency from 1 to 8 cycles:
+//           cycles per operation and row reads
+//   random  descriptors, types, sizes, latency, back-pressure on both sides,
+//           pauses between operations and new memory contents
 
 #include <algorithm>
 #include <cstdint>
@@ -53,37 +48,48 @@ namespace tcu_fetch_cases {
 using namespace vortex;
 
 constexpr uint32_t NB        = VX_CFG_NUM_TCU_BLOCKS;
-constexpr uint32_t NUM_WG    = VX_CFG_NUM_WARPS / NB;
 constexpr uint32_t LMEM_LOG  = VX_CFG_LMEM_LOG_SIZE;
 constexpr uint32_t LMEM_SIZE = 1u << LMEM_LOG;
 constexpr uint32_t COLS      = 8;
 constexpr uint32_t ROW_BYTES = 16 * COLS;
 
-static_assert(NB == 4 && VX_CFG_NUM_WARPS % NB == 0, "whole warpgroups of four blocks");
+static_assert(NB == 4, "a warpgroup is one warp per block");
 
-// Cycles from a warp's last micro-op to the first of its next WGMMA at the
-// tensor unit's input, for a warp that issues them back to back: 4 to the
-// commit and 29 through the front end (SimX, wgmma_h100 -s).
-constexpr uint32_t FRONT_END = 33;
-
-// The design's limits per WGMMA (m64n64k16 to fp32, m64n128k16 to fp16).
-constexpr double LIMIT_F32 = 135, LIMIT_F16 = 200;
-
-struct Op {
-  bool     valid = false, first = false, packed = false, esize16 = true;
-  uint32_t wid = 0, m = 0, n = 0, k = 0, cd = 0;
+struct Instr {
   uint64_t da = 0, db = 0;
+  bool     e16 = true, packed = false;
+  uint32_t lg_n = 5;                    // accumulator registers
   uint32_t base = 0;
+  uint32_t pause = 0;                   // cycles it comes later than it could
+  uint32_t groups() const { return (1u << lg_n) / (packed ? 2 : 4); }
+  uint32_t uops() const { return 2 * 4 * groups(); }
+  uint32_t pieces() const { return 2 * (2 * NB + groups()); }
 };
 
+struct Step {
+  uint32_t k = 0, j = 0, h = 0, e = 0;
+  bool operator==(const Step& o) const { return k == o.k && j == o.j && h == o.h && e == o.e; }
+};
+
+// The micro-op order: k-step, column group, and within a group the register
+// halves of a packed accumulator last, so that no two micro-ops in a row write
+// the same register.
+inline std::vector<Step> make_steps(const Instr& i) {
+  std::vector<Step> v;
+  for (uint32_t k = 0; k < 2; ++k)
+    for (uint32_t j = 0; j < i.groups(); ++j)
+      for (uint32_t x = 0; x < 2; ++x)
+        for (uint32_t y = 0; y < 2; ++y)
+          v.push_back(i.packed ? Step{k, j, y, x} : Step{k, j, x, y});
+  return v;
+}
+
 struct Inputs {
-  Op       op[NB];
-  bool     req_ready = true;
-  bool     rsp_valid = false;
-  uint8_t  rsp_data[ROW_BYTES] = {};
-  bool     start_valid = false;
-  uint32_t start_wid = 0;
-  bool     coming[VX_CFG_NUM_WARPS] = {}; // a micro-op between issue and its block
+  bool    start_valid = false;
+  Instr   start;
+  bool    req_ready = true;
+  bool    rsp_valid = false;
+  uint8_t rsp_data[ROW_BYTES] = {};
 };
 
 struct Req {
@@ -100,68 +106,37 @@ struct Req {
 };
 
 struct Outputs {
-  bool     ready[NB] = {};
+  bool     start_ready = false;
+  bool     ready = false;
+  Step     step;
+  bool     last = false;
   uint32_t a[NB][32] = {};   // [4 * row + word]
   uint32_t b[NB][16] = {};   // [4 * lane column + word]
   Req      req;
+  bool same(const Outputs& o) const {
+    return start_ready == o.start_ready && ready == o.ready && req.same(o.req);
+  }
 };
 
-// One model of the fetch engine. eval() is a cycle's combinational outputs;
-// clock() ends the cycle with the micro-ops that left.
+// One model of the reader. eval() is a cycle's combinational outputs; clock()
+// ends the cycle, with whether the micro-op left and the operation was taken.
 struct Engine {
   virtual ~Engine() = default;
   virtual const char* name() const = 0;
   virtual void eval(const Inputs& in, uint64_t rsp_tag, Outputs& out) = 0;
-  virtual void clock(const bool fire[NB]) = 0;
-};
-
-struct Uop { uint32_t m, n, k; };
-
-// The micro-op order of a WGMMA: the accumulator registers k-step by k-step;
-// a packed f16 accumulator visits each register once per column parity.
-inline std::vector<Uop> make_uops(uint32_t cd, bool packed) {
-  const uint32_t lg = 3 + cd, nrc = 1u << lg;
-  std::vector<Uop> u;
-  for (uint32_t ctr = 0; ctr < (packed ? 4 : 2) * nrc; ++ctr) {
-    const uint32_t r = ctr % nrc;
-    if (packed)
-      u.push_back({r & 1, 2 * (r >> 1) + ((ctr >> lg) & 1), ctr >> (lg + 1)});
-    else
-      u.push_back({(r >> 1) & 1, 2 * (r >> 2) + (r & 1), ctr >> lg});
-  }
-  return u;
-}
-
-struct Instr {
-  uint64_t da = 0, db = 0;
-  bool     e16 = true, packed = false;
-  uint32_t cd = 2;
-  std::vector<Uop> uops;
-  uint32_t pieces() const { return 16 + 2 * (packed ? (4u << cd) : (2u << cd)); }
-};
-
-struct Cta {
-  uint32_t base = 0;
-  std::vector<Instr> prog;
+  virtual void clock(bool fire, bool start) = 0;
 };
 
 struct Run {
-  std::vector<Cta> ctas[NUM_WG];        // run one after the other on their warpgroup
-  uint64_t start[NB] = {};              // first cycle of each block
-  int      prefer[NB] = {-1, -1, -1, -1}; // the warpgroup a block takes when it can
-  uint32_t gap = FRONT_END;
-  uint32_t issue_ahead = ~0u;           // a warp's first micro-op leaves issue so long before it is at its block
-  uint32_t late = 0;                    // these blocks start warpgroup 0 when
-  uint32_t late_after = 0;              // the others have finished so many WGMMAs
+  std::vector<Instr> prog;
   uint32_t lat_min = 2, lat_max = 2;
-  bool     random = false;              // back-pressure, bubbles, warpgroup order
+  bool     random = false;              // back-pressure on both sides
 };
 
 struct Result {
-  std::vector<uint64_t> done[NB];       // cycle each WGMMA's last micro-op left
+  std::vector<uint64_t> done;           // cycle each operation's last micro-op left
   uint64_t reads = 0;
   uint32_t in_flight = 0;               // most reads waiting for their reply
-  uint32_t lead = 0;                    // most WGMMAs between two warps of a warpgroup
 };
 
 class Bench {
@@ -173,9 +148,6 @@ public:
   int run_all(uint32_t phases) {
     this->layouts();
     this->rates();
-    this->late();
-    this->crossed();
-    this->long_cta();
     this->random(phases);
     this->finish();
     std::printf("%s (%lu checks, %lu errors, %lu cycles, %lu micro-ops, %lu words)\n", errors_ ? "FAILED!" : "PASSED!",
@@ -247,86 +219,27 @@ private:
 
   // ---- the clock loop ----
 
-  struct Block {
-    int      wg = -1;
-    size_t   ui = 0;
-    uint32_t wait = 0;
-    struct { size_t cta = 0, ii = 0; } pos[NUM_WG];
-  };
   struct Reply { uint64_t at; uint8_t data[ROW_BYTES]; std::vector<uint64_t> tags; };
 
   Result run(const Run& r) {
     Result res;
-    Block blk[NB];
     std::deque<Reply> replies;
     std::vector<Outputs> out(engines_.size());
-    // Per warpgroup, the CTA that runs and how many of its warps have started.
-    size_t   cta[NUM_WG] = {};
-    uint32_t started[NUM_WG] = {};
     const uint64_t t0 = cycle_;
     uint64_t last_fire = cycle_, last_at = 0;
-    for (uint32_t b = 0; b < NB; ++b)
-      blk[b].wait = uint32_t(r.start[b]);
+    size_t   next = 0, cur = 0, ui = 0;
+    uint32_t pause = r.prog.front().pause;
+    auto steps = make_steps(r.prog.front());
 
-    for (;; ++cycle_) {
-      Inputs in;
-      // CTA starts, one warp per cycle in rank order.
-      bool work = false;
-      for (uint32_t g = 0; g < NUM_WG; ++g) {
-        if (cta[g] < r.ctas[g].size() && started[g] == NB) {
-          bool over = true;
-          for (auto& k : blk) over &= k.pos[g].cta > cta[g];
-          if (over) { ++cta[g]; started[g] = 0; }
-        }
-        if (cta[g] == r.ctas[g].size())
-          continue;
-        work = true;
-        if (started[g] < NB && !in.start_valid) {
-          in.start_valid = true;
-          in.start_wid = g * NB + started[g];
-        }
-      }
-      if (!work && replies.empty())
-        break;
+    for (; cur < r.prog.size() || !replies.empty(); ++cycle_) {
       if (cycle_ - last_fire > 20000) {
         this->expect(false, "no micro-op left for 20000 cycles");
         std::exit(1);
       }
-
-      size_t least_done = ~size_t(0);
-      for (uint32_t b = 0; b < NB; ++b) {
-        if (!((r.late >> b) & 1)) least_done = std::min(least_done, res.done[b].size());
-      }
-      for (uint32_t b = 0; b < NB; ++b) {
-        auto& k = blk[b];
-        if (((r.late >> b) & 1) && least_done < r.late_after) continue;
-        for (uint32_t g = 0; g < NUM_WG; ++g) {
-          const bool runs = cta[g] < r.ctas[g].size() && started[g] == NB && k.pos[g].cta == cta[g];
-          in.coming[g * NB + b] = runs && (r.random ? this->rnd(2) != 0 : k.wg == int(g) || k.wait < r.issue_ahead);
-        }
-        if (k.wait > 0) { --k.wait; continue; }
-        if (k.wg < 0) {
-          uint32_t can = 0;
-          for (uint32_t g = 0; g < NUM_WG; ++g)
-            can |= uint32_t(cta[g] < r.ctas[g].size() && started[g] == NB && k.pos[g].cta == cta[g]) << g;
-          if (can == 0) continue;
-          if (r.prefer[b] >= 0 && ((can >> r.prefer[b]) & 1)) {
-            k.wg = r.prefer[b];
-          } else {
-            uint32_t g = r.random ? this->rnd(NUM_WG) : 0;
-            while (!((can >> g) & 1)) g = (g + 1) % NUM_WG;
-            k.wg = int(g);
-          }
-          k.ui = 0;
-        }
-        const auto& c = r.ctas[k.wg][cta[k.wg]];
-        const auto& i = c.prog[k.pos[k.wg].ii];
-        const auto& u = i.uops[k.ui];
-        auto& o = in.op[b];
-        o.valid = true; o.first = (k.ui == 0); o.packed = i.packed; o.esize16 = i.e16;
-        o.wid = k.wg * NB + b; o.m = u.m; o.n = u.n; o.k = u.k; o.cd = i.cd;
-        o.da = i.da; o.db = i.db; o.base = c.base;
-      }
+      Inputs in;
+      in.start_valid = next < r.prog.size() && pause == 0;
+      if (in.start_valid) in.start = r.prog[next];
+      else if (pause > 0) --pause;
       in.req_ready = !r.random || this->rnd(4) != 0;
       in.rsp_valid = !replies.empty() && replies.front().at <= cycle_;
       if (in.rsp_valid)
@@ -343,11 +256,8 @@ private:
 
       const auto& ref = out.front();
       for (size_t e = 1; e < engines_.size(); ++e) {
-        bool same = ref.req.same(out[e].req);
-        for (uint32_t b = 0; b < NB; ++b)
-          same &= !in.op[b].valid || ref.ready[b] == out[e].ready[b];
         ++checks_;
-        if (!same) {
+        if (!ref.same(out[e])) {
           this->diverged(ref, out[e], *engines_[e], cycle_ - t0);
           std::exit(1);
         }
@@ -365,53 +275,52 @@ private:
         res.in_flight = std::max<uint32_t>(res.in_flight, uint32_t(replies.size()));
       }
 
-      bool fire[NB] = {};
-      for (uint32_t b = 0; b < NB; ++b) {
-        auto& k = blk[b];
-        const auto& o = in.op[b];
-        if (!o.valid || !ref.ready[b] || (r.random && this->rnd(8) == 0))
-          continue;
-        fire[b] = true;
+      if (ref.ready && cur == r.prog.size()) {
+        this->expect(false, "a micro-op after the last operation");
+        std::exit(1);
+      }
+      const bool fire = ref.ready && !(r.random && this->rnd(8) == 0);
+      const bool start = in.start_valid && ref.start_ready;
+      if (fire) {
         ++fires_;
         last_fire = cycle_;
+        const auto& i = r.prog[cur];
+        const auto& s = steps[ui];
         for (size_t e = 0; e < engines_.size(); ++e) {
-          for (uint32_t kw = 0; kw < 4; ++kw) {
-            for (uint32_t i = 0; i < 8; ++i)
-              this->check_word(*engines_[e], 'A', b, o.da, o.base, o.esize16, 16 * b + 8 * o.m + i, o.k, kw, out[e].a[b][4 * i + kw]);
-            for (uint32_t q = 0; q < 4; ++q)
-              this->check_word(*engines_[e], 'B', b, o.db, o.base, o.esize16, 8 * (o.n >> 1) + 2 * q + (o.n & 1), o.k, kw, out[e].b[b][4 * q + kw]);
+          this->expect(out[e].step == s && out[e].last == (ui + 1 == steps.size()),
+                       std::string(engines_[e]->name()) + ": micro-op " + std::to_string(ui) + " has the wrong step");
+          for (uint32_t b = 0; b < NB; ++b) {
+            for (uint32_t kw = 0; kw < 4; ++kw) {
+              for (uint32_t l = 0; l < 8; ++l)
+                this->check_word(*engines_[e], 'A', b, i.da, i.base, i.e16, 16 * b + 8 * s.h + l, s.k, kw, out[e].a[b][4 * l + kw]);
+              for (uint32_t q = 0; q < 4; ++q)
+                this->check_word(*engines_[e], 'B', b, i.db, i.base, i.e16, 8 * s.j + 2 * q + s.e, s.k, kw, out[e].b[b][4 * q + kw]);
+            }
           }
         }
-        this->cover('A', o.da, o.esize16);
-        this->cover('B', o.db, o.esize16);
-        const auto& c = r.ctas[k.wg][cta[k.wg]];
-        auto& pos = k.pos[k.wg];
-        if (++k.ui == c.prog[pos.ii].uops.size()) {
-          res.done[b].push_back(cycle_ - t0);
-          ++pos.ii;
-          for (const auto& o : blk) {
-            const auto& p = o.pos[k.wg];
-            if (p.cta == pos.cta && p.ii < pos.ii) res.lead = std::max(res.lead, uint32_t(pos.ii - p.ii));
-          }
-          if (pos.ii == c.prog.size()) { pos.ii = 0; ++pos.cta; }
-          k.wg = -1;
-          k.wait = r.random ? this->rnd(4) : r.gap - 1;
-        } else if (r.random) {
-          k.wait = this->rnd(6) == 0;
+        this->cover('A', i.da, i.e16);
+        this->cover('B', i.db, i.e16);
+        if (++ui == steps.size()) {
+          res.done.push_back(cycle_ - t0);
+          ui = 0;
+          if (++cur < r.prog.size()) steps = make_steps(r.prog[cur]);
         }
       }
-      if (in.start_valid)
-        ++started[in.start_wid / NB];
+      if (start && ++next < r.prog.size())
+        pause = r.prog[next].pause;
       for (auto* e : engines_)
-        e->clock(fire);
+        e->clock(fire, start);
     }
+    uint64_t pieces = 0;
+    for (auto& i : r.prog) pieces += i.pieces();
+    this->expect(res.reads == pieces, std::to_string(res.reads) + " row reads for " + std::to_string(pieces) + " pieces");
     return res;
   }
 
   void diverged(const Outputs& a, const Outputs& b, const Engine& eb, uint64_t t) {
     this->expect(false, std::string(engines_.front()->name()) + " and " + eb.name() + " differ in cycle " + std::to_string(t) + " of the run");
     for (auto* o : {&a, &b}) {
-      std::printf("  ready %d%d%d%d, request %d: %c%u of block %u, columns", o->ready[0], o->ready[1], o->ready[2], o->ready[3],
+      std::printf("  start ready %d, ready %d, request %d: %c%u of block %u, columns", o->start_ready, o->ready,
                   o->req.valid, o->req.is_b ? 'b' : 'a', o->req.slot, o->req.block);
       for (auto c : o->req.col) std::printf(" %u", c);
       std::printf(", rows");
@@ -441,144 +350,40 @@ private:
     this->expect(bad == 0, "a layout needs more than one access per piece");
   }
 
-  // Canonical 128-byte swizzled K-major operands, a new pair per WGMMA.
-  std::vector<Instr> stream(uint32_t n, bool packed, uint32_t cd = 2) {
-    std::vector<Instr> v;
-    for (uint32_t i = 0; i < n; ++i) {
-      Instr x;
-      x.packed = packed;
-      x.cd = cd;
-      x.da = tcu_desc_ref::encode(16 * (i % 4), 0, 1024, tcu_desc_ref::LAYOUT_128B);
-      x.db = tcu_desc_ref::encode(0x8000 + 16 * (i % 4), 0, 1024, tcu_desc_ref::LAYOUT_128B);
-      x.uops = make_uops(x.cd, packed);
-      v.push_back(x);
-    }
-    return v;
-  }
-
+  // Canonical 128-byte swizzled K-major operands, a new pair per operation. The
+  // read port gives one piece per cycle and the datapath takes one micro-op per
+  // cycle: the longer of the two is the time of an operation.
   void rates() {
     constexpr uint32_t N = 24, WARM = 8;
-    for (int packed = 0; packed < 2; ++packed) {
-      const double limit = packed ? LIMIT_F16 : LIMIT_F32;
-      const uint32_t pieces = packed ? 48 : 32;
-      for (uint32_t gap : {FRONT_END, 1u}) {
-        for (uint32_t skew : {0u, 1u, 2u, 40u, 200u}) {
-          std::printf("rate: %s, %2u cycles between WGMMAs, warps %3u apart:", packed ? "f16" : "f32", gap, skew);
-          for (uint32_t lat = 1; lat <= 8; ++lat) {
-            Run r;
-            r.ctas[0].push_back({0x10000, this->stream(N, packed)});
-            r.gap = gap;
-            r.lat_min = r.lat_max = lat;
-            for (uint32_t b = 0; b < NB; ++b) r.start[b] = 8 + b * skew;
-            const auto res = this->run(r);
-            double worst = 0;
-            for (auto& d : res.done)
-              worst = std::max(worst, double(d.at(N - 1) - d.at(WARM)) / (N - 1 - WARM));
-            std::printf(" %.1f", worst);
-            const std::string what = std::string(packed ? "f16" : "f32") + " gap " + std::to_string(gap) + " skew "
-                                   + std::to_string(skew) + " latency " + std::to_string(lat);
-            this->expect(worst <= limit, what + ": " + std::to_string(worst) + " cycles per WGMMA");
-            this->expect(res.reads == N * pieces, what + ": " + std::to_string(res.reads) + " row reads for " + std::to_string(N) + " WGMMAs");
-            if (lat == 8)
-              this->expect(res.in_flight >= 4, what + ": only " + std::to_string(res.in_flight) + " reads in flight");
-          }
-          std::printf(" cycles at latency 1-8\n");
-        }
-      }
-    }
-  }
-
-  // Three warps must run without the fourth, whose first WGMMA may wait for
-  // something that they do after theirs.
-  void late() {
-    constexpr uint32_t N = 16, MORE = 8;  // the start and the end of both runs are the same
-    for (uint32_t cd : {2u, 0u}) {
+    for (uint32_t lg_n = 3; lg_n <= 5; ++lg_n) {
       for (int packed = 0; packed < 2; ++packed) {
-        for (uint32_t after : {1u, 4u, N}) {
-          for (uint32_t b : {0u, 3u}) {
-            uint64_t reads[2];
-            uint32_t pieces = 0;
-            for (int more = 0; more < 2; ++more) {
-              const uint32_t n = N + more * MORE;
-              Run r;
-              r.ctas[0].push_back({0x10000, this->stream(n, packed, cd)});
-              r.late = 1u << b;
-              r.late_after = after == N ? n : after;
-              reads[more] = this->run(r).reads;
-              pieces = r.ctas[0].front().prog.front().pieces() - 16;
-            }
-            const double tail = double(reads[1] - reads[0]) / MORE;
-            const std::string what = std::string(packed ? "f16" : "f32") + " cd " + std::to_string(cd) + " warp "
-                                   + std::to_string(b) + " " + std::to_string(after) + " WGMMAs late";
-            std::printf("late: %s: %lu row reads for %u pieces, %.1f per WGMMA in steady state\n", what.c_str(),
-                        (unsigned long)reads[0], N * (pieces + 16), tail);
-            // Alone, the late warp reads every B piece again.
-            this->expect(tail == pieces + 16 + (after < N ? 0 : pieces), what + ": reads per WGMMA");
-          }
+        Run r;
+        for (uint32_t i = 0; i < N; ++i) {
+          Instr x;
+          x.packed = packed;
+          x.lg_n = lg_n;
+          x.base = 0x10000;
+          x.da = tcu_desc_ref::encode(16 * (i % 4), 0, 1024, tcu_desc_ref::LAYOUT_128B);
+          x.db = tcu_desc_ref::encode(0x8000 + 16 * (i % 4), 0, 1024, tcu_desc_ref::LAYOUT_128B);
+          r.prog.push_back(x);
         }
-      }
-    }
-  }
-
-  // Blocks 0 and 1 take warpgroup 0's long WGMMAs first, 2 and 3 warpgroup
-  // 1's: each half fills the B buffer with pieces the other half has not
-  // reached. Progress needs replacement, which costs repeated reads.
-  void crossed() {
-    if (NUM_WG < 2) {
-      std::printf("crossed: needs two warpgroups, not run\n");
-      return;
-    }
-    Run r;
-    uint64_t least = 0;
-    for (uint32_t g = 0; g < 2; ++g) {
-      r.ctas[g].push_back({0x10000 + 0x8000 * g, this->stream(6, true)});
-      least += 6 * 48;
-    }
-    for (uint32_t b = 0; b < NB; ++b) { r.prefer[b] = b / 2; r.start[b] = 16; }
-    const auto res = this->run(r);
-    std::printf("crossed: %lu row reads, %lu without replacement\n", (unsigned long)res.reads, (unsigned long)least);
-    this->expect(res.reads > least, "the crossed warpgroups never needed a replacement");
-  }
-
-  // Hundreds of WGMMAs per warp: once with the blocks picking warpgroups at
-  // random, once crossed, where warps of a warpgroup run a whole CTA apart.
-  void long_cta() {
-    constexpr uint32_t N = 200;
-    for (int cross = 0; cross < (NUM_WG < 2 ? 1 : 2); ++cross) {
-      Run r;
-      r.random = true;
-      r.lat_max = 8;
-      uint64_t least = 0;
-      for (uint32_t g = 0; g < NUM_WG; ++g) {
-        Cta cta;
-        cta.base = 0x400 * g;
-        for (uint32_t n = 0; n < N; ++n) {
-          cta.prog.push_back(this->rand_instr(0));
-          least += cta.prog.back().pieces();
+        const auto& op = r.prog.front();
+        const uint32_t least = std::max(op.uops(), op.pieces());
+        const std::string type = std::string(packed ? "f16" : "f32") + " with " + std::to_string(1u << lg_n) + " registers";
+        std::printf("rate: %s, %u micro-ops, %u pieces:", type.c_str(), op.uops(), op.pieces());
+        for (uint32_t lat = 1; lat <= 8; ++lat) {
+          r.lat_min = r.lat_max = lat;
+          const auto res = this->run(r);
+          const double t = double(res.done.at(N - 1) - res.done.at(WARM)) / (N - 1 - WARM);
+          std::printf(" %.1f", t);
+          const std::string what = type + ", latency " + std::to_string(lat);
+          this->expect(t <= least, what + ": " + std::to_string(t) + " cycles per operation");
+          if (lat == 8)
+            this->expect(res.in_flight >= 4, what + ": only " + std::to_string(res.in_flight) + " reads in flight");
         }
-        r.ctas[g].push_back(cta);
+        std::printf(" cycles at latency 1-8\n");
       }
-      for (uint32_t b = 0; b < NB; ++b) {
-        r.start[b] = cross ? 16 : 50 * b;
-        if (cross) r.prefer[b] = b / 2;
-      }
-      const auto res = this->run(r);
-      std::printf("long%s: %u WGMMAs per warp, warps up to %u apart, %lu row reads, %lu without replacement\n",
-                  cross ? " crossed" : "", N, res.lead, (unsigned long)res.reads, (unsigned long)least);
-      this->expect(res.reads >= least, "long: fewer row reads than pieces");
-      this->expect(!cross || res.lead > 100, "long crossed: the warps of a warpgroup stayed together");
     }
-  }
-
-  Instr rand_instr(uint32_t cd) {
-    Instr i;
-    i.e16 = this->rnd(4) != 0;
-    i.packed = i.e16 && this->rnd(2);
-    i.cd = cd;
-    i.da = this->rand_desc(i.e16 && this->rnd(2));
-    i.db = this->rand_desc(i.e16 && this->rnd(2));
-    i.uops = make_uops(i.cd, i.packed);
-    return i;
   }
 
   // A random descriptor; half the strides are canonical, the rest anywhere in
@@ -594,30 +399,28 @@ private:
   }
 
   void random(uint32_t phases) {
-    uint64_t reads = 0, least = 0;
+    uint64_t reads = 0;
     for (uint32_t p = 0; p < phases && errors_ == 0; ++p) {
       Run r;
       r.random = true;
       r.lat_max = 1 + this->rnd(8);
       r.lat_min = 1 + this->rnd(r.lat_max);
-      const uint32_t groups = 1 + this->rnd(NUM_WG);
-      for (uint32_t g = 0; g < groups; ++g) {
-        for (uint32_t c = 1 + this->rnd(3); c > 0; --c) {
-          Cta cta;
-          cta.base = this->rnd(4) ? this->rnd(LMEM_SIZE >> 10) << 10 : this->rnd(LMEM_SIZE >> 4) << 4;
-          for (uint32_t n = 1 + this->rnd(4); n > 0; --n) {
-            cta.prog.push_back(this->rand_instr(this->rnd(3)));
-            least += cta.prog.back().pieces();
-          }
-          r.ctas[g].push_back(cta);
-        }
+      const uint32_t pauses = this->rnd(3);
+      for (uint32_t n = 10 + this->rnd(20); n > 0; --n) {
+        Instr i;
+        i.e16 = this->rnd(4) != 0;
+        i.packed = i.e16 && this->rnd(2);
+        i.lg_n = 3 + this->rnd(3);
+        i.base = this->rnd(4) ? this->rnd(LMEM_SIZE >> 10) << 10 : this->rnd(LMEM_SIZE >> 4) << 4;
+        i.da = this->rand_desc(i.e16 && this->rnd(2));
+        i.db = this->rand_desc(i.e16 && this->rnd(2));
+        if (pauses != 0 && this->rnd(2)) i.pause = this->rnd(pauses == 1 ? 8 : 300);
+        r.prog.push_back(i);
       }
-      for (auto& s : r.start) s = this->rnd(2) ? this->rnd(8) : this->rnd(300);
       reads += this->run(r).reads;
       this->fill_lmem();
     }
-    std::printf("random: %u phases, %lu row reads, %lu without replacement\n", phases, (unsigned long)reads, (unsigned long)least);
-    this->expect(reads >= least, "fewer row reads than pieces");
+    std::printf("random: %u phases, %lu row reads\n", phases, (unsigned long)reads);
   }
 
   void cover(char op, uint64_t desc, bool e16) {
@@ -653,7 +456,7 @@ inline int main_args(int argc, char** argv, std::vector<Engine*> engines) {
     if (!std::strncmp(argv[i], "--seed=", 7)) seed = std::strtoull(argv[i] + 7, nullptr, 0);
     else if (!std::strncmp(argv[i], "--phases=", 9)) phases = std::strtoul(argv[i] + 9, nullptr, 0);
   }
-  std::printf("tcu_fetch: seed %lu, %u warpgroups, models:", (unsigned long)seed, NUM_WG);
+  std::printf("tcu_fetch: seed %lu, models:", (unsigned long)seed);
   for (auto* e : engines) std::printf(" %s", e->name());
   std::printf("\n");
   return Bench(std::move(engines), seed).run_all(phases);

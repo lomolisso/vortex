@@ -130,7 +130,6 @@ module VX_uniform_top import VX_gpu_pkg::*; #(
         `UNUSED_VAR (issue_sched_if[i].valid)
         `UNUSED_VAR (issue_sched_if[i].wis)
         `UNUSED_VAR (issue_sched_if[i].ex_type)
-        `UNUSED_VAR (issue_sched_if[i].commits)
     end
 
 `ifdef PERF_ENABLE

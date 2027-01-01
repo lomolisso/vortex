@@ -32,10 +32,6 @@ public:
 
   TcuFetch& fetch() { return fetch_; }
 
-  // A tensor micro-op of warp wid leaves issue; its block takes it.
-  void issued(uint32_t wid) { ++in_flight_.at(wid); }
-  void taken(uint32_t wid)  { --in_flight_.at(wid); }
-
   // Rows read since the last reset.
   uint64_t reads() const { return fetch_.reads(); }
 
@@ -45,7 +41,6 @@ protected:
 
 private:
   TcuFetch fetch_;
-  std::array<uint32_t, VX_CFG_NUM_WARPS> in_flight_{};
 
   friend class SimObject<TcuTbuf>;
 };

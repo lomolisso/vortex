@@ -26,13 +26,8 @@ TcuTbuf::~TcuTbuf() {}
 
 void TcuTbuf::on_reset() {
   fetch_.reset();
-  in_flight_.fill(0);
 }
 
 void TcuTbuf::on_tick() {
-  TcuFetch::Warps coming;
-  for (uint32_t w = 0; w < VX_CFG_NUM_WARPS; ++w)
-    coming.set(w, in_flight_.at(w) != 0);
-  fetch_.set_coming(coming);
   fetch_.tick(row_req_out, row_rsp_in, SimPlatform::instance().cycles());
 }

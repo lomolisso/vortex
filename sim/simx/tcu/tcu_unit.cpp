@@ -38,16 +38,12 @@ using namespace vortex;
 
 namespace vt = vortex::tensor;
 using cfg    = vt::wmma_config_t<VX_CFG_NUM_THREADS>;
-using wg_cfg = vt::wgmma_config_t<VX_CFG_NUM_THREADS, vt::fp32, vt::fp32>;
-static constexpr uint32_t kFedpWords = wg_cfg::fedpK;
-static constexpr bool kFedp2K = false;
 
 // Dot-product pipeline depth of the configured tensor-PE type.
 static constexpr uint32_t kFedpLatency = VX_CFG_TCU_LATENCY;
-// A micro-op accepted in cycle T reads its accumulator's bank in T+1, enters
+// A micro-op that starts in cycle T reads its accumulator's bank in T+1, enters
 // the dot-product pipeline with it after T+2, and its registered result writes
-// the bank in T + kAccWrite. A WGMMA comes back to a register after NRC >= 8
-// micro-ops, so a tree of up to 4 cycles never meets its own older result.
+// the bank in T + kAccWrite.
 static constexpr uint32_t kAccRead = 1;
 static constexpr uint32_t kAccWrite = 4 + kFedpLatency;
 // A micro-op that goes on to the commit stage reaches it with its result (an
@@ -323,7 +319,6 @@ public:
 
   void reset() {
     perf_stats_ = PerfStats();
-    this->wg_reset();
     this->h100_reset();
   }
 
@@ -368,58 +363,6 @@ private:
   Core*         core_;
   mutable PerfStats perf_stats_;
 
-public:
-  // wgmma commit/wait groups, as VX_tcu_groups: per warp, `issued` WGMMAs
-  // (first compute uop accepted), `done` ones (last accumulator written),
-  // and the commit_group boundaries; a group is pending while its boundary
-  // exceeds `done`. Retires, waits and commits drop the boundaries at or
-  // below `done`.
-  static constexpr uint32_t kGroupDepth = 8;
-
-  struct wg_groups_t {
-    uint32_t issued = 0;
-    uint32_t done = 0;
-    std::deque<uint32_t> bounds;
-    bool waiting = false;
-    uint32_t wait_n = 0;
-  };
-
-  void wg_reset() {
-    wg_.fill(wg_groups_t{});
-    for (auto& r : wg_ready_) r.reset();
-    wg_done_.clear();
-  }
-
-  static uint32_t wg_pending(const wg_groups_t& g, uint32_t done) {
-    uint32_t n = 0;
-    for (auto bound : g.bounds) {
-      n += (bound > done);
-    }
-    return n;
-  }
-
-  // One release per block per cycle, lowest warp first.
-  void wg_unlock_step() {
-    for (uint32_t b = 0; b < VX_CFG_NUM_TCU_BLOCKS; ++b) {
-      auto& ready = wg_ready_.at(b);
-      if (ready.none())
-        continue;
-      uint32_t wid = 0;
-      while (!ready.test(wid)) ++wid;
-      ready.reset(wid);
-      DT(2, simobject_->name() << " wait-unlock: wid=" << wid);
-      // An unbound channel would keep the release and hang the warp silently.
-      __assert(simobject_->UnlockOut.at(b).sink() != nullptr, "TCU unlock channel is not bound");
-      simobject_->UnlockOut.at(b).send(wid, TcuUnit::WAIT_UNLOCK_DELAY);
-    }
-  }
-
-private:
-  std::array<wg_groups_t, VX_CFG_NUM_WARPS> wg_;
-  // Per block: warps whose wait is satisfied, awaiting their release.
-  std::array<std::bitset<VX_CFG_NUM_WARPS>, VX_CFG_NUM_TCU_BLOCKS> wg_ready_;
-  // The last write of each WGMMA in the pipelines: cycle, warp.
-  std::deque<std::pair<uint64_t, uint32_t>> wg_done_;
 #include "tcu_h100_impl.h"
 };
 
@@ -438,8 +381,7 @@ op_string_t TcuUnit::op_string(TcuType tcu_type, IntrTcuArgs args) {
     uint32_t nrc = (args.cd_nregs == 0) ? 8 : (args.cd_nregs == 1) ? 16 : 32;
     std::string src_mode = std::string(args.is_a_smem ? "S" : "R") + "S";
     return {"WGMMA." + std::string(is_sparse ? "SP." : "") + std::string(vt::fmt_string(args.fmt_s)) + "." + std::string(vt::fmt_string(args.fmt_d))
-             + "." + std::to_string(nrc) + "." + src_mode
-             + "." + std::to_string(args.step_m) + "." + std::to_string(args.step_n), ""};
+             + "." + std::to_string(nrc) + "." + src_mode, ""};
   }
   case TcuType::TCU_LD:
     return {"TCU_LD." + std::string((args.fmt_d & 0x10) ? "MX." : "SP.")
@@ -456,7 +398,6 @@ uint32_t TcuUopGen::uop_count(const Instr& instr) {
     return 1;
 
   auto tcu_type = std::get<TcuType>(instr.get_op_type());
-  auto args = std::get<IntrTcuArgs>(instr.get_args());
 
   if (tcu_is_wmma(tcu_type)) {
     using wmma = vt::wmma_config_t<VX_CFG_NUM_THREADS>;
@@ -467,17 +408,6 @@ uint32_t TcuUopGen::uop_count(const Instr& instr) {
                        ? (wmma::m_steps * wmma::n_steps * wmma::k_steps)
                        : (wmma::m_steps * wmma::n_steps * k_count);
     return mma_steps;
-  }
-
-  if (tcu_is_wgmma(tcu_type))
-    return tcu_h100::uop_count(args);
-  if (tcu_is_wgmma(tcu_type)) {
-    bool is_sparse = tcu_is_sparse(tcu_type);
-    bool needs_setup = kFedp2K && !args.is_a_smem && !is_sparse;
-    uint32_t nrc = (args.cd_nregs == 0) ? 8 : (args.cd_nregs == 1) ? 16 : 32;
-    uint32_t k_count = is_sparse ? std::max(1u, wg_cfg::k_steps / 2) : wg_cfg::k_steps;
-    uint32_t mma_uops = k_count * nrc;
-    return mma_uops + needs_setup;
   }
 
   return 1;
@@ -500,10 +430,6 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
   auto uop_instr = std::allocate_shared<Instr>(pool_, uop_uuid, FUType::TCU);
   uop_instr->set_parent_uuid(parent_uuid);
 
-  if (tcu_is_wgmma(tcu_type)) {
-    tcu_h100::uop_fill(*uop_instr, args, uop_index, total);
-    return uop_instr;
-  }
   if (tcu_is_wmma(tcu_type)) {
     using wmma = vt::wmma_config_t<VX_CFG_NUM_THREADS>;
     constexpr uint32_t rc_base = 0, ra_base = 10;
@@ -538,7 +464,7 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
         uint32_t actual_n = lg_k ? (n_sp >> lg_k) : n_sp;
         uint32_t reg_rs3 = rc_base + (mma_idx >> 1);
         uop_instr->set_op_type(TcuType::WMMA_SP);
-        uop_instr->set_args(IntrTcuArgs{0, 0, fmt_s, fmt_d, m_sp, actual_n, 0, 0, 0, 0});
+        uop_instr->set_args(IntrTcuArgs{0, 0, fmt_s, fmt_d, m_sp, actual_n, 0});
         uop_instr->set_dest_reg(reg_rs3, RegType::Float);
         uop_instr->set_src_reg(0, ra_base + m_sp, RegType::Float);
         uop_instr->set_src_reg(1, rb_base + n_sp, RegType::Float);
@@ -594,76 +520,13 @@ Instr::Ptr TcuUopGen::get(const Instr& macro_instr, uint32_t uop_index) {
           reg_rs3 = rc_base + c_off;
         }
         uop_instr->set_op_type(is_sparse ? TcuType::WMMA_SP : TcuType::WMMA);
-        uop_instr->set_args(IntrTcuArgs{0, 0, fmt_s, fmt_d, m, n, k, 0, 0, 0});
+        uop_instr->set_args(IntrTcuArgs{0, 0, fmt_s, fmt_d, m, n, k});
         uop_instr->set_dest_reg(reg_rs3, RegType::Float);
         uop_instr->set_src_reg(0, reg_rs1, RegType::Float);
         uop_instr->set_src_reg(1, reg_rs2, RegType::Float);
         uop_instr->set_src_reg(2, reg_rs3, RegType::Float);
       }
     }
-  }
-  else if (tcu_is_wgmma(tcu_type)) {
-    constexpr uint32_t m_steps = wg_cfg::m_steps;
-    constexpr uint32_t k_steps = wg_cfg::k_steps;
-    constexpr uint32_t a_reg_k_steps = 2;
-    uint32_t fmt_s = args.fmt_s;
-    uint32_t fmt_d = args.fmt_d;
-    bool is_sparse = tcu_is_sparse(tcu_type);
-    bool is_a_smem = args.is_a_smem;
-    bool needs_setup = kFedp2K && !is_a_smem && !is_sparse;
-    uint32_t cd_nregs = args.cd_nregs;
-    uint32_t k_count = is_sparse ? std::max(1u, k_steps / 2) : k_steps;
-    constexpr uint32_t a0 = 10, a1 = 11;
-
-    {
-      uop_instr->set_op_type(is_sparse ? TcuType::WGMMA_SP : TcuType::WGMMA);
-
-      if (needs_setup && uop_index == 0) {
-        uop_instr->set_args(IntrTcuArgs{is_a_smem ? 1u : 0u, cd_nregs,
-                                       fmt_s, fmt_d, 0, 0, 0, 1, 0, 1});
-        uop_instr->set_src_reg(0, a0, RegType::Integer);
-        uop_instr->set_src_reg(1, a1, RegType::Integer);
-        uop_instr->set_fu_lock(true);
-        uop_instr->set_fu_unlock(false);
-        return uop_instr;
-      }
-
-      // MMA phase
-      uint32_t mma_idx = uop_index - needs_setup;
-      uint32_t ra_base = is_a_smem ? 10 : 24;
-
-      // Loop order: m (inner) -> n (middle) -> k (outer). K-outer maximizes
-      // per-block A-buffer reuse: each A_w[m,k] is consumed across the entire
-      // (n,m) inner sweep, and each shared B[k,n] is consumed for m_steps
-      // consecutive uops.
-      uint32_t compute_total = total - needs_setup;
-      uint32_t mn = compute_total / k_count;
-      uint32_t k = mma_idx / mn;
-      uint32_t rem = mma_idx % mn;
-      uint32_t n = rem / m_steps;
-      uint32_t m = rem % m_steps;
-      uint32_t r = n * m_steps + m;
-
-      bool first = (mma_idx == 0);
-      bool last  = (uop_index == (total - 1));
-      uop_instr->set_args(IntrTcuArgs{is_a_smem ? 1u : 0u, cd_nregs,
-                                     fmt_s, fmt_d, m, n, k, first ? 1u : 0u, last ? 1u : 0u, 0});
-      uop_instr->set_dest_reg(r, RegType::Float);
-      if (!is_a_smem) {
-        uint32_t rs1_off = is_sparse ? m : (m * a_reg_k_steps + k);
-        uop_instr->set_src_reg(0, ra_base + rs1_off, RegType::Float);
-        if (needs_setup)
-          uop_instr->set_src_reg(1, ra_base + rs1_off + 1, RegType::Float);
-      } else if (first) {
-        uop_instr->set_src_reg(0, a0, RegType::Integer);
-      }
-      if (first && !needs_setup)
-        uop_instr->set_src_reg(1, a1, RegType::Integer);
-      uop_instr->set_src_reg(2, r, RegType::Float);
-    }
-    // fu_lock on first uop, fu_unlock on last uop
-    uop_instr->set_fu_lock(uop_index == 0);
-    uop_instr->set_fu_unlock(uop_index == (total - 1));
   }
 
   return uop_instr;
@@ -696,6 +559,14 @@ void TcuUnit::on_reset() {
 
 void TcuUnit::on_tick() {
   impl_->tick();
+}
+
+void TcuUnit::commit_group(uint32_t wid, uint8_t issued) {
+  impl_->commit_group(wid, issued);
+}
+
+void TcuUnit::check_mates(uint32_t wid) const {
+  impl_->check_mates(wid);
 }
 
 const TcuUnit::PerfStats &TcuUnit::perf_stats() const {

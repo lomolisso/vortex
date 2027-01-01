@@ -14,7 +14,7 @@
 `include "VX_define.vh"
 
 //
-// TCU uop expander.
+// The micro-ops of a WMMA.
 //
 module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     input clk,
@@ -28,158 +28,21 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     input wire [UOP_CTR_W-1:0] uop_idx,
     output wire [UOP_CTR_W-1:0] uop_count
 );
-    localparam MAX_UOPS = TCU_UOPS;
-
     localparam LG_N = $clog2(TCU_N_STEPS);
     localparam LG_M = $clog2(TCU_M_STEPS);
     localparam LG_K = $clog2(TCU_K_STEPS);
 
-    // Index extractions below assume eff_ctr is at least
-    // LG_N + LG_M + LG_K bits wide (k_index slice covers the top end).
-    // For configs where the sparse-only MAX_UOPS encodes fewer bits than
-    // the index range (NT=8 non-sym sparse: MAX_UOPS=16 → 4 bits, but
-    // LG_N+LG_M+LG_K=5), pad CTR_W up so the part-selects stay in-range.
-    // The extra bit reads as zero (the counter never reaches it under the
-    // sparse uop count).
-    localparam IDX_BITS = LG_N + LG_M + LG_K;
-    // packed f16 accumulators: two micro-ops per register and k-step
-    localparam MAX_WG_UOPS_DENSE = 2 * TCU_WG_UOPS;
-    localparam CTR_W_BASE = $clog2(MAX_UOPS > MAX_WG_UOPS_DENSE ? MAX_UOPS : MAX_WG_UOPS_DENSE);
-    localparam CTR_W = (CTR_W_BASE > IDX_BITS) ? CTR_W_BASE : IDX_BITS;
+    localparam CTR_W = LG_N + LG_M + LG_K;
     `STATIC_ASSERT (CTR_W <= UOP_CTR_W, ("invalid parameter"))
+    `STATIC_ASSERT (TCU_UOPS <= (1 << CTR_W), ("invalid parameter"))
 
     localparam LG_B_SB = $clog2(TCU_B_SUB_BLOCKS);
 
     `UNUSED_VAR ({clk, reset, start, advance, uop_idx})
 
-    // Truncate the wide uop_idx to the bits this expander actually uses.
     wire [`UP(CTR_W)-1:0] ctr = `UP(CTR_W)'(uop_idx);
 
-    // is_sparse is derived from op_type (INST_TCU_*_SP variants).
-    wire is_wgmma = (ibuf_in.op_type == INST_TCU_WGMMA)
-                 ;
-    wire wg_a_from_smem = ibuf_in.op_args.tcu.a_from_smem;
-    wire wg_needs_setup =
-            1'b0
-            ;
-
-    // Variable NRC based on cd_nregs: 0→8, 1→16, 2→32
-    // Loop order: m (inner) → n → k (outer)  [K-outer]
-    // m_steps=2; k_steps is 2 normally and 1 with FEDP2K.
-    // K-outer lets independent (m,n) tiles overlap FEDP latency.
-    localparam LG_M_WG = $clog2(TCU_WG_M_STEPS);  // 1
-    localparam LG_K_WG = $clog2(TCU_WG_K_STEPS);   // 1
-    localparam LG_N_WG_MAX = $clog2(TCU_WG_N_STEPS); // 4 (for NRC=32)
-
-    // Pre-computed (m×n) uop counts per k-step for each cd_nregs value
-    localparam WG_MN_NR8  =  8;   // nrc=8:  n_steps=4,  mn=8
-    localparam WG_MN_NR16 = 16;   // nrc=16: n_steps=8,  mn=16
-    localparam WG_MN_NR32 = 32;   // nrc=32: n_steps=16, mn=32
-
-    // Pre-computed compute uop counts for each cd_nregs value (dense)
-    localparam WG_UOPS_NR8  =  WG_MN_NR8  * TCU_WG_K_STEPS;
-    localparam WG_UOPS_NR16 = WG_MN_NR16 * TCU_WG_K_STEPS;
-    localparam WG_UOPS_NR32 = WG_MN_NR32 * TCU_WG_K_STEPS;
-
-    `STATIC_ASSERT (`VX_CFG_NUM_THREADS == 32, ("H100 WGMMA requires 32 threads"))
-    `STATIC_ASSERT (`VX_CFG_ISSUE_WIDTH == 4 && `VX_CFG_NUM_TCU_BLOCKS == 4,
-        ("H100 WGMMA requires ISSUE_WIDTH 4 (one warpgroup)"))
-
-    // H100 accumulator fragment order. r = ctr mod NRC is the accumulator
-    // register, so every register is touched every NRC micro-ops; for a
-    // packed f16 D the two halves of a register are NRC micro-ops apart.
-    //   f32 D: e = r[0], h = r[1], j = r >> 2, k = ctr / NRC
-    //   f16 D: h = r[0], j = r >> 1, e = (ctr / NRC) % 2, k = ctr / (2 NRC)
-    // The micro-op computes rows 8h + L/4 and columns 8j + 2(L%4) + e of the
-    // warp's 16-row slice, i.e. step_n = 2j + e.
-    wire h100_f16d = (ibuf_in.op_args.tcu.fmt_d == TCU_FMT_WIDTH'(TCU_FP16_ID));
-    wire [6:0] h100_ctr = 7'(uop_idx);
-    reg [4:0] h100_r;
-    reg [1:0] h100_hi;
-    always_comb begin
-        case (ibuf_in.op_args.tcu.cd_nregs)
-            2'd0: begin h100_r = {2'b0, h100_ctr[2:0]}; h100_hi = h100_ctr[4:3]; end
-            2'd1: begin h100_r = {1'b0, h100_ctr[3:0]}; h100_hi = h100_ctr[5:4]; end
-            default: begin h100_r = h100_ctr[4:0]; h100_hi = h100_ctr[6:5]; end
-        endcase
-    end
-    wire       h100_e = h100_f16d ? h100_hi[0] : h100_r[0];
-    wire       h100_h = h100_f16d ? h100_r[0] : h100_r[1];
-    wire       h100_k = h100_f16d ? h100_hi[1] : h100_hi[0];
-    wire [3:0] h100_j = h100_f16d ? h100_r[4:1] : {1'b0, h100_r[4:2]};
-    wire [4:0] h100_n = {h100_j, h100_e};
-
-    // Mux uop count based on cd_nregs: 0→8, 1→16, 2→32
-    reg [UOP_CTR_W-1:0] wg_uop_cnt;
-    reg [UOP_CTR_W-1:0] wg_compute_uop_cnt;
-    always_comb begin
-        case (ibuf_in.op_args.tcu.cd_nregs)
-            2'd0: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_NR8);
-            2'd1: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_NR16);
-            default: wg_compute_uop_cnt = UOP_CTR_W'(WG_UOPS_NR32);
-        endcase
-        if (h100_f16d) begin
-            wg_compute_uop_cnt = wg_compute_uop_cnt << 1;
-        end
-            wg_uop_cnt = wg_compute_uop_cnt + UOP_CTR_W'(wg_needs_setup);
-    end
-
-    // K-outer index extraction:
-    //   Dense:  ctr = k * (n_steps * m_steps) + n * m_steps + m
-    //   Sparse: ctr = n * m_steps + m  (k always 0)
-    // Since n_steps varies by cd_nregs, k-index bit position shifts.
-    // m is always bit 0 (m_steps=2). n and k extracted via mux.
-    wire is_wg_setup_uop = wg_needs_setup && (ctr == '0);
-    wire [`UP(CTR_W)-1:0] wg_idx_ctr = wg_needs_setup
-        ? (is_wg_setup_uop ? '0 : (ctr - `UP(CTR_W)'(1)))
-        : ctr;
-    wire is_wg_first_compute_uop = !is_wg_setup_uop && (wg_idx_ctr == '0);
-    wire [`UP(LG_M_WG)-1:0] wg_m_index = wg_idx_ctr[0 +: `UP(LG_M_WG)];
-    reg [`UP(LG_K_WG)-1:0] wg_k_index;
-    reg [`UP(LG_N_WG_MAX)-1:0] wg_n_index;
-    always_comb begin
-        begin
-            // Dense K-outer: m (inner) → n (middle) → k (outer)
-            // n width varies by cd_nregs; k bit shifts accordingly.
-            case (ibuf_in.op_args.tcu.cd_nregs)
-                2'd0: begin // nrc=8, n_steps=4, LG_N=2
-                    wg_n_index = `UP(LG_N_WG_MAX)'(wg_idx_ctr[LG_M_WG +: 2]);
-                    wg_k_index = `UP(LG_K_WG)'(wg_idx_ctr[LG_M_WG + 2 +: `UP(LG_K_WG)]);
-                end
-                2'd1: begin // nrc=16, n_steps=8, LG_N=3
-                    wg_n_index = `UP(LG_N_WG_MAX)'(wg_idx_ctr[LG_M_WG +: 3]);
-                    wg_k_index = `UP(LG_K_WG)'(wg_idx_ctr[LG_M_WG + 3 +: `UP(LG_K_WG)]);
-                end
-                default: begin // nrc=32, n_steps=16, LG_N=4
-                    wg_n_index = `UP(LG_N_WG_MAX)'(wg_idx_ctr[LG_M_WG +: LG_N_WG_MAX]);
-                    wg_k_index = `UP(LG_K_WG)'(wg_idx_ctr[LG_M_WG + LG_N_WG_MAX +: `UP(LG_K_WG)]);
-                end
-            endcase
-        end
-    end
-
-    // Accumulator register index: n * m_steps + m  (n-major layout)
-    wire [4:0] wg_rs3_off = (5'(wg_n_index) << LG_M_WG) | 5'(wg_m_index);
-    `UNUSED_VAR ({wg_rs3_off, wg_k_index})
-    // Fixed A register base for RS mode: f24..f27
-    localparam [4:0] wg_ra_base = TCU_WG_RA;
-
-    // Register offsets for from-reg mode
-    // Dense A: rs1_off = m * 2 + k  (NRA=4 regs at ra_base: f24..f27)
-    // Sparse A: rs1_off = m  (NRA compressed to 2 regs f24,f25; f26,f27 hold metadata)
-    wire [`UP(CTR_W)-1:0] wg_rs1_reg_off_dense = (`UP(CTR_W)'(wg_m_index) << 1) | `UP(CTR_W)'(wg_k_index);
-    wire [`UP(CTR_W)-1:0] wg_rs1_reg_off = wg_rs1_reg_off_dense;
-    if (`UP(CTR_W) > 5) begin : g_unused_wg_rs1_off
-        `UNUSED_VAR (wg_rs1_reg_off[`UP(CTR_W)-1 : 5])
-    end
-
-    // Dense FEDP2K RS adds one descriptor setup uop. Other WGMMA modes fuse
-    // descriptor transport into their first compute uop.
-    assign uop_count =
-        is_wgmma ? wg_uop_cnt :
-        UOP_CTR_W'(TCU_UOPS);
-
-    wire [`UP(CTR_W)-1:0] eff_ctr = ctr;
+    assign uop_count = UOP_CTR_W'(TCU_UOPS);
 
     // -----------------------------------------------------------------------
     // Index extraction from uop_idx
@@ -189,19 +52,19 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     logic [`UP(LG_K)-1:0] k_index;
 
     if (LG_N != 0) begin : g_n_idx
-        assign n_index = eff_ctr[0 +: LG_N];
+        assign n_index = ctr[0 +: LG_N];
     end else begin : g_n_idx0
         assign n_index = 0;
     end
 
     if (LG_M != 0) begin : g_m_idx
-        assign m_index = eff_ctr[LG_N +: LG_M];
+        assign m_index = ctr[LG_N +: LG_M];
     end else begin : g_m_idx0
         assign m_index = 0;
     end
 
     if (LG_K != 0) begin : g_k_idx
-        assign k_index = eff_ctr[LG_N + LG_M +: LG_K];
+        assign k_index = ctr[LG_N + LG_M +: LG_K];
     end else begin : g_k_idx0
         assign k_index = 0;
     end
@@ -232,10 +95,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     assign rs1_offset = ra_off;
     assign rs2_offset = rb_off;
     assign rs3_offset = rc_off;
-    // Suppress Verilator warnings for upper bits widened by WGMMA/SPARSE.
-    if (`UP(CTR_W) > LG_N+LG_M+LG_K) begin : g_unused_upper_eff_ctr
-        `UNUSED_VAR (eff_ctr[`UP(CTR_W)-1 : LG_N+LG_M+LG_K])
-    end
     if (`UP(CTR_W) > 5) begin : g_unused_upper_offsets
         `UNUSED_VAR (rs1_offset[`UP(CTR_W)-1 : 5])
         `UNUSED_VAR (rs2_offset[`UP(CTR_W)-1 : 5])
@@ -253,49 +112,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
     ibuffer_t ibuf_r;
     always_comb begin
         ibuf_r = ibuf_in;
-        if (is_wgmma) begin
-            ibuf_r.op_args.tcu.step_m = 4'(h100_h);
-            ibuf_r.op_args.tcu.step_n = h100_n;
-            ibuf_r.op_args.tcu.step_k = 4'(h100_k);
-            // The tensor unit reads and writes the accumulator at the register
-            // file itself; the scoreboard waits for the whole WGMMA.
-            ibuf_r.wb  = 1'b0;
-            ibuf_r.used_rs[2] = 1'b0;
-            if (is_wg_setup_uop) begin
-                ibuf_r.used_rs[0] = 1'b0;
-            end else if (is_wg_first_compute_uop && wg_a_from_smem) begin
-                ibuf_r.rs1 = make_reg_num(REG_TYPE_I, 5'd10);
-                ibuf_r.used_rs[0] = 1'b1;
-            end else if (wg_a_from_smem) begin
-                ibuf_r.rs1 = make_reg_num(REG_TYPE_I, 5'd10);
-                ibuf_r.used_rs[0] = 1'b0;
-            end else begin
-                ibuf_r.rs1 = make_reg_num(REG_TYPE_F, wg_ra_base + 5'(wg_rs1_reg_off));
-                ibuf_r.used_rs[0] = 1'b1;
-            end
-            // Dense FEDP2K RS reserves rs2 for upper A and transports the B
-            // descriptor in its setup uop. Other modes read x11 on first compute.
-            ibuf_r.rs2 = make_reg_num(REG_TYPE_I, 5'd11);
-            if (is_wg_setup_uop || (!wg_needs_setup && is_wg_first_compute_uop)) begin
-                ibuf_r.used_rs[1] = 1'b1;
-            end else if (wg_needs_setup) begin
-                ibuf_r.rs2 = make_reg_num(REG_TYPE_F, wg_ra_base + 5'(wg_rs1_reg_off) + 5'd1);
-                ibuf_r.used_rs[1] = 1'b1;
-            end else begin
-                ibuf_r.used_rs[1] = 1'b0;
-            end
-            if (is_wg_first_compute_uop && wg_a_from_smem) begin
-                ibuf_r.rs1 = NUM_REGS_BITS'(TCU_WG_DESC_UR);
-                ibuf_r.used_rs[0] = 1'b0;
-                ibuf_r.ur_rs[0] = 1'b1;
-            end
-            if (is_wg_first_compute_uop && !wg_needs_setup) begin
-                ibuf_r.rs2 = NUM_REGS_BITS'(TCU_WG_DESC_UR + 1);
-                ibuf_r.used_rs[1] = 1'b0;
-                ibuf_r.ur_rs[1] = 1'b1;
-            end
-        end else
-        begin
         ibuf_r.op_args.tcu.step_m = 4'(m_index);
         ibuf_r.op_args.tcu.step_n = 5'(n_index);
         ibuf_r.op_args.tcu.step_k = 4'(k_index);
@@ -307,16 +123,6 @@ module VX_tcu_uops import VX_tcu_pkg::*, VX_gpu_pkg::*; (
         ibuf_r.used_rs[0] = 1'b1;
         ibuf_r.used_rs[1] = 1'b1;
         ibuf_r.used_rs[2] = 1'b1;
-        end
-        if (is_wgmma) begin
-            ibuf_r.fu_lock   = (uop_idx == '0);
-            ibuf_r.fu_unlock = (uop_idx == (uop_count - UOP_CTR_W'(1)));
-            // Expose first/last-uop predicates via op_args.tcu so downstream
-            // consumers read a single source of truth.
-            ibuf_r.op_args.tcu.is_first_uop = is_wg_first_compute_uop;
-            ibuf_r.op_args.tcu.is_last_uop  = !is_wg_setup_uop && (uop_idx == (uop_count - UOP_CTR_W'(1)));
-        end
-        // Other TCU uops retain 11 so they cannot enter a locked WGMMA sequence.
     end
 
     assign ibuf_out = ibuf_r;

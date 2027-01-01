@@ -67,7 +67,7 @@ public:
 	struct PerfStats {
 		uint64_t latency = 0;
 		uint64_t tbuf_stalls = 0;      // cycles a micro-op waited on A or B, per operand
-		uint64_t tbuf_cache_hits = 0;  // WGMMA entries with all lines already resident (cross-WGMMA reuse)
+		uint64_t tbuf_cache_hits = 0;  // cycles the B operand was there
 		uint64_t lmem_reads = 0;       // shared-memory rows read by the operand fetch
 
 		PerfStats& operator+=(const PerfStats& rhs) {
@@ -97,6 +97,13 @@ public:
 	TcuTbuf::Ptr& tbuf();
 
 	const PerfStats& perf_stats() const;
+
+  // Warp wid issues a wgmma.commit_group behind its WGMMA number `issued`.
+  void commit_group(uint32_t wid, uint8_t issued);
+
+  // Warp wid is at its end with WGMMAs that are not done: stops the simulation
+  // if another warp of its warpgroup can never issue them.
+  void check_mates(uint32_t wid) const;
 
 protected:
   void on_reset() override;

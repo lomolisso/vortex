@@ -748,7 +748,7 @@ tests:
 # Operand fetch on the H100 SM path. -s: the steady rate of back-to-back
 # wgmmas on prebuilt descriptors at five warp skews has a limit; -e (implied):
 # the tensor unit reads exactly the shared-memory rows the operands need. The
-# others check formats, layouts and several warpgroups on the shared B buffer.
+# others check formats, layouts and several warpgroups on one tensor unit.
 - id: org-wgmma_h100-rate-f16f32
   via: blackbox
   drivers: [simx, rtlsim]
@@ -759,7 +759,7 @@ tests:
   flags: --perf=11
   touches: &org_fetch_touches [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/core, hw/rtl/mem, hw/rtl/tcu, sim/simx/core.cpp,
             sim/simx/mem, sim/simx/tcu, sw/common/tcu_desc_ref.h, tests/regression/wgmma_h100]
-  args: "-l 128 -t f16f32 -n 64 -s 135"
+  args: "-l 128 -t f16f32 -n 64 -s 70"
 - id: org-wgmma_h100-rate-f16f16
   via: blackbox
   drivers: [simx, rtlsim]
@@ -769,7 +769,27 @@ tests:
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   flags: --perf=11
   touches: *org_fetch_touches
-  args: "-l 128 -t f16f16 -n 128 -s 200"
+  args: "-l 128 -t f16f16 -n 128 -s 140"
+- id: org-wgmma_h100-rate-chain-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 128 -t f16f32 -n 64 -s 70 -G"
+- id: org-wgmma_h100-rate-chain-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_h100
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  flags: --perf=11
+  touches: *org_fetch_touches
+  args: "-l 128 -t f16f16 -n 128 -s 140 -G"
 - id: org-wgmma_h100-rows-sw64-e4m3
   via: blackbox
   drivers: [simx, rtlsim]
@@ -856,14 +876,12 @@ tests:
   shape: {cores: 1, warps: 32, threads: 32, l2cache: true}
   touches: *org_fetch_touches
   args: "-l 128 -w 6 -A -t e4m3f32 -n 64 -c 2 -r 2"
-# wgmma_chk: random legal programs on the shared B buffer of the operand fetch.
+# wgmma_chk: random legal programs on the tensor unit.
 # Every accumulator bit is compared with the test's own fixed-point reference and
 # with the golden. The warps of a warpgroup reach their wgmma at different times
 # and different warpgroups interleave, so a hang is a failure here as well.
 # -m rate: the limits are the design's. -m stress -L: no access of another warp
-# may wait longer than two tiles (2 x 135 cycles) and its own path. random
-# mix runs on SimX only: bulk loads next to bulk stores stop the RTL, with the
-# operand buffers before the shared fetch engine too.
+# may wait longer than the operand reads of two wgmmas and its own path.
 - id: org-wgmma_chk-rand
   via: blackbox
   drivers: [simx, rtlsim]
@@ -913,7 +931,7 @@ tests:
   args: "-m turns -g 2 -r 4 -c 8 -t f16f16 -n 128"
 - id: org-wgmma_chk-mix
   via: blackbox
-  drivers: [simx]
+  drivers: [simx, rtlsim]
   xlen: [64]
   app: wgmma_chk
   configs: *h100_cfg
@@ -931,7 +949,7 @@ tests:
   args: "-m mix -x tma -r 1 -c 6 -t f16f32 -n 64"
 - id: org-wgmma_chk-mix-f16f16
   via: blackbox
-  drivers: [simx]
+  drivers: [simx, rtlsim]
   xlen: [64]
   app: wgmma_chk
   configs: *h100_cfg
@@ -947,6 +965,28 @@ tests:
   shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
   touches: *chk_touches
   args: "-m stress -g 1 -r 1 -t f16f32 -n 64 -x lsh,ssh,ash -c 18 -L 400"
+# Packed f16 while bulk stores or atomics take cycles of the operand reads: the
+# values and the order. Whether the read for one half of a register falls into the
+# cycle that writes the other half depends on the timing of the whole core; the
+# bench that sets the distance between the two is unittest:hw-tcu-wgmma.
+- id: org-wgmma_chk-stress-f16f16-bst
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m stress -g 1 -r 2 -c 8 -t f16f16 -n 32 -x bst"
+- id: org-wgmma_chk-stress-f16f16-ash
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m stress -g 1 -r 2 -c 8 -t f16f16 -n 32 -x ash"
 # Accumulators read and overwritten right behind a wgmma, beside results of
 # every unit: the hazard check of the core has to make them wait.
 - id: org-wgmma_chk-hot
@@ -958,6 +998,26 @@ tests:
   shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
   touches: *chk_touches
   args: "-m hot -g 1 -r 6 -c 8"
+# Wgmmas of different input types, widths and accumulator formats back to back on
+# the same registers, and in two warpgroups at once.
+- id: org-wgmma_chk-formats
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m formats -w 4 -g 1 -r 6 -L 1"
+- id: org-wgmma_chk-formats-two
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m formats -g 2 -r 3 -s 3"
 # The instruction right behind a wgmma waits for the register-file write of the
 # last micro-op if it names an accumulator.
 - id: org-wgmma_chk-behind
@@ -986,7 +1046,7 @@ tests:
   configs: *h100_cfg
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: *chk_touches
-  args: "-m rate -w 4 -g 1 -r 12 -t f16f32 -n 64 -L 135"
+  args: "-m rate -w 4 -g 1 -r 12 -t f16f32 -n 64 -L 70"
 - id: org-wgmma_chk-rate-f16f16
   via: blackbox
   drivers: [simx, rtlsim]
@@ -995,7 +1055,120 @@ tests:
   configs: *h100_cfg
   shape: {cores: 1, warps: 4, threads: 32, l2cache: true}
   touches: *chk_touches
-  args: "-m rate -w 4 -g 1 -r 12 -t f16f16 -n 128 -L 200"
+  args: "-m rate -w 4 -g 1 -r 12 -t f16f16 -n 128 -L 140"
+# The sequencer and the order of the wait groups. lead: three warps run ahead of the
+# fourth. mixed: wgmmas of both widths and of two warpgroups in one stream. groups:
+# the time at which each wait_group returns. edge: commits next to the completion.
+- id: org-wgmma_chk-lead-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m lead -g 1 -r 4 -t f16f32 -n 64"
+- id: org-wgmma_chk-lead-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m lead -g 2 -r 4 -t f16f16 -n 128"
+- id: org-wgmma_chk-mixed-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m mixed -g 2 -r 2 -c 8 -t f16f32 -n 64"
+- id: org-wgmma_chk-mixed-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m mixed -g 1 -r 2 -c 8 -t f16f16 -n 128"
+- id: org-wgmma_chk-groups-f16f32
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m groups -g 1 -r 4 -c 200 -t f16f32 -n 64"
+- id: org-wgmma_chk-groups-f16f16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m groups -g 1 -r 4 -c 0 -t f16f16 -n 128"
+- id: org-wgmma_chk-edge-n16
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m edge -g 1 -r 1 -c 128 -t f16f32 -n 16"
+- id: org-wgmma_chk-edge-n64
+  via: blackbox
+  drivers: [simx, rtlsim]
+  xlen: [64]
+  app: wgmma_chk
+  configs: *h100_cfg
+  shape: {cores: 1, warps: 8, threads: 32, l2cache: true}
+  touches: *chk_touches
+  args: "-m edge -g 2 -r 1 -c 128 -t f16f32 -n 64"
+# Two descriptors within one warpgroup must stop the simulator with the exact
+# message. The shape goes in CONFIGS, so the run reuses the prebuilt driver.
+- id: org-wgmma_chk-unequal
+  via: script
+  driver: simx
+  xlen: [64]
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS -DVX_CFG_NUM_WARPS=8 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L2_ENABLE"
+  touches: *chk_touches
+  env: {DRIVER: simx, APP: wgmma_chk, ARGS: "-m unequal -g 1 -r 1 -t f16f32 -n 64", EXPECT: "the warps of a warpgroup issue different WGMMAs"}
+  run: &wg_expect_fail_run |
+    set -u
+    tmp=$(mktemp -d)
+    if ! make -C sw/runtime/"$DRIVER" > "$tmp/build.log" 2>&1 \
+       || ! make -C tests/regression/"$APP" >> "$tmp/build.log" 2>&1; then
+      echo "FAIL: the build failed with CONFIGS=${CONFIGS:-}"; tail -n 20 "$tmp/build.log"
+      rm -rf "$tmp"; exit 1
+    fi
+    ./ci/blackbox.sh --driver="$DRIVER" --app="$APP" --args="$ARGS" > "$tmp/run.log" 2>&1
+    rc=$?
+    fail=0
+    if [ $rc -eq 0 ]; then
+      echo "FAIL: '$ARGS' ran to completion on $DRIVER"; fail=1
+    elif ! grep -qF "$EXPECT" "$tmp/run.log"; then
+      echo "FAIL: '$ARGS' failed on $DRIVER (exit $rc) without '$EXPECT'"; fail=1
+    else
+      echo "OK: '$ARGS' stops $DRIVER (exit $rc): $(grep -F -m1 "$EXPECT" "$tmp/run.log")"
+    fi
+    [ $fail -eq 0 ] || tail -n 20 "$tmp/run.log"
+    rm -rf "$tmp"
+    exit $fail
+- id: org-wgmma_chk-unequal
+  via: script
+  driver: rtlsim
+  xlen: [64]
+  configs: "-DVX_CFG_ISSUE_WIDTH=4 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_FP8_ENABLE -DWGMMA_SS -DVX_CFG_NUM_WARPS=8 -DVX_CFG_NUM_THREADS=32 -DVX_CFG_L2_ENABLE"
+  touches: *chk_touches
+  env: {DRIVER: rtlsim, APP: wgmma_chk, ARGS: "-m unequal -g 1 -r 1 -t f16f32 -n 64", EXPECT: "the warps of a warpgroup issue different WGMMAs"}
+  run: *wg_expect_fail_run
 - id: org-wgmma_chk-rand-w32
   via: blackbox
   drivers: [simx]
@@ -1019,8 +1192,8 @@ tests:
 # One warp of a warpgroup is thousands of cycles late with its wgmma, and what makes
 # it late waits for another warp: a barrier the other three are in (after a wgmma of
 # their own), an mbarrier another warpgroup releases after its wgmma, the shared
-# special-function unit. The tensor unit must give the pieces it holds for the late
-# warp to the wgmmas that wait.
+# special-function unit. The late warp must not hold the reader that the wgmmas of
+# the others wait for.
 - id: wgmma_h100-late-bar
   via: blackbox
   drivers: [simx, rtlsim]

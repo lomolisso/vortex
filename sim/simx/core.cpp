@@ -682,7 +682,6 @@ public:
           uop_trace->log_once(false);
           // FU lock: a uop sequence holds the whole slice until its last uop has
           // issued. Only the sequence's own uops come without an acquire.
-          auto fu = (int)uop_trace->fu_type;
           bool slice_held = fu_held_.at(iw);
           if (slice_held && uop_trace->instr_ptr->get_fu_lock()) {
             continue; // blocked by FU lock
@@ -691,10 +690,16 @@ public:
           // everything on the way to a stalled unit fits its dispatch queue and
           // the shared operand path stays open for the other units. The holder
           // of the slice is exempt: nobody else may issue meanwhile.
-          if (fu_full_.at(iw).test(fu) && !slice_held) {
+          if (fu_full_.at(iw).test((int)uop_trace->fu_type) && !slice_held) {
             any_scrb_blocked = true;
             continue;
           }
+        #ifdef VX_CFG_EXT_TCU_ENABLE
+          if (scoreboard_->acc_full(uop_trace)) {
+            any_scrb_blocked = true;
+            continue;
+          }
+        #endif
         #ifdef VX_CFG_EXT_RTU_ENABLE
           // A TRACE macro must hold a ray-pool slot before its head uop enters
           // the SFU, or it stalls at the head of that unit's queue and starves
@@ -737,14 +742,11 @@ public:
             fence_clean_.set(wid, lsu_p && *lsu_p == LsuType::CFENCE && !this->warp_dirty(wid));
           }
         #ifdef VX_CFG_EXT_TCU_ENABLE
-          bool tcu_result = false;  // the micro-op ends in the commit stage
-          if (uop_trace->fu_type == FUType::TCU) {
-            tcu_unit_->tbuf()->issued(wid);
-            auto args_p = std::get_if<IntrTcuArgs>(&uop_trace->instr_ptr->get_args());
-            bool is_wg = tcu_is_wgmma(std::get<TcuType>(uop_trace->op_type));
-            if (is_wg && args_p->is_first_uop)
+          if (auto tcu_p = std::get_if<TcuType>(&uop_trace->op_type)) {
+            if (tcu_is_wgmma(*tcu_p))
               scoreboard_->reserve_acc(uop_trace);
-            tcu_result = !is_wg || args_p->is_last_uop;
+            else if (*tcu_p == TcuType::COMMIT)
+              tcu_unit_->commit_group(wid, scoreboard_->acc_issued(wid));
           }
         #endif
           DT(3, simobject_->name() << "-pipeline issue: " << *uop_trace);
@@ -756,7 +758,7 @@ public:
           // A release's CFENCE: a barrier waits for its commit.
           bool pending_uop = !trace->instr_ptr->is_macro_op();
         #ifdef VX_CFG_EXT_TCU_ENABLE
-          pending_uop |= tcu_result;
+          pending_uop |= (uop_trace->fu_type == FUType::TCU);
         #endif
           if (uop_trace != trace && pending_uop)
             pending_instrs_.push_back(uop_trace);
@@ -1066,6 +1068,14 @@ public:
     case WctlType::BAR:
       return !this->has_pending_instrs(wid) && this->mem_drained(wid);
     case WctlType::TMC:
+    #ifdef VX_CFG_EXT_TCU_ENABLE
+      // The tensor unit still reads the CTA's shared memory and writes the
+      // warp's registers for a WGMMA that has left the pipeline.
+      if (scoreboard_->acc_pending(wid)) {
+        tcu_unit_->check_mates(wid);
+        return false;
+      }
+    #endif
       return !this->has_pending_instrs(wid) && this->mem_drained(wid) && this->cpa_idle(wid);
     default:
       return true;

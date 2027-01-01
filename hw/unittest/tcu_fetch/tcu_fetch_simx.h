@@ -13,7 +13,7 @@
 
 #pragma once
 
-// SimX's fetch engine behind the bench's interface: its cycle is TcuTbuf's
+// SimX's operand reader behind the bench's interface: its cycle is TcuTbuf's
 // tick, then the tensor unit's.
 
 #include "tcu/tcu_fetch.h"
@@ -41,15 +41,20 @@ public:
       rsp.send(r, 0);
     }
     SimPlatform::instance().tick();
-    start_ = in.start_valid ? int32_t(in.start_wid) : -1;
   }
 
-  void clock(const bool fire[NB]) override {
-    for (uint32_t b = 0; b < NB; ++b) {
-      if (fire[b]) fetch_.fired(b);
-    }
-    if (start_ >= 0)
-      fetch_.warp_start(uint32_t(start_));
+  void clock(bool fire, bool start) override {
+    if (fire) fetch_.fired();
+    if (!start) return;
+    const auto& i = in_->start;
+    TcuOp op;
+    op.esize = i.e16 ? 2 : 1;
+    op.packed = i.packed;
+    op.lg_n = i.lg_n;
+    op.desc_a = i.da;
+    op.desc_b = i.db;
+    op.base = i.base;
+    fetch_.start(op);
   }
 
 protected:
@@ -57,10 +62,6 @@ protected:
 
   void on_tick() {
     const uint64_t now = SimPlatform::instance().cycles();
-    TcuFetch::Warps coming;
-    for (uint32_t w = 0; w < VX_CFG_NUM_WARPS; ++w)
-      coming.set(w, in_->coming[w]);
-    fetch_.set_coming(coming);
     fetch_.tick(req, rsp, now);
     if (!req.empty()) {
       const auto& q = req.peek();
@@ -76,20 +77,15 @@ protected:
       }
       if (in_->req_ready) req.pop();
     }
-    std::array<TcuH100Obs, NB> obs{};
+    out_->start_ready = !fetch_.full();
+    out_->ready = fetch_.ready(now);
+    if (!out_->ready) return;
+    const auto s = fetch_.step();
+    out_->step = Step{s.k, s.j, s.h, s.e};
+    out_->last = fetch_.last();
     for (uint32_t b = 0; b < NB; ++b) {
-      const auto& i = in_->op[b];
-      auto& o = obs.at(b);
-      o.valid = i.valid; o.first = i.first; o.a_smem = true; o.esize16 = i.esize16;
-      o.step_m = i.m; o.step_n = i.n; o.step_k = i.k; o.cd_nregs = i.cd;
-      o.wid = i.wid; o.packed = i.packed; o.desc_a = i.da; o.desc_b = i.db; o.slot_base = i.base;
-    }
-    const auto ready = fetch_.observe(obs, now);
-    for (uint32_t b = 0; b < NB; ++b) {
-      out_->ready[b] = ready.at(b);
-      if (!ready.at(b)) continue;
       uint32_t aw[8][TcuFetch::KW], bw[4][TcuFetch::KW];
-      fetch_.words(b, in_->op[b].n & 1, aw, bw);
+      fetch_.words(b, aw, bw);
       std::memcpy(out_->a[b], aw, sizeof(aw));
       std::memcpy(out_->b[b], bw, sizeof(bw));
     }
@@ -99,7 +95,6 @@ private:
   TcuFetch      fetch_;
   const Inputs* in_ = nullptr;
   Outputs*      out_ = nullptr;
-  int32_t       start_ = -1;
 
   friend class SimObject<SimxFetch>;
 };

@@ -31,6 +31,7 @@ module VX_issue import VX_gpu_pkg::*; #(
     VX_issue_sched_if.master issue_sched_if [`VX_CFG_ISSUE_WIDTH],
 `ifdef VX_CFG_EXT_TCU_ENABLE
     VX_tcu_acc_if.slave     tcu_acc_if [`VX_CFG_ISSUE_WIDTH],
+    VX_tcu_seq_if.slave     tcu_seq_if [`VX_CFG_ISSUE_WIDTH],
 `endif
     input warp_drain_t [`VX_CFG_NUM_WARPS-1:0] warp_drain
 );
@@ -57,7 +58,6 @@ module VX_issue import VX_gpu_pkg::*; #(
     wire [`VX_CFG_ISSUE_WIDTH-1:0] issued_warps;
     wire [`VX_CFG_ISSUE_WIDTH-1:0][ISSUE_WIS_W-1:0] issued_warp_wis;
     wire [`VX_CFG_ISSUE_WIDTH-1:0][EX_BITS-1:0] issued_warp_ex;
-    wire [`VX_CFG_ISSUE_WIDTH-1:0] issued_warp_commits;
 
     for (genvar issue_id = 0; issue_id < `VX_CFG_ISSUE_WIDTH; ++issue_id) begin : g_slices
 
@@ -92,12 +92,12 @@ module VX_issue import VX_gpu_pkg::*; #(
             .dispatch_if  (per_issue_dispatch_if),
         `ifdef VX_CFG_EXT_TCU_ENABLE
             .tcu_acc_if   (tcu_acc_if[issue_id]),
+            .tcu_seq_if   (tcu_seq_if[issue_id]),
         `endif
             .warp_drain   (slice_warp_drain),
             .warp_issued  (issued_warps[issue_id]),
             .warp_issued_wis(issued_warp_wis[issue_id]),
-            .warp_issued_ex(issued_warp_ex[issue_id]),
-            .warp_issued_commits(issued_warp_commits[issue_id])
+            .warp_issued_ex(issued_warp_ex[issue_id])
         );
 
         // Assign transposed dispatch_if
@@ -110,15 +110,12 @@ module VX_issue import VX_gpu_pkg::*; #(
         logic issued_r;
         logic [ISSUE_WIS_W-1:0] issued_wis_r;
         logic [EX_BITS-1:0] issued_ex_r;
-        logic issued_commits_r;
         `BUFFER(issued_r,   issued_warps[i]);
         `BUFFER(issued_wis_r, issued_warp_wis[i]);
         `BUFFER(issued_ex_r,  issued_warp_ex[i]);
-        `BUFFER(issued_commits_r, issued_warp_commits[i]);
         assign issue_sched_if[i].valid = issued_r;
         assign issue_sched_if[i].wis   = issued_wis_r;
         assign issue_sched_if[i].ex_type = issued_ex_r;
-        assign issue_sched_if[i].commits = issued_commits_r;
     end
 
 endmodule

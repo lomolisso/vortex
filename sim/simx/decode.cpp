@@ -20,6 +20,7 @@
 #include <vector>
 #include <unordered_map>
 #include <util.h>
+#include <vx_fe_isa.h>
 #include "debug.h"
 #include "types.h"
 #include "decode.h"
@@ -1041,27 +1042,27 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
         uint32_t fmt_d = rd, fmt_s = rs1;
         bool is_sparse = (rs2 & 1) != 0;
         instr->set_op_type(is_sparse ? TcuType::WMMA_SP : TcuType::WMMA);
-        instr->set_args(IntrTcuArgs{0, 0, fmt_s, fmt_d, 0, 0, 0, 0, 0, 0});
+        instr->set_args(IntrTcuArgs{0, 0, fmt_s, fmt_d, 0, 0, 0});
         instr->set_macro_op();
         // no wstall: fetch goes on while the sequencer expands it, as in the RTL
       } break;
-      case 1: { // WGMMA_SYNC — single macro Instr, sequencer expands to micro-ops
+      case 1: { // WGMMA_SYNC: one instruction; the tensor unit makes the micro-ops
         uint32_t fmt_d = rd, fmt_s = rs1;
         bool is_sparse = (rs2 & 1) != 0;
         uint32_t cd_nregs = (rs2 >> 1) & 0x3;
         bool is_a_smem = (rs2 >> 3) & 1;
         instr->set_op_type(is_sparse ? TcuType::WGMMA_SP : TcuType::WGMMA);
-        instr->set_args(IntrTcuArgs{is_a_smem ? 1u : 0u, cd_nregs, fmt_s, fmt_d, 0, 0, 0, 0, 0, 0});
-        instr->set_macro_op();
-        // no wstall: fetch goes on while the sequencer expands it, as in the RTL
+        instr->set_args(IntrTcuArgs{is_a_smem ? 1u : 0u, cd_nregs, fmt_s, fmt_d, 0, 0, 0});
+        instr->set_src_reg(0, VX_FE_UR_WG_DESC, RegType::Uniform);
+        instr->set_src_reg(1, VX_FE_UR_WG_DESC + 1, RegType::Uniform);
       } break;
       case 3: // wgmma.commit_group
         instr->set_op_type(TcuType::COMMIT);
-        instr->set_args(IntrTcuArgs{0, 0, 0, 0, rs2 & 7, 0, 0, 0, 0, 0});
+        instr->set_args(IntrTcuArgs{0, 0, 0, 0, rs2 & 7, 0, 0});
         break;
       case 4: // wgmma.wait_group N: N is the rs2 field, not a register
         instr->set_op_type(TcuType::WAIT);
-        instr->set_args(IntrTcuArgs{0, 0, 0, 0, rs2 & 7, 0, 0, 0, 0, 0});
+        instr->set_args(IntrTcuArgs{0, 0, 0, 0, rs2 & 7, 0, 0});
         instr->set_wstall(true);
         break;
       default:
@@ -1408,8 +1409,6 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
 
   return instr;
 }
-
-#include <vx_fe_isa.h>
 
 [[noreturn]] static void fe_illegal(const char* name, const char* what, uint32_t code, uint64_t uuid) {
   std::cerr << SimPlatform::instance().cycles() << ": " << name << " " << what

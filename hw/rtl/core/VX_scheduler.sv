@@ -72,9 +72,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
 `ifdef VX_CFG_EXT_TCU_ENABLE
     // each warp's CTA rank agrees with its warp id mod 4
     output wire [`VX_CFG_NUM_WARPS-1:0] wg_rank_ok,
-    // a CTA starts on this warp
-    output wire                         warp_start_valid,
-    output wire [NW_WIDTH-1:0]          warp_start_wid,
 `endif
 
     // status
@@ -176,11 +173,6 @@ module VX_scheduler import VX_gpu_pkg::*; #(
     `endif
         .busy       (cta_dispatcher_busy)
     );
-
-`ifdef VX_CFG_EXT_TCU_ENABLE
-    assign warp_start_valid = cta_fire;
-    assign warp_start_wid   = cta_wid;
-`endif
 
     assign sched_csr_if.cta_csrs = cta_rd_csrs;
     assign sched_csr_if.cta_lane = cta_rd_lane;
@@ -701,7 +693,7 @@ module VX_scheduler import VX_gpu_pkg::*; #(
         ) per_warp_ctr (
             .clk       (clk),
             .reset     (reset),
-            .incr      (issue_sched_if[isw].valid && issue_sched_if[isw].commits && (issue_sched_if[isw].wis == ISSUE_WIS_W'(wis))),
+            .incr      (issue_sched_if[isw].valid && (issue_sched_if[isw].wis == ISSUE_WIS_W'(wis))),
             .decr      (commit_sched_if.committed_warps[i]),
             .empty     (pending_warp_empty[i]),
             .alm_empty (pending_warp_alm_empty[i]),

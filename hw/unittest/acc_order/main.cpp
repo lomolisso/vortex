@@ -19,10 +19,14 @@
 //   marks  which instructions wait for a WGMMA: exactly those that name one of
 //          f0-7, f0-15 or f0-31, until its last result is written
 //   older  a WGMMA waits for an older write of its registers, and for no other
+//   queue  the tensor unit keeps VX_CFG_TCU_WGMMA_QUEUE commands of a warp that
+//          have not started: the next WGMMA of the warp waits, other warps do not
+//   end    a warp ends only when its last WGMMA has written its last register
 //   wait   beside a tensor unit that reads and writes every cycle, an instruction
-//          with three sources loses at most 3 cycles (the tensor unit walks over
-//          the four banks, so within 3 cycles it is at the bank the packet does not
-//          need) and a result at most 1
+//          with three sources loses at most as many cycles as the tensor unit's
+//          registers stay away from the one bank it does not need: 3 for f32
+//          (banks 0 1 2 3), 5 for packed f16 (0 1 0 1 2 3 2 3). A result needs
+//          one bank and loses at most 1
 
 #include "VVX_acc_order_top.h"
 #include <verilated.h>
@@ -61,11 +65,26 @@ static uint64_t mix(uint64_t x) {
 }
 static uint32_t nrc(uint32_t cd) { return 8u << cd; }
 
+// The accumulators in the order of the tensor unit: 8 columns after 8 columns, in
+// them the row halves h and the column parities e. f32 has a register for each
+// (j, h, e), packed f16 for each (j, h), whose halves are the parities.
+static uint32_t uops(uint32_t n, bool f16) { return n * (f16 ? 4 : 2); }
+static uint32_t uop_reg(uint32_t n, bool f16, uint32_t c) {
+  return f16 ? ((c >> 2) % (n / 2)) * 2 + (c & 1) : c % n;
+}
+static bool uop_high(bool f16, uint32_t c) { return f16 && ((c >> 1) & 1); }
+// What a micro-op uses of the register: a packed f16 one its half. The other half
+// may be on its way from the micro-op two before.
+static uint32_t uop_part(uint32_t v, bool f16, bool high) { return f16 ? (v >> (16 * high)) & 0xffff : v; }
+
 using Lanes = std::vector<uint64_t>;
+
+enum Kind : uint32_t { PLAIN, WGMMA, COMMIT, END };
 
 struct Instr {
   uint32_t tag = 0, warp = 0, unit = 0;
-  bool wgmma = false, f16 = false;
+  uint32_t kind = PLAIN;
+  bool f16 = false;
   uint32_t cd = 0, tmask = ~0u;
   uint32_t used = 0, ur = 0, rs[3] = {};
   bool wb = false, wr_ur = false;
@@ -73,7 +92,6 @@ struct Instr {
   // from the reference
   Lanes expect[3];
   std::vector<std::vector<uint32_t>> acc; // per micro-op, what the tensor unit must read
-  uint32_t uops = 0;                      // micro-ops seen
   uint64_t issued = 0;
 };
 
@@ -86,7 +104,7 @@ struct Result {
 
 struct Uop {
   uint32_t tag, warp, reg, index, tmask;
-  bool f16, high, last;
+  bool f16, high, first, last;
   std::vector<uint32_t> expect, value;
   uint64_t taken = 0;
 };
@@ -100,7 +118,7 @@ struct Load {
 class Bench {
 public:
   explicit Bench(uint32_t seed) : top_(&context_), rng_(seed) {
-    top_.in_valid = top_.wb_valid = top_.acc_rd_valid = top_.acc_wr_valid = top_.out_ready = 0;
+    top_.in_valid = top_.wb_valid = top_.acc_rd_valid = top_.acc_wr_valid = top_.out_ready = top_.start_valid = 0;
     top_.reset = 1;
     for (int i = 0; i < 4; ++i) edge();
     top_.reset = 0;
@@ -112,6 +130,9 @@ public:
     order_.resize(warps_);
     wgmmas_.resize(warps_);
     in_flight_.resize(warps_);
+    issued_.resize(warps_);
+    started_.resize(warps_);
+    done_.resize(warps_);
     printf("%u warps, %u collectors, %u banks, %u lanes\n", warps_, top_.num_opcs, top_.num_banks, LANES);
     // every register gets a value
     for (uint32_t w = 0; w < warps_; ++w) {
@@ -135,10 +156,13 @@ public:
       x.warp = rng_() % std::min(load.warps, warps_);
       x.tmask = pct(70) ? ~0u : (rng_() | 1u << rng_() % 32);
       if (pct(load.wgmma) && in_flight_[x.warp] < 50) {
-        x.wgmma = true;
+        x = wgmma(x.warp, rng_() % 3, pct(40), x.tmask);
+      } else if (pct(8)) {
+        x.kind = COMMIT;
         x.unit = tcu_;
-        x.cd = rng_() % 3;
-        x.f16 = pct(40);
+      } else if (pct(2)) {
+        x.kind = END;
+        x.unit = top_.sfu_unit;
       } else {
         x.unit = rng_() % tcu_;
         x.used = rng_() % 8;
@@ -205,6 +229,7 @@ public:
           idle(160);
           budget_ = 2 * nrc(a);
           idle(100);
+          check(done_[w] + 1 == issued_[w], "marks: the bench has not ended the older WGMMA", done_[w], issued_[w]);
           const uint32_t tag = send(names(w, F0 + r, r % 4));
           idle(20);
           check((issued_at_.count(tag) == 0) == (r < nrc(b)), "marks: wrong after the older of two WGMMAs ended", a * 10 + b, r);
@@ -236,6 +261,55 @@ public:
     printf("older: 96 cases\n");
   }
 
+  void queue() {
+    for (uint32_t w = 0; w < std::min(warps_, 8u); ++w) {
+      const uint32_t other = (w + 1) % warps_, q = top_.queue_size;
+      budget_ = 0;
+      const uint32_t n0 = issued_[w], o0 = issued_[other];
+      for (uint32_t i = 0; i < q + 3; ++i) send(wgmma(w, 0, i & 1));
+      idle(100);
+      check(issued_[w] - n0 == q, "queue: a warp issues more or fewer WGMMAs than the tensor unit keeps", issued_[w] - n0, q);
+      send(wgmma(other, 1, false));
+      idle(60);
+      check(issued_[other] - o0 == 1, "queue: the full queue of a warp stops another warp");
+      for (uint32_t i = 1; i <= 3; ++i) {
+        budget_ = i == 1 ? 1 : uops(8, i == 3); // to the first micro-op of the next one
+        idle(140);
+        check(issued_[w] - n0 == q + i, "queue: a start frees no place, or more than one", issued_[w] - n0, i);
+      }
+      budget_ = UINT64_MAX;
+      drain();
+    }
+    compare();
+    drain();
+    printf("queue: a warp issues %u WGMMAs ahead of the tensor unit\n", uint32_t(top_.queue_size));
+  }
+
+  void end() {
+    uint64_t last = 0;
+    for (uint32_t i = 0; i < 60; ++i) {
+      const uint32_t w = rng_() % warps_, n = i % 4;
+      budget_ = 0;
+      for (uint32_t k = 0; k < n; ++k) send(wgmma(w, rng_() % 3, pct(40)));
+      if (i & 4) idle(80);
+      Instr x;
+      x.warp = w;
+      x.kind = END;
+      x.unit = top_.sfu_unit;
+      const uint32_t tag = send(x);
+      idle(100);
+      check((issued_at_.count(tag) == 0) == (n != 0), "end: a warp ends with a WGMMA to compute, or waits without one", n, i);
+      budget_ = UINT64_MAX;
+      drain();
+      if (n) {
+        const uint64_t at = issued_at_[tag];
+        check(at > last_done_ && at <= last_done_ + 4, "end: at the wrong time after the last result", at, last_done_);
+        last = at - last_done_;
+      }
+    }
+    printf("end: 60 cases, a warp ends %lu cycles after the last result\n", last);
+  }
+
   void wait() {
     if (top_.num_banks != 4) return;
     static const uint32_t banks[][3] = {{0, 1, 2}, {1, 2, 3}, {2, 3, 0}, {3, 0, 1}, {0, 0, 0}, {1, 1, 2}, {3, 3, 3}, {2, 0, 2}};
@@ -248,7 +322,7 @@ public:
         if (f16 >= 0) {
           budget_ = 0;
           for (int i = 0; i < 4; ++i) send(wgmma(a, 2, f16)); // at least 256 micro-ops in a row
-          idle(4 * 64 * (1 + f16) + 40);
+          idle(100);
           budget_ = UINT64_MAX;
           idle(12);
         }
@@ -279,7 +353,7 @@ public:
         printf("wait: beside %s wgmmas (accumulators read in %lu %% of the cycles) at most %lu cycles more, a result at most %lu, %lu held\n",
                f16 ? "f16" : "f32", reads / 150, worst, most_held, held_ - held);
         check(reads / 150 >= 95, "wait: the tensor unit was not busy", reads / 150);
-        check(worst >= 1 && worst <= 3, "wait: an instruction waits longer than the design allows, or never", worst);
+        check(worst >= 1 && worst <= (f16 ? 5 : 3), "wait: an instruction waits longer than the design allows, or never", worst);
         check(most_held == 1, "wait: a result waits longer than the design allows, or never", most_held);
       }
     }
@@ -302,10 +376,14 @@ private:
     x.rd = rd;
     return x;
   }
-  Instr wgmma(uint32_t w, uint32_t cd, bool f16) {
+  Instr wgmma(uint32_t w, uint32_t cd, bool f16, uint32_t tmask = ~0u) {
     Instr x;
     x.warp = w;
-    x.wgmma = true;
+    x.kind = WGMMA;
+    x.tmask = tmask;
+    x.ur = 3; // the descriptors
+    x.rs[0] = top_.desc_ur;
+    x.rs[1] = top_.desc_ur + 1;
     x.unit = tcu_;
     x.cd = cd;
     x.f16 = f16;
@@ -329,25 +407,24 @@ private:
     x.tag = ++next_tag_;
     auto& R = regs_[x.warp];
     auto& U = urs_[x.warp];
-    if (x.wgmma) {
-      const uint32_t n = nrc(x.cd), count = n * (x.f16 ? 4 : 2);
-      for (uint32_t s = 0; s < 2; ++s) x.expect[s].assign(LANES, U[top_.desc_ur + s]);
-      for (uint32_t c = 0; c < count; ++c) {
+    for (uint32_t s = 0; s < 3; ++s) {
+      if ((x.used >> s) & 1) x.expect[s] = R[x.rs[s]];
+      if ((x.ur >> s) & 1) x.expect[s].assign(LANES, U[x.rs[s]]);
+    }
+    if (x.kind == WGMMA) {
+      const uint32_t n = nrc(x.cd);
+      for (uint32_t c = 0; c < uops(n, x.f16); ++c) {
         std::vector<uint32_t> old(LANES);
         for (uint32_t l = 0; l < LANES; ++l) {
-          uint64_t& v = R[F0 + c % n][l];
-          old[l] = uint32_t(v);
-          if ((x.tmask >> l) & 1) v = merge(v, next(old[l], x.tag, c, l), x.f16, (c / n) & 1);
+          uint64_t& v = R[F0 + uop_reg(n, x.f16, c)][l];
+          old[l] = uop_part(uint32_t(v), x.f16, uop_high(x.f16, c));
+          if ((x.tmask >> l) & 1) v = merge(v, next(old[l], x.tag, c, l), x.f16, uop_high(x.f16, c));
         }
         x.acc.push_back(old);
       }
       ++wgmmas_[x.warp];
       ++in_flight_[x.warp];
     } else {
-      for (uint32_t s = 0; s < 3; ++s) {
-        if ((x.used >> s) & 1) x.expect[s] = R[x.rs[s]];
-        if ((x.ur >> s) & 1) x.expect[s].assign(LANES, U[x.rs[s]]);
-      }
       if (x.wb)
         for (uint32_t l = 0; l < LANES; ++l)
           if ((x.tmask >> l) & 1)
@@ -357,8 +434,8 @@ private:
                 R[x.rd][l] = (R[x.rd][l] & ~m) | (value(x.tag, l) & m);
               }
       if (x.wr_ur) U[x.rd] = value(x.tag, __builtin_ctz(x.tmask));
-      order_[x.warp].push_back(x.tag);
     }
+    order_[x.warp].push_back(x.tag);
     ++sent_;
     live_[x.tag] = x;
     offer_ = x.tag;
@@ -399,10 +476,12 @@ private:
   void idle(uint32_t cycles) { while (cycles--) step(); }
   void drain() {
     uint32_t limit = 0;
-    while (!live_.empty() && ++limit < 60000) step();
-    if (!check(live_.empty(), "instructions are stuck", live_.size())) finish();
+    while ((!live_.empty() || !waiting_.empty() || !pipe_.empty()) && ++limit < 60000) step();
+    if (!check(limit < 60000, "instructions are stuck", live_.size(), waiting_.size())) finish();
     idle(3);
-    check(commits_ == committed_, "the instructions announced at issue are not those that commit", commits_, committed_);
+    check(commits_seen_ == commits_sent_, "a commit_group is lost or doubled", commits_seen_, commits_sent_);
+    for (uint32_t w = 0; w < warps_; ++w)
+      check(issued_[w] == wgmmas_[w] && done_[w] == wgmmas_[w], "a WGMMA is issued twice or never", issued_[w], wgmmas_[w]);
   }
   void finish() {
     printf("%lu checks, %u errors\nFAILED\n", checks, errors);
@@ -417,7 +496,7 @@ private:
       top_.in_tag = x.tag;
       top_.in_warp = x.warp;
       top_.in_unit = x.unit;
-      top_.in_wgmma = x.wgmma;
+      top_.in_kind = x.kind;
       top_.in_cd = x.cd;
       top_.in_f16 = x.f16;
       top_.in_tmask = x.tmask;
@@ -455,8 +534,19 @@ private:
     // tensor unit: read one cycle after the micro-op, written after 8
     if (waiting_.size() >= load_.backlog || (!waiting_.empty() && now_ > waiting_.front().taken + 400)) running_ = true;
     if (waiting_.empty()) running_ = load_.backlog == 0;
-    if (running_ && budget_ && !waiting_.empty() && !pct(load_.stall)) {
+    top_.start_valid = 0;
+    // It never reads a register in the cycle that writes it, be it the other half:
+    // the bank promises no data then. The tensor unit has to see to that itself.
+    bool meets_write = false;
+    for (const auto& u : pipe_)
+      meets_write |= !waiting_.empty() && now_ + 1 - u.taken == TENSOR_LATENCY && u.warp == waiting_.front().warp && u.reg == waiting_.front().reg;
+    if (running_ && budget_ && !waiting_.empty() && !meets_write && !pct(load_.stall)) {
       --budget_;
+      if (waiting_.front().first) {
+        top_.start_valid = 1;
+        top_.start_warp = waiting_.front().warp;
+        ++started_[waiting_.front().warp];
+      }
       waiting_.front().taken = now_;
       pipe_.push_back(waiting_.front());
       waiting_.pop_front();
@@ -492,17 +582,36 @@ private:
       uint32_t got[LANES];
       memcpy(got, raw(top_.acc_rd_data), sizeof(got));
       for (uint32_t l = 0; l < LANES; ++l) {
+        got[l] = uop_part(got[l], data->f16, data->high);
         check(got[l] == data->expect[l], "the tensor unit reads a wrong accumulator", got[l], data->expect[l]);
         data->value[l] = next(got[l], data->tag, data->index, l);
       }
     }
+    // a commit_group says one cycle after its issue behind which WGMMA it is
+    check(top_.grp_valid == (group_warp_ >= 0), "a commit_group is reported at the wrong time", top_.grp_valid, group_warp_);
+    if (top_.grp_valid && group_warp_ >= 0) {
+      check(top_.grp_warp == uint32_t(group_warp_) && top_.grp_number == (issued_[group_warp_] & 0xff),
+            "a commit_group has the wrong number", top_.grp_number, issued_[group_warp_]);
+      ++commits_seen_;
+    }
+    group_warp_ = -1;
     if (top_.issued) {
-      commits_ += top_.issued_commits;
-      if (top_.issued_unit == tcu_) {
-        ++tensor_issued_;
-      } else if (check(!order_[top_.issued_warp].empty(), "an instruction is issued twice", top_.issued_warp)) {
-        issued_at_[order_[top_.issued_warp].front()] = now_;
-        order_[top_.issued_warp].pop_front();
+      const uint32_t w = top_.issued_warp;
+      if (check(!order_[w].empty(), "an instruction is issued twice", w)) {
+        const uint32_t tag = order_[w].front();
+        const Instr& x = live_[tag];
+        order_[w].pop_front();
+        issued_at_[tag] = now_;
+        if (x.kind == WGMMA) {
+          ++issued_[w];
+          ++tensor_issued_;
+          check(issued_[w] - started_[w] <= top_.queue_size, "more WGMMAs than the tensor unit has places for", issued_[w], started_[w]);
+        } else if (x.kind == COMMIT) {
+          group_warp_ = w;
+          ++commits_sent_;
+        } else if (x.kind == END) {
+          check(done_[w] == issued_[w], "a warp ends before its WGMMAs", done_[w], issued_[w]);
+        }
       }
     }
     for (uint32_t u = 0; u <= tcu_; ++u)
@@ -513,7 +622,6 @@ private:
                       && x.rd % top_.num_banks == write->reg % top_.num_banks;
       check(top_.wb_ready == !meets, "a result waits without a tensor write at its bank, or is lost to one", x.warp, x.rd);
       if (top_.wb_ready) {
-        ++committed_;
         live_.erase(x.tag);
         results_.erase(results_.begin() + chosen_);
         chosen_ = -1;
@@ -528,7 +636,7 @@ private:
       if (write->last) {
         last_done_ = now_;
         --in_flight_[write->warp];
-        results_.push_back({write->warp, 0, write->tmask, 0xff, false, false, now_ + 1, write->tag});
+        ++done_[write->warp];
       }
       pipe_.pop_front();
     }
@@ -543,34 +651,22 @@ private:
     auto it = live_.find(tag);
     if (!check(it != live_.end() && it->second.unit == u, "a unit gets an instruction nobody sent", tag, u)) return;
     Instr& x = it->second;
-    if (!x.wgmma || x.uops == 0) {
-      uint64_t got[LANES];
-      for (uint32_t s = 0; s < 3; ++s) {
-        if (x.expect[s].empty()) continue;
-        memcpy(got, reinterpret_cast<uint8_t*>(raw(top_.out_data)) + (3 * u + s) * sizeof(got), sizeof(got));
-        for (uint32_t l = 0; l < LANES; ++l)
-          check(got[l] == x.expect[s][l], "wrong operand", got[l], x.expect[s][l]);
-      }
+    uint64_t got[LANES];
+    for (uint32_t s = 0; s < 3; ++s) {
+      if (x.expect[s].empty()) continue;
+      memcpy(got, reinterpret_cast<uint8_t*>(raw(top_.out_data)) + (3 * u + s) * sizeof(got), sizeof(got));
+      for (uint32_t l = 0; l < LANES; ++l)
+        check(got[l] == x.expect[s][l], "wrong operand", got[l], x.expect[s][l]);
     }
-    if (!x.wgmma) {
-      check(x.issued == 0, "an instruction is delivered twice", tag);
-      x.issued = 1;
-      took_[tag] = now_ - issued_at_[tag];
-      if (load_.latency)
-        results_.push_back({x.warp, x.rd, x.tmask, x.byteen, x.wb, x.wr_ur, now_ + 1 + rng_() % load_.latency, tag});
-      else
-        results_.push_back({x.warp, x.rd, x.tmask, x.byteen, x.wb, x.wr_ur, now_ + 1, tag});
-      return;
-    }
-    const uint32_t c = x.uops++, n = nrc(x.cd);
-    if (!check(c < x.acc.size(), "a WGMMA has too many micro-ops", tag, c)) return;
-    // registers by the fragment layout: f32 {j, h, e}, f16 {j, h}
-    const uint32_t j = top_.out_n >> 1, e = top_.out_n & 1, h = top_.out_m;
-    const uint32_t reg = x.f16 ? (j << 1 | h) : (j << 2 | h << 1 | e);
-    check(reg == c % n, "a micro-op names a wrong accumulator", reg, c);
-    check(top_.out_first == (c == 0) && top_.out_last == (c + 1 == x.acc.size()), "first or last micro-op", tag, c);
-    Uop uop{tag, x.warp, reg, c, x.tmask, x.f16, x.f16 && e, c + 1 == x.acc.size(), x.acc[c], std::vector<uint32_t>(LANES), now_};
-    waiting_.push_back(uop);
+    check(x.issued == 0, "an instruction is delivered twice", tag);
+    x.issued = 1;
+    took_[tag] = now_ - issued_at_[tag];
+    // A WGMMA commits like any other instruction when its unit has taken it.
+    results_.push_back({x.warp, x.rd, x.tmask, x.byteen, x.wb, x.wr_ur, now_ + 1 + (load_.latency ? rng_() % load_.latency : 0), tag});
+    const uint32_t n = nrc(x.cd), count = uint32_t(x.acc.size());
+    for (uint32_t c = 0; c < count; ++c)
+      waiting_.push_back({tag, x.warp, uop_reg(n, x.f16, c), c, x.tmask, x.f16, uop_high(x.f16, c), c == 0, c + 1 == count,
+                          x.acc[c], std::vector<uint32_t>(LANES), now_});
   }
 
   void edge() {
@@ -588,17 +684,18 @@ private:
   std::vector<std::vector<Lanes>> regs_;
   std::vector<Lanes> urs_;
   std::vector<std::deque<uint32_t>> order_; // not issued yet
-  std::vector<uint32_t> wgmmas_, in_flight_;
+  std::vector<uint32_t> wgmmas_, in_flight_;          // sent, sent and not done
+  std::vector<uint32_t> issued_, started_, done_;     // of a warp's WGMMAs
   std::map<uint32_t, Instr> live_;
   std::map<uint32_t, uint64_t> issued_at_, took_;
   std::vector<Result> results_;
   std::deque<Uop> waiting_, pipe_;
   Load load_{0, 100, 0, 32, 0, 0, 0};
-  int chosen_ = -1;
+  int chosen_ = -1, group_warp_ = -1;
   bool running_ = true, no_results_ = false;
   uint32_t next_tag_ = 0, offer_ = 0;
   uint64_t budget_ = UINT64_MAX, now_ = 1, last_done_ = 0, sent_ = 0;
-  uint64_t held_ = 0, held_now_ = 0, longest_held_ = 0, tensor_reads_ = 0, tensor_issued_ = 0, commits_ = 0, committed_ = 0;
+  uint64_t held_ = 0, held_now_ = 0, longest_held_ = 0, tensor_reads_ = 0, tensor_issued_ = 0, commits_seen_ = 0, commits_sent_ = 0;
 
 public:
   void plain() { load_ = Load{0, 100, 0, 32, 0, 0, 0}; }
@@ -615,6 +712,8 @@ int main(int argc, char** argv) {
   Bench b(seed);
   b.marks();
   b.older();
+  b.queue();
+  b.end();
   b.wait();
   const uint32_t n = b.warps();
   for (const Load& load : {Load{15, 100, 0, 32, 1, n, 0}, Load{30, 100, 0, 32, 12, n, 0}, Load{30, 60, 20, 32, 40, n, 0},

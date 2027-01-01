@@ -176,7 +176,7 @@ bool CtaDispatcher::step(const WarpMask& active_warps, uint32_t* wid_out, cta_wa
       }
       wid_to_slot_[free_wid] = cur_slot_;
 #ifdef VX_CFG_EXT_DXA_ENABLE
-      this->dxa_slot_evt({CtaSlotEvt::WARP, cur_slot_, 0, 0, uint32_t(free_wid), {}}, 1, false);
+      this->dxa_slot_evt({CtaSlotEvt::WARP, cur_slot_, 0, 0, uint32_t(free_wid), {}, 0}, 1, false);
 #endif
       dispatched_.set(free_wid);
       fire_wid_  = uint32_t(free_wid);
@@ -313,7 +313,7 @@ void CtaDispatcher::admit(uint64_t now) {
   PeerWrOut.send({base, peer_row_[base], stride}, 1);
 #ifdef VX_CFG_EXT_DXA_ENABLE
   dxa_gen_[base] = (dxa_gen_[base] + 1) & ((1u << DXA_CTA_GEN_BITS) - 1);
-  this->dxa_slot_evt({CtaSlotEvt::ADMIT, base, dxa_gen_[base], stride, 0, peer_row_[base]}, 1, true);
+  this->dxa_slot_evt({CtaSlotEvt::ADMIT, base, dxa_gen_[base], stride, 0, peer_row_[base], cta_size_}, 1, true);
 #endif
 
   dispatched_.reset();
@@ -336,7 +336,7 @@ std::optional<CtaDone> CtaDispatcher::warp_done(uint32_t wid) {
 #ifdef VX_CFG_EXT_DXA_ENABLE
   if (slot_rem_warps_[slot] == 0) {
     // The slot is free once its warp count is written back.
-    this->dxa_slot_evt({CtaSlotEvt::FREE, slot, 0, 0, 0, {}}, RETIRE_DELAY + (evt_[slot] ? 1 : 0), true);
+    this->dxa_slot_evt({CtaSlotEvt::FREE, slot, 0, 0, 0, {}, 0}, RETIRE_DELAY + (evt_[slot] ? 1 : 0), true);
   }
 #endif
   if (slot_rem_warps_[slot] != 0 || !evt_[slot]) {

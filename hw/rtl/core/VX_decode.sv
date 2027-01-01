@@ -891,11 +891,8 @@ module VX_decode import
                             is_wstall = (funct3 == 3'h4);
                         end else
                         begin
-                            // WMMA / WGMMA (dense or sparse).
-                            begin
-                                op_type = funct3[0] ? INST_OP_BITS'(INST_TCU_WGMMA)
-                                                    : INST_OP_BITS'(INST_TCU_WMMA);
-                            end
+                            op_type = funct3[0] ? INST_OP_BITS'(INST_TCU_WGMMA)
+                                                : INST_OP_BITS'(INST_TCU_WMMA);
                             op_args.tcu.cd_nregs    = rs2[2:1];
                             op_args.tcu.a_from_smem = rs2[3];
                             op_args.tcu.fmt_s  = rs1[4:0];
@@ -903,12 +900,18 @@ module VX_decode import
                             op_args.tcu.step_m = '0;
                             op_args.tcu.step_n = '0;
                             op_args.tcu.step_k = '0;
-                            op_args.tcu.is_first_uop = 1'b0;
-                            op_args.tcu.is_last_uop  = 1'b0;
-                            `USED_FREG (rd);
-                            `USED_FREG (rs1);
-                            `USED_FREG (rs2);
-                            `USED_FREG (rs3);
+                            if (funct3[0]) begin
+                                // Its two descriptors come from uniform registers;
+                                // the tensor unit accesses the accumulators itself.
+                                reg_ids[RV_RS1] = NUM_REGS_BITS'(TCU_WG_DESC_UR);
+                                reg_ids[RV_RS2] = NUM_REGS_BITS'(TCU_WG_DESC_UR + 1);
+                                ur_rs[1:0]      = 2'b11;
+                            end else begin
+                                `USED_FREG (rd);
+                                `USED_FREG (rs1);
+                                `USED_FREG (rs2);
+                                `USED_FREG (rs3);
+                            end
                         end
                     end
                 `endif

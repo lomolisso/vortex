@@ -557,6 +557,8 @@ package VX_gpu_pkg;
     localparam UREG_ZERO      = UREG_COUNT - 1;
     // wgmma descriptor A in this UR, B in the next.
     localparam TCU_WG_DESC_UR = 8;
+    // A warp's WGMMAs are counted modulo 2^this, with less than that in flight.
+    localparam TCU_WGMMA_CNT_W = 8;
 
     // Source slots of ur_rs; ur_quad covers rs1 and rs2.
     localparam UR_SLOTS       = 3;
@@ -1329,14 +1331,13 @@ package VX_gpu_pkg;
 
 `ifdef VX_CFG_EXT_TCU_ENABLE
     typedef struct packed {
-        logic is_last_uop;    // WGMMA: set on last sub-uop of an expansion
-        logic is_first_uop;   // WGMMA: set on first sub-uop of an expansion
+        logic [1:0] __padding;
         logic a_from_smem;    // 0=register, 1=shared memory (B is always smem)
         logic [1:0] cd_nregs; // 0=8, 1=16, 2=32 C/D registers
         logic [4:0] fmt_d;
         logic [4:0] fmt_s;
         logic [3:0] step_k;
-        logic [4:0] step_n;   // packed f16 n128 has 32 column groups
+        logic [4:0] step_n;
         logic [3:0] step_m;
     } tcu_args_t;
     `PACKAGE_ASSERT($bits(tcu_args_t) == INST_ARGS_BITS)
@@ -1645,10 +1646,8 @@ package VX_gpu_pkg;
 `ifdef VX_CFG_EXT_TCU_ENABLE
     typedef struct packed {
         logic [PERF_CTR_BITS-1:0] lmem_reads;        // LMEM read transactions of the operand fetch
-        logic [PERF_CTR_BITS-1:0] tbuf_cache_hits;   // B pieces a warp found already fetched
-        logic [PERF_CTR_BITS-1:0] wgmma_stalls;      // cycles: WGMMA valid but stalled (operand or mdata)
-        logic [PERF_CTR_BITS-1:0] wgmma_instrs;      // WGMMA µops executed
-        logic [PERF_CTR_BITS-1:0] tbuf_stalls;         // cycles: WGMMA valid but stalled (uop cannot enter TCU core because operand not ready)
+        logic [PERF_CTR_BITS-1:0] tbuf_cache_hits;   // B pieces that the other three warps did not fetch again
+        logic [PERF_CTR_BITS-1:0] tbuf_stalls;       // cycles: a WGMMA under way without the operands of its next micro-op
     } tcu_perf_t;
 `endif
 

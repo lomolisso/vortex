@@ -17,33 +17,22 @@
 //
 // The unit of fetch is a piece: the 8 chunks of 16 bytes that 8 rows or
 // columns of an operand hold in one k-step. An A piece (k, h) is private to a
-// block; a B piece (k, j) serves the whole warpgroup. In every layout the
-// chunks of a piece lie in eight different 16-byte columns of the shared
-// memory: they follow each other at the swizzle's row size (16 bytes without
-// swizzle), and the swizzle turns the address bits that this stride leaves out
-// of the column number into column bits. A swizzled piece's chunks may lie in
-// eight different rows; the read port takes one row per column and returns any
-// piece in one access.
+// block; a B piece (k, j) serves all four. In every layout the chunks of a
+// piece lie in eight different 16-byte columns of the shared memory: they
+// follow each other at the swizzle's row size (16 bytes without swizzle), and
+// the swizzle turns the address bits that this stride leaves out of the column
+// number into column bits. A swizzled piece's chunks may lie in eight different
+// rows; the read port takes one row per column and returns any piece in one
+// access.
 //
-//   A, per block: A_TILES tiles of 4 pieces, filled in order.
-//   B, shared: B_PIECES pieces keyed by warpgroup, instruction number, k and
-//      j. A piece stays until every block has used it. Each block has a walker
-//      that runs ahead of its micro-ops and allocates the pieces it does not
-//      find: the leading warp's walker fetches, the others' find.
+//   A, per block: two tiles of 4 pieces, one tile per operation under way.
+//   B, shared: a ring of B_PIECES pieces, in the order in which they are used.
 //
-// A warpgroup whose warps are under way reads every piece once, in step or not:
-// a leading warp waits for the slots until the last one has used them. It must
-// not wait for a warp that has not come, which may need something the leading
-// one does first. A block stuck on a missing piece may therefore replace
-//   - a piece that it has still to use itself, which it cannot reach, and
-//   - a piece that only waits for warps not under way: a warp is under way with
-//     its instruction open in its block or a micro-op between issue and its
-//     block, unless another warpgroup's stuck instruction stands in that block.
-// The first rule serves a late warp and warpgroups that cross, the second one a
-// leading warp. A piece read for a stuck block stays until that block has used
-// it, so every replacement ends in an executed micro-op. A late warp reads again
-// what was replaced; a free slot goes to the warpgroup's last warp first, so it
-// catches up and from then on every piece is read once again.
+// The four blocks compute in step, so a plain reader is enough. It reads the
+// pieces of the operations in the order in which their micro-ops need them,
+// each once, and runs into the next operation as far as the ring allows. Only a
+// full ring stops it, and the pieces in front of a missing one have then all
+// been read: the ring always empties.
 //
 // Pipeline: pick a piece | its 8 addresses and columns | port. Replies come in
 // request order at any latency, are never refused, and are usable in the cycle
@@ -53,8 +42,8 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter LMEM_LOG   = `VX_CFG_LMEM_LOG_SIZE,
     parameter BLOCK_SIZE = 4,
-    parameter A_TILES    = 2,
     parameter B_PIECES   = 16,
+    parameter USER_WIDTH = 1,
     parameter ROW_COLS   = 8,                    // 16-byte columns of a row
     parameter ROW_ADDRW  = LMEM_LOG - 4 - `CLOG2(ROW_COLS),
     // {b, each chunk's column, block, buffer}
@@ -64,102 +53,126 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
     input  wire reset,
 
 `ifdef PERF_ENABLE
-    output wire [PERF_CTR_BITS-1:0]                 perf_stalls,
-    output wire [PERF_CTR_BITS-1:0]                 perf_hits,
-    output wire [PERF_CTR_BITS-1:0]                 perf_reads,
+    output wire [PERF_CTR_BITS-1:0]         perf_stalls,
+    output wire [PERF_CTR_BITS-1:0]         perf_hits,
+    output wire [PERF_CTR_BITS-1:0]         perf_reads,
 `endif
 
-    // A CTA starts on this warp.
-    input  wire                                     start_valid,
-    input  wire [NW_WIDTH-1:0]                      start_wid,
+    // The next operation: one WGMMA of the four warps. start_count: the
+    // operations under way, of which there may be two.
+    input  wire                             start_valid,
+    output wire [1:0]                       start_count,
+    input  wire [63:0]                      start_desc_a,
+    input  wire [63:0]                      start_desc_b,
+    input  wire [LMEM_LOG-1:0]              start_base,     // the CTA's slot
+    input  wire [1:0]                       start_cd_nregs,
+    input  wire                             start_packed,   // a packed f16 accumulator
+    input  wire                             start_esize16,
+    input  wire [USER_WIDTH-1:0]            start_user,
 
-    // The warps with a tensor micro-op between issue and their block.
-    input  wire [`VX_CFG_NUM_WARPS-1:0]             coming,
-
-    // The WGMMA micro-op at each block's input. A block's first micro-op
-    // opens the instruction and waits; op_fire: the micro-op leaves.
-    input  wire [BLOCK_SIZE-1:0]                    op_valid,
-    input  wire [BLOCK_SIZE-1:0]                    op_first,
-    input  wire [BLOCK_SIZE-1:0][NW_WIDTH-1:0]      op_wid,
-    input  wire [BLOCK_SIZE-1:0][3:0]               op_step_m,
-    input  wire [BLOCK_SIZE-1:0][4:0]               op_step_n,
-    input  wire [BLOCK_SIZE-1:0][3:0]               op_step_k,
-    input  wire [BLOCK_SIZE-1:0][1:0]               op_cd_nregs,
-    input  wire [BLOCK_SIZE-1:0]                    op_packed,   // a packed f16 accumulator
-    input  wire [BLOCK_SIZE-1:0]                    op_esize16,
-    input  wire [BLOCK_SIZE-1:0][63:0]              op_desc_a,
-    input  wire [BLOCK_SIZE-1:0][63:0]              op_desc_b,
-    input  wire [BLOCK_SIZE-1:0][LMEM_LOG-1:0]      op_slot_base,
-    input  wire [BLOCK_SIZE-1:0]                    op_fire,
-    output wire [BLOCK_SIZE-1:0]                    op_ready,
-    // a: word kw of row i at [4i + kw]; b: word kw of column 2q + e at [16e + 4q + kw]
-    output wire [BLOCK_SIZE-1:0][31:0][31:0]        op_a,
-    output wire [BLOCK_SIZE-1:0][31:0][31:0]        op_b,
+    // The oldest operation's next micro-op, the same one in all blocks:
+    // k-step k, rows 8h.. of the block's 16, columns 8j + 2q + e. op_fire: it
+    // leaves.
+    output wire                             op_ready,
+    output wire                             op_k,
+    output wire [3:0]                       op_j,
+    output wire                             op_h,
+    output wire                             op_e,
+    output wire                             op_last,        // the operation's last one
+    output wire [1:0]                       op_cd_nregs,
+    output wire                             op_packed,
+    output wire [USER_WIDTH-1:0]            op_user,
+    // a: word kw of row i at [4i + kw]; b: word kw of column q at [4q + kw]
+    output wire [BLOCK_SIZE-1:0][31:0][31:0] op_a,
+    output wire [15:0][31:0]                op_b,
+    input  wire                             op_fire,
 
     // Row read port of the shared memory: one row address per column.
-    output wire                                     mem_req_valid,
-    output wire [ROW_COLS-1:0][ROW_ADDRW-1:0]       mem_req_row,
-    output wire [TAG_WIDTH-1:0]                     mem_req_tag,
-    input  wire                                     mem_req_ready,
-    input  wire                                     mem_rsp_valid,
-    input  wire [ROW_COLS-1:0][127:0]               mem_rsp_data,
-    input  wire [TAG_WIDTH-1:0]                     mem_rsp_tag
+    output wire                             mem_req_valid,
+    output wire [ROW_COLS-1:0][ROW_ADDRW-1:0] mem_req_row,
+    output wire [TAG_WIDTH-1:0]             mem_req_tag,
+    input  wire                             mem_req_ready,
+    input  wire                             mem_rsp_valid,
+    input  wire [ROW_COLS-1:0][127:0]       mem_rsp_data,
+    input  wire [TAG_WIDTH-1:0]             mem_rsp_tag
 );
     `UNUSED_SPARAM (INSTANCE_ID)
 
     localparam CHUNKS   = 8;
-    localparam A_PIECES = 4;                     // per tile: 2 k-steps x 2 halves
-    // Instruction numbers of a warp. Nothing bounds how far the warps of a
-    // warpgroup run apart when their blocks serve a second warpgroup, so half
-    // the range must exceed any lead: 8 M WGMMAs, over half a billion cycles.
-    localparam SEQ_W    = 24;
-    localparam SEQ_START = {SEQ_W{1'b1}} - SEQ_W'(3); // short CTAs cross the wrap too
+    localparam OPS      = 2;                     // one computes, the next one reads
+    localparam A_PIECES = 4;                     // per operation: 2 k-steps x 2 halves
     localparam COL_W    = `CLOG2(ROW_COLS);
     localparam BLK_W    = `CLOG2(BLOCK_SIZE);
     localparam BUF_W    = `CLOG2(B_PIECES);
-    localparam A_SLOTS  = A_TILES * A_PIECES;
+    localparam A_SLOTS  = OPS * A_PIECES;
     localparam A_SLOT_W = `CLOG2(A_SLOTS);
-    localparam TILE_W   = `UP(`CLOG2(A_TILES));
-    localparam WG_W     = `UP(NW_WIDTH - BLK_W);
-    localparam NUM_WG   = `VX_CFG_NUM_WARPS / BLOCK_SIZE;
     localparam AW       = 18;                    // byte offsets wrap at 256 KB
-    localparam P_W      = 5;                     // B piece of an instruction: 2 k-steps x 16
 
     `STATIC_ASSERT (BLOCK_SIZE == 4, ("a warpgroup is 4 warps"))
-    `STATIC_ASSERT (`VX_CFG_NUM_WARPS % BLOCK_SIZE == 0, ("the warps must form whole warpgroups"))
     `STATIC_ASSERT (ROW_COLS == CHUNKS, ("a row must hold a piece"))
+    `STATIC_ASSERT ((1 << BUF_W) == B_PIECES, ("the ring's size must be a power of 2"))
     `STATIC_ASSERT (A_SLOT_W <= BUF_W, ("the tag's buffer field must hold an A buffer"))
 
     // -----------------------------------------------------------------------
-    // State
+    // The operations under way
     // -----------------------------------------------------------------------
 
-    // A block's open instruction. ctr is the micro-op it waits for.
-    logic [BLOCK_SIZE-1:0]               ctx_active;
-    logic [BLOCK_SIZE-1:0][WG_W-1:0]     ctx_wg;
-    logic [BLOCK_SIZE-1:0][SEQ_W-1:0]    ctx_seq;
-    logic [BLOCK_SIZE-1:0][63:0]         ctx_desc_a;
-    logic [BLOCK_SIZE-1:0][63:0]         ctx_desc_b;
-    logic [BLOCK_SIZE-1:0][LMEM_LOG-1:0] ctx_base;
-    logic [BLOCK_SIZE-1:0]               ctx_packed;
-    logic [BLOCK_SIZE-1:0][1:0]          ctx_cd;
-    logic [BLOCK_SIZE-1:0][6:0]          ctx_ctr;
-    logic [BLOCK_SIZE-1:0][2:0]          ctx_a_next;  // next A piece to fetch
-    logic [BLOCK_SIZE-1:0][P_W:0]        ctx_walk;    // next B piece to look for
-    logic [BLOCK_SIZE-1:0][TILE_W-1:0]   ctx_tile;
+    typedef struct packed {
+        logic [63:0]           desc_a;
+        logic [63:0]           desc_b;
+        logic [LMEM_LOG-1:0]   base;
+        logic [1:0]            cd_nregs;
+        logic                  packed_d;
+        logic [USER_WIDTH-1:0] user;
+    } op_t;
 
-    logic [NUM_WG-1:0][BLOCK_SIZE-1:0][SEQ_W-1:0] warp_seq; // WGMMAs each warp has finished
+    op_t [OPS-1:0] ops;
+    logic          head;      // the operation that computes
+    logic [1:0]    count;
+    logic [1:0]    unread;    // operations with pieces to pick, the youngest ones
+    logic [6:0]    ctr;       // the head's next micro-op
 
-    logic [BLOCK_SIZE-1:0][A_SLOTS-1:0]  a_filled;
+    logic [BLOCK_SIZE-1:0][A_SLOTS-1:0]                    a_filled;
     logic [BLOCK_SIZE-1:0][A_SLOTS-1:0][CHUNKS-1:0][127:0] a_data;
 
-    logic [B_PIECES-1:0]                 b_valid;
-    logic [B_PIECES-1:0]                 b_filled;
-    logic [B_PIECES-1:0][BLOCK_SIZE-1:0] b_used;      // blocks past the piece's last use
-    logic [B_PIECES-1:0][WG_W-1:0]       b_wg;
-    logic [B_PIECES-1:0][SEQ_W-1:0]      b_seq;
-    logic [B_PIECES-1:0][P_W-1:0]        b_piece;
+    logic [B_PIECES-1:0]                    b_filled;
     logic [B_PIECES-1:0][CHUNKS-1:0][127:0] b_data;
+    logic [BUF_W-1:0]                       b_head;   // the piece in use
+    logic [BUF_W:0]                         b_count;
+
+    // log2 of an operation's 8-column groups
+    function automatic logic [2:0] lg_groups(input logic [1:0] cd_nregs, input logic packed_d);
+        return 3'd1 + 3'(cd_nregs) + 3'(packed_d);
+    endfunction
+
+    // The operation computed is op, the one read rd.
+    wire op_t  op      = ops[head];
+    wire [2:0] op_lg_g = lg_groups(op.cd_nregs, op.packed_d);
+    `UNUSED_VAR (op)
+
+    // Micro-ops: k-step by k-step, in it one group of columns after the other,
+    // and in a group the two row halves h and the two column parities e, so a B
+    // piece is used in four cycles in a row. A packed accumulator holds both
+    // parities in a register, whose halves e are written in turn after h.
+    assign op_k     = 1'(ctr[6:2] >> op_lg_g);
+    assign op_j     = 4'(ctr[6:2] & ((5'd1 << op_lg_g) - 5'd1));
+    assign op_h     = op.packed_d ? ctr[0] : ctr[1];
+    assign op_e     = op.packed_d ? ctr[1] : ctr[0];
+    assign op_last  = (ctr == 7'((8'd8 << op_lg_g) - 8'd1));
+    assign op_cd_nregs = op.cd_nregs;
+    assign op_packed = op.packed_d;
+    assign op_user  = op.user;
+
+    wire start_slot = head ^ count[0];
+    wire op_done    = op_fire && op_last;
+    wire b_pop      = op_fire && (ctr[1:0] == 2'd3);
+    assign start_count = count;
+
+    // -----------------------------------------------------------------------
+    // Pick the next piece. A k-step's pieces in order of need: the four blocks'
+    // first halves of A and the first B piece, their second halves, the other
+    // B pieces.
+    // -----------------------------------------------------------------------
 
     // The piece whose addresses are computed.
     typedef struct packed {
@@ -172,224 +185,78 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
         logic                kstep;
     } piece_t;
 
-    logic              s1_valid;
-    piece_t            s1;
-    wire               s1_free;
+    logic       s1_valid;
+    piece_t     s1;
+    wire        s1_free;
 
-    // -----------------------------------------------------------------------
-    // Each block's current piece and walker
-    // -----------------------------------------------------------------------
+    logic       pick_k;
+    logic [4:0] pick_n;
 
-    // The micro-op order is VX_tcu_uops's: registers r = 4j + 2h + e of one
-    // k-step, or r = 2j + h once per column parity with a packed accumulator.
-    wire [BLOCK_SIZE-1:0]               cur_k, cur_h;
-    wire [BLOCK_SIZE-1:0][3:0]          cur_j;
-    wire [BLOCK_SIZE-1:0][P_W-1:0]      cur_piece;
-    wire [BLOCK_SIZE-1:0]               cur_b_last;   // the piece's last use by the block
-    wire [BLOCK_SIZE-1:0]               ctx_last;     // the instruction's last micro-op
-    wire [BLOCK_SIZE-1:0][2:0]          ctx_lg_j;     // log2 of the B groups per k-step
-    wire [BLOCK_SIZE-1:0][A_SLOT_W-1:0] cur_a_slot;
+    wire        rd_slot  = head ^ count[0] ^ unread[0];
+    wire op_t   rd       = ops[rd_slot];
+    `UNUSED_VAR (rd)
+    wire [4:0]  rd_n_last = 5'd7 + (5'd1 << lg_groups(rd.cd_nregs, rd.packed_d));
 
-    wire [BLOCK_SIZE-1:0][B_PIECES-1:0] b_same, cur_hit, walk_hit;
-    wire [BLOCK_SIZE-1:0]               walk_more, walk_step, ahead;
-    wire [B_PIECES-1:0]                 b_live;
-
-    // A piece that all blocks have used is free, its slot reusable at once.
-    for (genvar i = 0; i < B_PIECES; ++i) begin : g_live
-        assign b_live[i] = b_valid[i] && ~((&b_used[i]) && b_filled[i]);
-    end
-
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_cur
-        wire [2:0] lg_n = 3'd3 + 3'(ctx_cd[b]);
-        wire [2:0] lg_k = lg_n + 3'(ctx_packed[b]);
-        wire [6:0] r    = ctx_ctr[b] & ((7'd1 << lg_n) - 7'd1);
-        assign ctx_lg_j[b]  = ctx_packed[b] ? (lg_n - 3'd1) : (lg_n - 3'd2);
-        assign cur_k[b]     = 1'(ctx_ctr[b] >> lg_k);
-        assign cur_h[b]     = ctx_packed[b] ? r[0] : r[1];
-        assign cur_j[b]     = ctx_packed[b] ? r[4:1] : {1'b0, r[4:2]};
-        assign cur_piece[b] = (P_W'(cur_k[b]) << ctx_lg_j[b]) | P_W'(cur_j[b]);
-        assign cur_b_last[b] = ctx_packed[b] ? (1'(ctx_ctr[b] >> lg_n) && ctx_ctr[b][0]) : (ctx_ctr[b][1:0] == 2'd3);
-        assign ctx_last[b]  = (ctx_ctr[b] == 7'((8'd2 << lg_k) - 8'd1));
-        assign cur_a_slot[b] = A_SLOT_W'({ctx_tile[b], cur_k[b], cur_h[b]});
-        `UNUSED_VAR (r)
-
-        for (genvar i = 0; i < B_PIECES; ++i) begin : g_hit
-            wire same = b_live[i] && (b_wg[i] == ctx_wg[b]) && (b_seq[i] == ctx_seq[b]);
-            assign b_same[b][i]   = same;
-            assign cur_hit[b][i]  = same && (b_piece[i] == cur_piece[b]);
-            assign walk_hit[b][i] = same && (b_piece[i] == ctx_walk[b][P_W-1:0]);
-        end
-
-        assign walk_more[b] = ctx_active[b] && (ctx_walk[b] != ((P_W+1)'(2) << ctx_lg_j[b]));
-        assign walk_step[b] = walk_more[b] && (|walk_hit[b]);
-        assign ahead[b]     = walk_more[b] && ~(|walk_hit[b]);
-    end
-
-    // -----------------------------------------------------------------------
-    // Pick the next piece
-    // -----------------------------------------------------------------------
-
-    wire [BLOCK_SIZE-1:0] missing;    // stuck on an absent B piece
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_missing
-        assign missing[b] = ctx_active[b] && ~(|cur_hit[b]);
-    end
-
-    // A slot for a new B piece. Only a missing piece may replace a live one,
-    // and only one that no block is reading. b_held: some warp that still has to
-    // use the piece is under way.
-    wire [NUM_WG-1:0][BLOCK_SIZE-1:0] coming_wg = coming;
-    logic [B_PIECES-1:0] b_reading, b_held;
-    logic [BLOCK_SIZE-1:0][B_PIECES-1:0] b_past, b_unreached;
-    always_comb begin
-        b_reading = '0;
-        for (integer b = 0; b < BLOCK_SIZE; ++b) begin
-            b_reading |= cur_hit[b] & {B_PIECES{ctx_active[b]}};
-        end
-        b_held = '0;
-        for (integer i = 0; i < B_PIECES; ++i) begin
-            for (integer b = 0; b < BLOCK_SIZE; ++b) begin
-                b_held[i] |= ~b_used[i][b]
-                          && ((ctx_active[b] && (ctx_wg[b] == b_wg[i]))
-                           || (coming_wg[b_wg[i]][b] && ~missing[b]));
-            end
-        end
-        for (integer b = 0; b < BLOCK_SIZE; ++b) begin
-            for (integer i = 0; i < B_PIECES; ++i) begin
-                b_past[b][i] = b_filled[i] && ~b_reading[i] && b_used[i][b] && ~b_held[i];
-                b_unreached[b][i] = b_filled[i] && ~b_reading[i] && ~b_used[i][b];
-            end
-        end
-    end
-
-    // A free slot goes to the warp of a warpgroup that lacks the earliest piece.
-    wire [BLOCK_SIZE-1:0]                 wants = missing | ahead;
-    wire [BLOCK_SIZE-1:0][P_W-1:0]        want_piece;
-    wire [BLOCK_SIZE-1:0][BLOCK_SIZE-1:0] yields_to;
-    wire [BLOCK_SIZE-1:0]                 yields;
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_want
-        assign want_piece[b] = missing[b] ? cur_piece[b] : ctx_walk[b][P_W-1:0];
-        for (genvar o = 0; o < BLOCK_SIZE; ++o) begin : g_o
-            wire [SEQ_W-1:0] d = ctx_seq[o] - ctx_seq[b];
-            assign yields_to[b][o] = (b != o) && wants[o] && (ctx_wg[o] == ctx_wg[b])
-                                  && (d[SEQ_W-1] || ((d == '0) && (want_piece[o] < want_piece[b])));
-        end
-        assign yields[b] = |yields_to[b];
-    end
-
-    wire             free_any;
-    wire [BUF_W-1:0] free_idx, repl_idx;
-    wire [BLK_W-1:0] miss_blk;
-    wire [BLOCK_SIZE-1:0] miss_served, ahead_served;
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_served
-        assign miss_served[b]  = missing[b] && (free_any ? ~yields[b] : (|{b_past[b], b_unreached[b]}));
-        assign ahead_served[b] = ahead[b] && ~missing[b] && free_any && ~yields[b];
-    end
-    VX_priority_encoder #(.N (B_PIECES)) free_pe (
-        .data_in (~b_live),
-        `UNUSED_PIN (onehot_out),
-        .index_out (free_idx),
-        .valid_out (free_any)
-    );
-    // First what the block itself is past, then other instructions' pieces, last
-    // its own instruction's.
-    wire [B_PIECES-1:0] repl_past  = b_past[miss_blk];
-    wire [B_PIECES-1:0] repl_other = b_unreached[miss_blk] & ~b_same[miss_blk];
-    VX_priority_encoder #(.N (B_PIECES)) repl_pe (
-        .data_in ((|repl_past) ? repl_past : (|repl_other) ? repl_other : b_unreached[miss_blk]),
-        `UNUSED_PIN (onehot_out),
-        .index_out (repl_idx),
-        `UNUSED_PIN (valid_out)
-    );
-
-    // A pieces: first halves of all blocks before the second ones.
-    wire [1:0][BLOCK_SIZE-1:0] a_now, a_later;
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_a_want
-        wire want   = ctx_active[b] && ~ctx_a_next[b][2];
-        wire in_use = (ctx_a_next[b][1] <= cur_k[b]);
-        for (genvar h = 0; h < 2; ++h) begin : g_h
-            assign a_now[h][b]   = want && in_use && (ctx_a_next[b][0] == 1'(h));
-            assign a_later[h][b] = want && ~in_use && (ctx_a_next[b][0] == 1'(h));
-        end
-    end
-
-    wire             miss_any, a_now_any, ahead_any, a_later_any;
-    wire [BLK_W-1:0] ahead_blk;
-    wire [BLK_W-1:0] a_now_blk, a_later_blk;
-    wire             a_now_half, a_later_half;  // known from the block's next piece
-    `UNUSED_VAR ({a_now_half, a_later_half})
-    VX_priority_encoder #(.N (BLOCK_SIZE)) miss_pe (
-        .data_in (miss_served),
-        `UNUSED_PIN (onehot_out),
-        .index_out (miss_blk),
-        .valid_out (miss_any)
-    );
-    VX_priority_encoder #(.N (2 * BLOCK_SIZE)) a_now_pe (
-        .data_in (a_now),
-        `UNUSED_PIN (onehot_out),
-        .index_out ({a_now_half, a_now_blk}),
-        .valid_out (a_now_any)
-    );
-    VX_priority_encoder #(.N (BLOCK_SIZE)) ahead_pe (
-        .data_in (ahead_served),
-        `UNUSED_PIN (onehot_out),
-        .index_out (ahead_blk),
-        .valid_out (ahead_any)
-    );
-    VX_priority_encoder #(.N (2 * BLOCK_SIZE)) a_later_pe (
-        .data_in (a_later),
-        `UNUSED_PIN (onehot_out),
-        .index_out ({a_later_half, a_later_blk}),
-        .valid_out (a_later_any)
-    );
-
-    // In order: a missing B piece, A of the k-step in use, B ahead of the
-    // micro-ops, A of the next k-step.
-    wire pick_miss    = miss_any;
-    wire pick_a_now   = ~pick_miss && a_now_any;
-    wire pick_ahead   = ~pick_miss && ~a_now_any && ahead_any;
-    wire pick_a_later = ~pick_miss && ~a_now_any && ~pick_ahead && a_later_any;
-    wire pick_b       = s1_free && (pick_miss || pick_ahead);
-    wire pick_a       = s1_free && (pick_a_now || pick_a_later);
-
-    wire [BLK_W-1:0] pick_blk  = pick_miss  ? miss_blk
-                               : pick_a_now ? a_now_blk
-                               : pick_ahead ? ahead_blk
-                               :              a_later_blk;
-    wire [BUF_W-1:0] pick_slot = free_any ? free_idx : repl_idx;
-    wire [P_W-1:0]   pick_p    = pick_miss ? cur_piece[pick_blk] : ctx_walk[pick_blk][P_W-1:0];
-    wire [1:0]       pick_ap   = ctx_a_next[pick_blk][1:0];
-    wire [WG_W-1:0]  pick_wg   = ctx_wg[pick_blk];
-    wire [SEQ_W-1:0] pick_seq  = ctx_seq[pick_blk];
-    wire [2:0]       pick_lg_j = ctx_lg_j[pick_blk];
-    wire [3:0]       pick_j    = pick_p[3:0] & 4'((5'd1 << pick_lg_j) - 5'd1);
-    wire             pick_k    = 1'(pick_p >> pick_lg_j);
-
-    // The blocks already past a piece when it is read again after a replacement.
-    wire [2:0] pick_lg_n = 3'd3 + 3'(ctx_cd[pick_blk]);
-    wire [6:0] pick_last_use = ctx_packed[pick_blk]
-        ? ((7'({pick_k, 1'b1}) << pick_lg_n) | {2'b0, pick_j, 1'b1})
-        : ((7'(pick_k) << pick_lg_n) | {1'b0, pick_j, 2'b11});
-    wire [BLOCK_SIZE-1:0] pick_past;
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_past
-        wire [SEQ_W-1:0] d = warp_seq[pick_wg][b] - pick_seq;
-        assign pick_past[b] = (d == 0) ? (ctx_active[b] && (ctx_wg[b] == pick_wg) && (ctx_ctr[b] > pick_last_use))
-                                       : ~d[SEQ_W-1];
-    end
+    wire        pick_h   = (pick_n > 5'd4);
+    wire        pick_b   = (pick_n == 5'd4) || (pick_n > 5'd8);
+    wire [3:0]  pick_j   = pick_h ? 4'(pick_n - 5'd8) : 4'd0;
+    wire [BLK_W-1:0] pick_blk = pick_h ? BLK_W'(pick_n - 5'd5) : BLK_W'(pick_n);
+    wire        b_full   = (b_count == (BUF_W+1)'(B_PIECES));
+    wire        pick     = s1_free && (unread != 0) && ~(pick_b && b_full);
+    wire        pick_n_last = (pick_n == rd_n_last);
+    wire        read_done = pick && pick_n_last && pick_k;
+    wire [BUF_W-1:0] b_tail = b_head + BUF_W'(b_count);
 
     always @(posedge clk) begin
         if (reset) begin
             s1_valid <= 1'b0;
         end else if (s1_free) begin
-            s1_valid <= pick_a || pick_b;
+            s1_valid <= pick;
         end
         if (s1_free) begin
             s1.is_b  <= pick_b;
-            s1.block <= pick_blk;
-            s1.slot  <= pick_b ? pick_slot : BUF_W'({ctx_tile[pick_blk], pick_ap});
-            s1.desc  <= pick_b ? ctx_desc_b[pick_blk] : ctx_desc_a[pick_blk];
-            s1.base  <= ctx_base[pick_blk];
-            s1.group <= pick_b ? pick_j : 4'({pick_blk, pick_ap[0]});
-            s1.kstep <= pick_b ? pick_k : pick_ap[1];
+            s1.block <= pick_b ? '0 : pick_blk;
+            s1.slot  <= pick_b ? b_tail : BUF_W'({rd_slot, pick_k, pick_h});
+            s1.desc  <= pick_b ? rd.desc_b : rd.desc_a;
+            s1.base  <= rd.base;
+            s1.group <= pick_b ? pick_j : 4'({pick_blk, pick_h});
+            s1.kstep <= pick_k;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (reset) begin
+            head    <= 1'b0;
+            count   <= '0;
+            unread  <= '0;
+            ctr     <= '0;
+            pick_k  <= 1'b0;
+            pick_n  <= '0;
+            b_head  <= '0;
+            b_count <= '0;
+        end else begin
+            head    <= head ^ op_done;
+            count   <= count + 2'(start_valid) - 2'(op_done);
+            unread  <= unread + 2'(start_valid) - 2'(read_done);
+            if (op_fire) begin
+                ctr <= op_last ? '0 : (ctr + 7'd1);
+            end
+            if (pick) begin
+                pick_n <= pick_n_last ? '0 : (pick_n + 5'd1);
+                pick_k <= pick_k ^ pick_n_last;
+            end
+            b_head  <= b_head + BUF_W'(b_pop);
+            b_count <= b_count + (BUF_W+1)'(pick && pick_b) - (BUF_W+1)'(b_pop);
+        end
+        if (start_valid) begin
+            ops[start_slot] <= '{
+                desc_a:   start_desc_a,
+                desc_b:   start_desc_b,
+                base:     start_base,
+                cd_nregs: start_cd_nregs,
+                packed_d: start_packed,
+                user:     start_user
+            };
         end
     end
 
@@ -494,58 +361,10 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
         end
     end
 
-    // -----------------------------------------------------------------------
-    // State updates
-    // -----------------------------------------------------------------------
-
-    wire [BLOCK_SIZE-1:0] op_open = op_valid & ~ctx_active;
-
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_ctx
-        wire [WG_W-1:0]   op_wg     = WG_W'(op_wid[b] >> BLK_W);
-        wire [TILE_W-1:0] next_tile = (ctx_tile[b] == TILE_W'(A_TILES-1)) ? '0 : (ctx_tile[b] + TILE_W'(1));
-
-        always @(posedge clk) begin
-            if (reset) begin
-                ctx_active[b] <= 1'b0;
-                ctx_tile[b]   <= '0;
-            end else begin
-                if (op_open[b]) begin
-                    ctx_active[b] <= 1'b1;
-                    ctx_tile[b]   <= next_tile;
-                end
-                if (op_fire[b] && ctx_last[b]) begin
-                    ctx_active[b] <= 1'b0;
-                end
-            end
-            if (op_open[b]) begin
-                ctx_wg[b]     <= op_wg;
-                ctx_seq[b]    <= warp_seq[op_wg][b];
-                ctx_desc_a[b] <= op_desc_a[b];
-                ctx_desc_b[b] <= op_desc_b[b];
-                ctx_base[b]   <= op_slot_base[b];
-                ctx_packed[b] <= op_packed[b];
-                ctx_cd[b]     <= op_cd_nregs[b];
-                ctx_ctr[b]    <= '0;
-                ctx_a_next[b] <= '0;
-                ctx_walk[b]   <= '0;
-            end else begin
-                if (op_fire[b]) begin
-                    ctx_ctr[b] <= ctx_ctr[b] + 7'd1;
-                end
-                if (pick_a && (pick_blk == BLK_W'(b))) begin
-                    ctx_a_next[b] <= ctx_a_next[b] + 3'd1;
-                end
-                if (pick_b && (pick_blk == BLK_W'(b))) begin
-                    ctx_walk[b] <= (P_W+1)'(pick_p) + (P_W+1)'(1);
-                end else if (walk_step[b]) begin
-                    ctx_walk[b] <= ctx_walk[b] + (P_W+1)'(1);
-                end
-            end
-        end
-
-        for (genvar s = 0; s < A_SLOTS; ++s) begin : g_a_filled
+    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_a_filled
+        for (genvar s = 0; s < A_SLOTS; ++s) begin : g_slot
             always @(posedge clk) begin
-                if (reset || (op_open[b] && (TILE_W'(s / A_PIECES) == next_tile))) begin
+                if (reset || (start_valid && (start_slot == 1'(s / A_PIECES)))) begin
                     a_filled[b][s] <= 1'b0;
                 end else if (mem_rsp_valid && ~rsp_is_b
                           && (rsp_block == BLK_W'(b)) && (rsp_slot == BUF_W'(s))) begin
@@ -553,50 +372,14 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
                 end
             end
         end
-
-        // A CTA's warps start in rank order, so nothing of the warpgroup's
-        // new instructions exists when its first warp does.
-        for (genvar g = 0; g < NUM_WG; ++g) begin : g_seq
-            always @(posedge clk) begin
-                if (reset || (start_valid && (start_wid == NW_WIDTH'(g * BLOCK_SIZE)))) begin
-                    warp_seq[g][b] <= SEQ_START;
-                end else if (op_fire[b] && ctx_last[b] && (ctx_wg[b] == WG_W'(g))) begin
-                    warp_seq[g][b] <= ctx_seq[b] + SEQ_W'(1);
-                end
-            end
-        end
     end
 
-    wire            start_wg_valid = start_valid && (start_wid[BLK_W-1:0] == '0);
-    wire [WG_W-1:0] start_wg       = WG_W'(start_wid >> BLK_W);
-
-    for (genvar i = 0; i < B_PIECES; ++i) begin : g_b_state
-        wire alloc = pick_b && (pick_slot == BUF_W'(i));
-        wire [BLOCK_SIZE-1:0] use_done;
-        for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_use
-            assign use_done[b] = op_fire[b] && cur_b_last[b] && cur_hit[b][i];
-        end
+    for (genvar i = 0; i < B_PIECES; ++i) begin : g_b_filled
         always @(posedge clk) begin
-            if (reset) begin
-                b_valid[i] <= 1'b0;
-            end else begin
-                b_valid[i] <= alloc || b_live[i];
-            end
-            if (alloc) begin
+            if (reset || (pick && pick_b && (b_tail == BUF_W'(i)))) begin
                 b_filled[i] <= 1'b0;
-                b_used[i]   <= pick_past;
-                b_wg[i]     <= pick_wg;
-                b_seq[i]    <= pick_seq;
-                b_piece[i]  <= pick_p;
-            end else begin
-                if (mem_rsp_valid && rsp_is_b && (rsp_slot == BUF_W'(i))) begin
-                    b_filled[i] <= 1'b1;
-                end
-                if (start_wg_valid && (b_wg[i] == start_wg)) begin
-                    b_used[i] <= '1;
-                end else begin
-                    b_used[i] <= b_used[i] | use_done;
-                end
+            end else if (mem_rsp_valid && rsp_is_b && (rsp_slot == BUF_W'(i))) begin
+                b_filled[i] <= 1'b1;
             end
         end
     end
@@ -605,39 +388,38 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
     // Operands
     // -----------------------------------------------------------------------
 
-    wire [BLOCK_SIZE-1:0] a_ok, b_ok;
+    wire [A_SLOT_W-1:0] a_slot = {head, op_k, op_h};
+    wire op_valid = (count != 0);
 
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_op
-        wire [CHUNKS-1:0][127:0] pa = a_data[b][cur_a_slot[b]];
-        logic [CHUNKS-1:0][127:0] pb;
-        always_comb begin
-            pb = '0;
-            for (integer i = 0; i < B_PIECES; ++i) begin
-                pb |= b_data[i] & {(CHUNKS*128){cur_hit[b][i]}};
-            end
-        end
+    wire [BLOCK_SIZE-1:0] a_filled_w;
+    wire a_ok = &a_filled_w;
+    wire b_ok = (b_count != 0) && b_filled[b_head];
+    assign op_ready = op_valid && a_ok && b_ok;
 
-        assign a_ok[b] = a_filled[b][cur_a_slot[b]];
-        assign b_ok[b] = |(cur_hit[b] & b_filled);
-        assign op_ready[b] = ctx_active[b] && a_ok[b] && b_ok[b];
+    // Word kw of line i of a piece. K-major: chunk i is the line. MN-major
+    // (16-bit): chunk 2kw + x holds half x of word kw of the 8 lines.
+    function automatic logic [31:0] word(input logic [CHUNKS-1:0][127:0] piece, input logic mn,
+                                         input logic [2:0] i, input logic [1:0] kw);
+        return mn ? {piece[{kw, 1'b1}][16 * i +: 16], piece[{kw, 1'b0}][16 * i +: 16]}
+                  : piece[i][32 * kw +: 32];
+    endfunction
 
-        wire mn_a = ctx_desc_a[b][52];
-        wire mn_b = ctx_desc_b[b][52];
-
-        // K-major: chunk i is line i. MN-major (16-bit): chunk 2kw + x holds
-        // half x of word kw of the 8 lines.
+    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_op_a
+        assign a_filled_w[b] = a_filled[b][a_slot];
+        wire [CHUNKS-1:0][127:0] piece = a_data[b][a_slot];
         for (genvar i = 0; i < 8; ++i) begin : g_line
-            localparam BI = 4 * (i / 2) + 16 * (i % 2);
             for (genvar kw = 0; kw < 4; ++kw) begin : g_word
-                assign op_a[b][4 * i + kw] = mn_a ? {pa[2*kw+1][16*i +: 16], pa[2*kw][16*i +: 16]}
-                                                  : pa[i][32*kw +: 32];
-                assign op_b[b][BI + kw]    = mn_b ? {pb[2*kw+1][16*i +: 16], pb[2*kw][16*i +: 16]}
-                                                  : pb[i][32*kw +: 32];
+                assign op_a[b][4 * i + kw] = word(piece, op.desc_a[52], 3'(i), 2'(kw));
             end
         end
     end
 
-    `UNUSED_VAR (op_wid)
+    wire [CHUNKS-1:0][127:0] b_piece = b_data[b_head];
+    for (genvar q = 0; q < 4; ++q) begin : g_op_b
+        for (genvar kw = 0; kw < 4; ++kw) begin : g_word
+            assign op_b[4 * q + kw] = word(b_piece, op.desc_b[52], {2'(q), op_e}, 2'(kw));
+        end
+    end
 
     // -----------------------------------------------------------------------
     // Performance counters
@@ -645,18 +427,14 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
 
 `ifdef PERF_ENABLE
     reg [PERF_CTR_BITS-1:0] stalls_r, hits_r, reads_r;
-    wire [BLOCK_SIZE-1:0] a_wait = op_valid & ctx_active & ~a_ok;
-    wire [BLOCK_SIZE-1:0] b_wait = op_valid & ctx_active & ~b_ok;
-    wire [`CLOG2(3*BLOCK_SIZE+1)-1:0] stalls_n;
-    `POP_COUNT (stalls_n, {op_open, a_wait, b_wait});
     always @(posedge clk) begin
         if (reset) begin
             stalls_r <= '0;
             hits_r   <= '0;
             reads_r  <= '0;
         end else begin
-            stalls_r <= stalls_r + PERF_CTR_BITS'(stalls_n);
-            hits_r   <= hits_r + PERF_CTR_BITS'(|(op_valid & ctx_active & b_ok));
+            stalls_r <= stalls_r + PERF_CTR_BITS'(op_valid && ~a_ok) + PERF_CTR_BITS'(op_valid && ~b_ok);
+            hits_r   <= hits_r + PERF_CTR_BITS'(op_valid && b_ok);
             reads_r  <= reads_r + PERF_CTR_BITS'(s1_valid && req_ready);
         end
     end
@@ -666,42 +444,21 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
 `endif
 
 `ifdef SIMULATION
-    for (genvar b = 0; b < BLOCK_SIZE; ++b) begin : g_check
-        `RUNTIME_ASSERT (~op_open[b] || op_first[b],
-            ("%t: %s: WGMMA micro-op without its first: block %0d", $time, INSTANCE_ID, b))
-        `RUNTIME_ASSERT (~op_open[b] || (op_wid[b][BLK_W-1:0] == BLK_W'(b)),
-            ("%t: %s: warp %0d on block %0d", $time, INSTANCE_ID, op_wid[b], b))
-        `RUNTIME_ASSERT (~op_fire[b] || (op_valid[b] && op_ready[b]),
-            ("%t: %s: block %0d fired without its operands", $time, INSTANCE_ID, b))
-        `RUNTIME_ASSERT (~(op_valid[b] && ctx_active[b])
-                      || ((op_step_k[b] == 4'(cur_k[b])) && (op_step_m[b] == 4'(cur_h[b])) && (op_step_n[b][4:1] == cur_j[b])),
-            ("%t: %s: the fetch engine lost step with block %0d", $time, INSTANCE_ID, b))
-        for (genvar i = 0; i < 2; ++i) begin : g_desc
-            wire [63:0] desc = i ? op_desc_b[b] : op_desc_a[b];
-            `RUNTIME_ASSERT (~op_open[b] || (desc[51:49] == 3'b0),
-                ("%t: wgmma descriptor base offset must be 0 (desc=0x%0h)", $time, desc))
-            `RUNTIME_ASSERT (~op_open[b] || ((desc[15:14] == 2'b0) && (desc[31:30] == 2'b0)
-                                          && (desc[48:46] == 3'b0) && (desc[61:53] == 9'b0)),
-                ("%t: wgmma descriptor reserved bits must be 0 (desc=0x%0h)", $time, desc))
-            `RUNTIME_ASSERT (~op_open[b] || ~desc[52] || op_esize16[b],
-                ("%t: wgmma MN-major needs a 16-bit type (desc=0x%0h)", $time, desc))
-        end
-        `RUNTIME_ASSERT (~op_open[b] || (op_slot_base[b][3:0] == 4'b0),
-            ("%t: wgmma operand base must be 16-byte aligned (slot base=0x%0h)", $time, op_slot_base[b]))
-        // A lead of half the range would read as a lag. It grows by one per WGMMA.
-        for (genvar o = 0; o < BLOCK_SIZE; ++o) begin : g_lead
-            wire [SEQ_W-1:0] d = ctx_seq[b] - warp_seq[ctx_wg[b]][o];
-            `RUNTIME_ASSERT (~ctx_active[b] || (d != {1'b1, {(SEQ_W-1){1'b0}}}),
-                ("%t: %s: blocks %0d and %0d of a warpgroup are too many WGMMAs apart", $time, INSTANCE_ID, b, o))
-        end
-        `RUNTIME_ASSERT ($onehot0(cur_hit[b]),
-            ("%t: %s: a B piece is buffered twice", $time, INSTANCE_ID))
-        // One block reads B for all four.
-        for (genvar o = 0; o < b; ++o) begin : g_same_b
-            `RUNTIME_ASSERT (~(ctx_active[b] && ctx_active[o] && (ctx_wg[b] == ctx_wg[o]) && (ctx_seq[b] == ctx_seq[o]))
-                          || ({ctx_desc_b[b], ctx_base[b], ctx_cd[b], ctx_packed[b]} == {ctx_desc_b[o], ctx_base[o], ctx_cd[o], ctx_packed[o]}),
-                ("%t: %s: blocks %0d and %0d name different B operands in one WGMMA of a warpgroup", $time, INSTANCE_ID, b, o))
-        end
+    `RUNTIME_ASSERT (~start_valid || (count != 2'(OPS)),
+        ("%t: %s: no room for an operation", $time, INSTANCE_ID))
+    `RUNTIME_ASSERT (~op_fire || op_ready,
+        ("%t: %s: a micro-op left without its operands", $time, INSTANCE_ID))
+    `RUNTIME_ASSERT (~start_valid || (start_base[3:0] == 4'b0),
+        ("%t: wgmma operand base must be 16-byte aligned (slot base=0x%0h)", $time, start_base))
+    for (genvar i = 0; i < 2; ++i) begin : g_desc
+        wire [63:0] desc = i ? start_desc_b : start_desc_a;
+        `RUNTIME_ASSERT (~start_valid || (desc[51:49] == 3'b0),
+            ("%t: wgmma descriptor base offset must be 0 (desc=0x%0h)", $time, desc))
+        `RUNTIME_ASSERT (~start_valid || ((desc[15:14] == 2'b0) && (desc[31:30] == 2'b0)
+                                       && (desc[48:46] == 3'b0) && (desc[61:53] == 9'b0)),
+            ("%t: wgmma descriptor reserved bits must be 0 (desc=0x%0h)", $time, desc))
+        `RUNTIME_ASSERT (~start_valid || ~desc[52] || start_esize16,
+            ("%t: wgmma MN-major needs a 16-bit type (desc=0x%0h)", $time, desc))
     end
     logic [ROW_COLS-1:0] cols_used;
     always_comb begin
@@ -712,9 +469,8 @@ module VX_tcu_fetch import VX_gpu_pkg::*; #(
     end
     `RUNTIME_ASSERT (~s1_valid || (&cols_used),
         ("%t: %s: two chunks of a piece share a column of the shared memory", $time, INSTANCE_ID))
-    `UNUSED_VAR (op_step_n)
 `else
-    `UNUSED_VAR ({op_first, op_step_m, op_step_n, op_step_k, op_esize16})
+    `UNUSED_VAR (start_esize16)
 `endif
 
 endmodule

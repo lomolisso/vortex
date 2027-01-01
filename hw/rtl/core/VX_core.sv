@@ -199,6 +199,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .TAG_WIDTH (TCU_ROW_TAG_W)
     ) tcu_row_if();
     VX_tcu_acc_if tcu_acc_if [`VX_CFG_ISSUE_WIDTH]();
+    VX_tcu_seq_if tcu_seq_if [`VX_CFG_ISSUE_WIDTH]();
 `endif
 
 
@@ -288,15 +289,6 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     wire [`VX_CFG_NUM_WARPS-1:0][NW_WIDTH-1:0]      cta_warp_slot;
 `ifdef VX_CFG_EXT_TCU_ENABLE
     wire [`VX_CFG_NUM_WARPS-1:0]                    tcu_wg_rank_ok;
-    wire                                            tcu_start_valid;
-    wire [NW_WIDTH-1:0]                             tcu_start_wid;
-    // tensor micro-ops that leave issue
-    wire [`VX_CFG_ISSUE_WIDTH-1:0]                  tcu_issue_valid;
-    wire [`VX_CFG_ISSUE_WIDTH-1:0][NW_WIDTH-1:0]    tcu_issue_wid;
-    for (genvar i = 0; i < `VX_CFG_ISSUE_WIDTH; ++i) begin : g_tcu_issue
-        assign tcu_issue_valid[i] = issue_sched_if[i].valid && (issue_sched_if[i].ex_type == EX_BITS'(EX_TCU));
-        assign tcu_issue_wid[i]   = wis_to_wid(issue_sched_if[i].wis, ISSUE_ISW_W'(i));
-    end
 `endif
     // The peer table's DXA read port
     wire [NW_WIDTH-1:0]                             dxa_peer_rd_slot;
@@ -358,8 +350,6 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     `endif
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .wg_rank_ok     (tcu_wg_rank_ok),
-        .warp_start_valid (tcu_start_valid),
-        .warp_start_wid (tcu_start_wid),
     `endif
 
         .busy           (sched_busy)
@@ -422,6 +412,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .issue_sched_if (issue_sched_if),
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_acc_if     (tcu_acc_if),
+        .tcu_seq_if     (tcu_seq_if),
     `endif
         .warp_drain     (warp_drain)
     );
@@ -467,6 +458,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_row_if     (tcu_row_if),
         .tcu_acc_if     (tcu_acc_if),
+        .tcu_seq_if     (tcu_seq_if),
     `endif
     `ifdef VX_CFG_EXT_DXA_ENABLE
         .dxa_req_bus_if (dxa_req_bus_if),
@@ -487,10 +479,6 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     `endif
     `ifdef VX_CFG_EXT_TCU_ENABLE
         .tcu_wg_rank_ok (tcu_wg_rank_ok),
-        .tcu_start_valid (tcu_start_valid),
-        .tcu_start_wid  (tcu_start_wid),
-        .tcu_issue_valid (tcu_issue_valid),
-        .tcu_issue_wid  (tcu_issue_wid),
     `endif
     `ifdef VX_CFG_EXT_TEX_ENABLE
         .tex_bus_if     (tex_bus_if),

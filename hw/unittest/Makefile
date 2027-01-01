@@ -957,8 +957,36 @@ else
 	@echo "run-tcu-fetch: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
 endif
 
+# The wait groups of a tensor block, two and sixteen warps (RV64 only, as WGMMA).
+run-tcu-groups:
+ifeq ($(XLEN),64)
+	rc=0; for w in 8 64; do \
+	  c="$(ISSUE_CREDIT_CONFIGS) -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=$$w"; \
+	  $(MAKE) -C tcu_groups clean && \
+	  $(MAKE) -C tcu_groups CONFIGS="$$c" && \
+	  $(MAKE) -C tcu_groups run CONFIGS="$$c" || rc=1; \
+	done; exit $$rc
+else
+	@echo "run-tcu-groups: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
+endif
+
+# The WGMMA sequencer with the row port taken away in many patterns, for both
+# latencies of the dot product, with two and sixteen warpgroups (RV64 only).
+run-tcu-wgmma:
+ifeq ($(XLEN),64)
+	rc=0; for s in "8 4" "8 5" "64 4"; do \
+	  c="$(ISSUE_CREDIT_CONFIGS) -DVX_CFG_NUM_THREADS=32 -DVX_CFG_NUM_WARPS=$${s% *} -DVX_CFG_TCU_LATENCY=$${s#* }"; \
+	  $(MAKE) -C tcu_wgmma clean && \
+	  $(MAKE) -C tcu_wgmma CONFIGS="$$c" && \
+	  $(MAKE) -C tcu_wgmma run CONFIGS="$$c" || rc=1; \
+	done; exit $$rc
+else
+	@echo "run-tcu-wgmma: WGMMA is RV64 only; nothing to run at XLEN $(XLEN)"
+endif
+
 clean:
 	$(MAKE) -C generic_queue clean
+	$(MAKE) -C tcu_wgmma clean
 	$(MAKE) -C mem_scheduler clean
 	$(MAKE) -C cache clean
 	$(MAKE) -C hash clean
@@ -980,6 +1008,7 @@ clean:
 	$(MAKE) -C kmu clean
 	$(MAKE) -C dxa_core clean
 	$(MAKE) -C tcu_unit clean
+	$(MAKE) -C tcu_groups clean
 	$(MAKE) -C cp_arbiter clean
 	$(MAKE) -C cp_engine clean
 	$(MAKE) -C cp_launch clean
