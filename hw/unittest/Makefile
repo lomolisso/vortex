@@ -6,8 +6,11 @@ include $(ROOT_DIR)/config.mk
 DLMEM_UNIT_DIRS := cta_gang cluster_dispatch bar_unit dlmem_xlate dlmem_ep
 DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(DLMEM_UNIT_DIRS)))))
 # The H100 SM path's units: RV64 only, listed once their directory exists.
-H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port tcu_fetch
+H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port
 H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(H100_SM_UNIT_DIRS)))))
+# These set their own machine shape: a CONFIGS on make's command line would
+# replace it.
+TCU_UNITS := $(if $(filter 64,$(XLEN)),tcu_fetch)
 # The shared L2's slice, and slices of several partitions with the links between
 # them: their benches build the machine shape of the H100 path.
 L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link ltc hub)
@@ -54,6 +57,7 @@ all:
 	$(foreach u,$(L2_UNITS),$(MAKE) -C $(u) &&) true
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
+	$(foreach u,$(TCU_UNITS),$(MAKE) -C $(u) &&) true
 	$(MAKE) -C serial_muldiv
 	$(MAKE) -C serial_div_shapes
 	$(MAKE) -C fpu_rand
@@ -98,6 +102,7 @@ run:
 	$(foreach u,$(L2_UNITS),$(MAKE) -C $(u) run &&) true
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) run &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) run CONFIGS="$(CONFIGS) $(H100_SM_BASE)" &&) true
+	$(foreach u,$(TCU_UNITS),$(MAKE) -C $(u) run &&) true
 	$(MAKE) -C serial_muldiv run
 	$(MAKE) -C serial_div_shapes run
 
@@ -1004,6 +1009,7 @@ clean:
 	$(foreach u,$(L2_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(foreach u,$(DLMEM_UNITS),$(MAKE) -C $(u) clean &&) true
 	$(foreach u,$(H100_SM_UNITS),$(MAKE) -C $(u) clean &&) true
+	$(foreach u,$(TCU_UNITS),$(MAKE) -C $(u) clean &&) true
 
 # The SM path (RV64). Each RTL bench runs with its
 # SimX twin on the same cases, and their per-request timing CSVs must match.

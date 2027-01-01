@@ -53,9 +53,14 @@ tests:
     via: script
     run: "make -C hw/unittest/hash_config run-all"
     touches: [hw/rtl/hash, sw/common/vx_hash.h, hw/unittest/hash_config, VX_config.toml]
+  # Builds the benches hw/unittest/Makefile lists, so it follows every source they
+  # build from, not only the benches' own folders.
   - id: hw
     via: script
     run: "make -C hw/unittest"
+    touches: [hw/unittest, hw/rtl, hw/dpi, hw/hash_golden, hw/syn/hardfloat.mk, hw/syn/sram/ram_table.py,
+              sim/simx, sw/common, tests/unittest/dlmem_ep, tests/unittest/dlmem_xlate,
+              ci/gen_config.py, VX_config.toml, VX_types.toml, third_party]
   # The memory wrapper and the SRAM queue on every backend (simulation, provisional
   # and ASAP7 macros): data, latency and rate at latency 1-3 and interval 1-2,
   # undefined collision data, and the shapes and options that must stop a build.
