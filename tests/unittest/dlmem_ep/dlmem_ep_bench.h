@@ -68,6 +68,7 @@ constexpr uint32_t NW_BITS     = log2up(NW);
 constexpr uint32_t NT_BITS     = log2up(NT);
 constexpr uint32_t LMEM_LOG    = VX_CFG_LMEM_LOG_SIZE;
 constexpr uint32_t LMEM_AW     = LMEM_LOG - 3;
+constexpr uint32_t LINE_WORDS  = 16;  // of 128 B: requests to one line of a target keep their order
 constexpr uint32_t NBANKS      = VX_CFG_LMEM_NUM_BANKS;
 constexpr uint32_t PENDING     = VX_CFG_DLMEM_PENDING_SIZE;
 constexpr uint32_t SLOTS       = 4;   // DLMEM_INGRESS_SLOTS
@@ -101,6 +102,11 @@ inline bool is_mbar_op(uint8_t op) {
 inline bool is_ptx_op(uint8_t op) {
   return op >= vortex::amo_ref::OP_INC && op <= vortex::amo_ref::OP_FMAX2_BF;
 }
+inline bool is_float_op(uint8_t op) {
+  return op >= vortex::amo_ref::OP_FADD && op <= vortex::amo_ref::OP_FMAX2_BF;
+}
+#else
+inline bool is_float_op(uint8_t) { return false; }
 #endif
 
 enum Kind : uint8_t { K_LD, K_ST, K_AMO, K_LR, K_SC };
@@ -478,7 +484,9 @@ private:
       // Half the compare-and-swaps expect the word's initial value, so some succeed.
       op.cmp = chance(50) ? init_word(op.dst, op.waddr) : r64();
       op.amo_op = (kind == K_LR) ? uint8_t(OP_LR) : (kind == K_SC) ? uint8_t(OP_SC) : amo_op;
-      op.uns = (kind == K_AMO) && uns && !mbar;
+      // Only integer atomics come in an unsigned form: a packet names an atomic's
+      // element kind, where unsigned and float exclude each other.
+      op.uns = (kind == K_AMO) && uns && !mbar && !is_float_op(amo_op);
       op.seq = seq_[c]++;
       ops_.push_back(op);
       ++n_open_;
@@ -696,6 +704,34 @@ private:
     return (uint64_t(s) << 56) | (uint64_t(b) << 48) | (uint64_t(d) << 40) | a;
   }
 
+  // The fields in which a delivered request differs from an issued lane.
+  static std::string mismatch(const LaneOp& op, const LmemReqV& q) {
+    const bool rw  = (op.kind == K_ST);
+    const bool amo = (op.kind == K_AMO);
+    std::string d;
+    auto check = [&](const char* name, uint64_t got, uint64_t want) {
+      if (got != want) {
+        d += strf(" %s 0x%" PRIx64 " not 0x%" PRIx64, name, got, want);
+      }
+    };
+    check("addr", q.waddr, op.waddr);
+    check("rw", q.rw, rw);
+    check("amo", q.amo, amo);
+    check("byteen", q.byteen, op.byteen);
+    check("hart", q.hart, op.hart);
+    if (rw || amo) {
+      check("data", q.data & byte_mask(op.byteen), op.data & byte_mask(op.byteen));
+    }
+    if (amo) {
+      check("op", q.amo_op, op.amo_op);
+      check("unsigned", q.uns, op.uns);
+      if (ZACAS) {
+        check("cmp", q.cmp, op.cmp);
+      }
+    }
+    return d;
+  }
+
   // ---- one clock cycle ----------------------------------------------------
 
   void clock() {
@@ -782,7 +818,7 @@ private:
               port.waiting[tag].push_back(id);
             }
             if (op.kind != K_SC) {
-              fifo_[key(op.src, op.blk, op.dst, op.waddr)].push_back(id);
+              fifo_[key(op.src, op.blk, op.dst, op.waddr / LINE_WORDS)].push_back(id);
             }
             if (op.kind == K_ST) {
               st_fifo_[op.src][op.wid].push_back(id);
@@ -923,26 +959,24 @@ private:
         uint32_t src = q.hart >> (NW_BITS + NT_BITS);
         uint32_t wid = (q.hart >> NT_BITS) & ((1u << NW_BITS) - 1);
         uint32_t blk = wid % NB;
-        auto fit = fifo_.find(key(src, blk, c, q.waddr));
+        auto fit = fifo_.find(key(src, blk, c, q.waddr / LINE_WORDS));
         if (src >= NCC || fit == fifo_.end() || fit->second.empty()) {
           fail(strf("core %u: unexpected local-memory request hart 0x%x addr %u", c, q.hart, q.waddr));
         } else {
           int id = fit->second.front();
           fit->second.pop_front();
           auto& op = ops_[id];
-          bool exp_rw = (op.kind == K_ST);
-          bool exp_amo = (op.kind == K_AMO);
-          bool ok = (q.rw == exp_rw) && (q.amo == exp_amo) && (q.byteen == op.byteen) && (q.hart == op.hart);
-          if (exp_rw || exp_amo) {
-            uint64_t m = byte_mask(op.byteen);
-            ok = ok && ((q.data & m) == (op.data & m));
-          }
-          if (exp_amo) {
-            ok = ok && (q.amo_op == op.amo_op) && (q.uns == op.uns) && (!ZACAS || q.cmp == op.cmp);
-          }
-          if (!ok) {
-            fail(strf("core %u: local-memory request out of order or corrupted: src %u blk %u addr %u %s",
-                      c, src, blk, q.waddr, kind_name(op.kind)));
+          const bool exp_rw = (op.kind == K_ST);
+          const std::string diff = mismatch(op, q);
+          if (!diff.empty()) {
+            auto later = std::find_if(fit->second.begin(), fit->second.end(), [&](int i) { return mismatch(ops_[i], q).empty(); });
+            if (later != fit->second.end()) {
+              fail(strf("core %u: local-memory request passed %u older ones of its line: src %u blk %u addr %u %s",
+                        c, uint32_t(later - fit->second.begin()) + 1, src, blk, q.waddr, kind_name(ops_[*later].kind)));
+            } else {
+              fail(strf("core %u: local-memory request corrupted: src %u blk %u addr %u %s:",
+                        c, src, blk, q.waddr, kind_name(op.kind)) + diff);
+            }
           }
           if (exp_rw) {
             op.done = t;
@@ -1092,7 +1126,7 @@ private:
   std::vector<Port> ports_;
   std::vector<LaneOp> ops_;
   std::vector<uint32_t> seq_;
-  std::map<uint64_t, std::deque<int>> fifo_;            // (src, blk, dst, addr) -> lanes in issue order
+  std::map<uint64_t, std::deque<int>> fifo_;            // (src, blk, dst, line) -> lanes in issue order
   std::vector<std::vector<uint64_t>> image_;
   std::vector<std::vector<std::deque<LmemOp>>> banks_;
   std::vector<std::vector<uint64_t>> bank_last_;
