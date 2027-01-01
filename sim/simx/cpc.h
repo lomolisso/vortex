@@ -46,7 +46,7 @@ public:
   const std::shared_ptr<NocSwitch<NocReqPkt>>& requests() const { return requests_; }
   const std::shared_ptr<NocSwitch<NocRspPkt>>& replies() const { return replies_; }
 
-  // A fence of an SM waits for its slices.
+  // A fence of an SM waits for its slices, or its port holds a request.
   bool fences_open() const;
 
   // Flits inside a switch are in no channel.

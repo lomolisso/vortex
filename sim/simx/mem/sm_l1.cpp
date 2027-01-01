@@ -1804,8 +1804,14 @@ private:
       for (size_t i = 0; i + 1 < reqs.size(); ++i)
         sm_port_more(reqs[i]);
     }
+  #ifdef VX_CFG_NOC_XBAR_ENABLE
+    // The port takes a line's blocks as one request: it is shown one at a time.
+    if (out.size() != 0)
+      return;
+  #else
     if (out.size() + reqs.size() > out.capacity())
       return;
+  #endif
     for (auto& m : reqs)
       out.send(m, 0);
     eg_.pop_front();

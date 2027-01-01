@@ -772,6 +772,8 @@ VX_CFG_NOC_STAGES_LANE  = 3
 VX_CFG_NOC_STAGES_SLICE = 0
 # Fences and flushes of one SM that may wait for their slices at a time (VX_noc_fence_join).
 VX_CFG_NOC_FENCES = 4
+# Requests of an SM's port that may wait for their answers at a time (VX_sm_l2_port).
+VX_CFG_SM_L2_ENTRIES = 256
 # The lanes between a slice and the hub (VX_hub), for system memory and I/O: phits per flit, flops each way. The hub starts a
 # request only if it has room for all its answers, of VX_CFG_NOC_HUB_ROOM memory blocks or write acknowledgements.
 VX_CFG_NOC_HUB_SER    = 4
@@ -784,6 +786,7 @@ NOC_XBAR_CLIENTS = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or not ($VX_CFG_VM_ENABLE
 NOC_XBAR_ADAPTER = ["expr: not $VX_CFG_NOC_XBAR_ENABLE or $VX_CFG_NOC_ADAPTER_ENABLED == 1", "the crossbars need VX_CFG_NOC_ADAPTER_ENABLE"]
 NOC_XBAR_LANES = ["expr: is_pow2($VX_CFG_NOC_LANES)", "VX_CFG_NOC_LANES must be a power of two"]
 NOC_XBAR_QUEUES = ["expr: is_pow2($VX_CFG_NOC_CPC_QUEUE) and is_pow2($VX_CFG_NOC_MP_QUEUE) and is_pow2($VX_CFG_NOC_REPLY_QUEUE) and is_pow2($VX_CFG_NOC_EGRESS_QUEUE)", "the queues of the crossbars (VX_CFG_NOC_*_QUEUE) must be powers of two"]
+NOC_XBAR_ENTRIES = ["expr: is_pow2($VX_CFG_SM_L2_ENTRIES) and 2 <= $VX_CFG_SM_L2_ENTRIES and $VX_CFG_SM_L2_ENTRIES <= 4096", "VX_CFG_SM_L2_ENTRIES must be a power of two from 2 to 4096, the numbers a packet's tag holds"]
 NOC_XBAR_REPLY_PLACES = ["expr: $VX_CFG_NOC_REPLY_PLACES == 0 or $VX_CFG_NOC_REPLY_QUEUE >= 4", "counted places for replies (VX_CFG_NOC_REPLY_PLACES) need a VX_CFG_NOC_REPLY_QUEUE of at least 4"]
 NOC_XBAR_MULTICAST = ["expr: $VX_CFG_NOC_MULTICAST == 0 or $VX_CFG_NOC_REPLY_PLACES != 0", "pushes to several SMs (VX_CFG_NOC_MULTICAST) need counted places for replies (VX_CFG_NOC_REPLY_PLACES)"]
 NOC_XBAR_EGRESS = ["expr: is_pow2($VX_CFG_NOC_EGRESS_BLOCKS) and $VX_CFG_NOC_EGRESS_BLOCKS <= $VX_CFG_SMS_PER_CPC", "VX_CFG_NOC_EGRESS_BLOCKS must be a power of two of at most the SMs of a CPC"]

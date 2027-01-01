@@ -393,8 +393,8 @@ tests:
     args: "-n1"
     touches: &xbar4_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
               hw/rtl/noc/VX_hub.sv, hw/rtl/Vortex.sv,
-              sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sim/simx/mem,
-              sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
+              sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sw/common/sm_l2_port_ref.h, sim/simx/mem,
+              hw/rtl/mem, hw/rtl/VX_cpc.sv, hw/rtl/VX_socket.sv, sim/simx/cpc.cpp, sim/simx/socket.cpp, sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
               sim/simx/hub.cpp, sim/simx/processor.cpp, tests/regression/amo]
   - id: xbar-4sm-mstress
     app: mstress
@@ -425,6 +425,39 @@ tests:
     shape: {l2cache: true}
     args: "-n8 -l2"
     touches: *xbar4_touches
+  # The copy engine as a source of the SM's port, beside the L1.
+  - id: xbar-4sm-dxa_load
+    app: dxa_load
+    drivers: [simx, rtlsim]
+    configs+: &xbar4_dxa "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {l2cache: true, threads: 32}
+    args: "-m swz -s 128"
+    touches: *xbar4_touches
+  - id: xbar-4sm-dxa_store
+    app: dxa_store
+    drivers: [simx, rtlsim]
+    configs+: *xbar4_dxa
+    shape: {l2cache: true, threads: 32}
+    args: "-m bst"
+    touches: *xbar4_touches
+  # Every SM's L2 replies wait for the network between the SMs, both ways at once,
+  # beside stores, atomics and loads into the same SMs and L1 misses: a wait that
+  # closes a circle stands still. Then with few reply numbers and ingress slots.
+  - id: xbar-4sm-cross
+    app: dlmem_cross
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {l2cache: true, threads: 16}
+    args: "-k 4 -i 72"
+    touches: &cross_touches [hw/rtl/noc, hw/rtl/mem, hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/VX_socket.sv, hw/rtl/VX_cpc.sv, hw/rtl/core/VX_mem_unit.sv,
+              sim/simx/mem, sim/simx/dlmem, sim/simx/dxa, sim/simx/socket.cpp, sim/simx/cpc.cpp, sw/common/sm_l2_port_ref.h, tests/regression/dlmem_cross]
+  - id: xbar-4sm-cross-small
+    app: dlmem_cross
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SM_L2_ENTRIES=4 -DVX_CFG_DLMEM_INGRESS_SLOTS=2"
+    shape: {l2cache: true, threads: 16}
+    args: "-k 4"
+    touches: *cross_touches
   # I/O addresses over the hub, from all SMs: every size and offset, byte for byte.
   - id: xbar-4sm-io_addr
     app: io_addr

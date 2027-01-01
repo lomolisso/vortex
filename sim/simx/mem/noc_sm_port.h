@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 #include "fence_ref.h"
-#include "noc_adapter.h"
+#include "sm_l2_port.h"
 
 namespace vortex {
 
@@ -112,11 +112,14 @@ public:
   SimChannel<Flit> In;
   SimChannel<Flit> Out;
 
-  NocFenceRecv(const SimContext& ctx, const char* name, uint32_t credits, std::shared_ptr<NocFences> fences)
+  // `ready`: the taker behind Out takes a flit in this cycle.
+  NocFenceRecv(const SimContext& ctx, const char* name, uint32_t credits, std::shared_ptr<NocFences> fences,
+               std::function<bool()> ready)
     : SimObject<NocFenceRecv>(ctx, name)
     , In(this, credits)
     , Out(this)
     , fences_(std::move(fences))
+    , ready_(std::move(ready))
   {
     fences_->wake = [this]() { this->tick_wake(); };
   }
@@ -125,7 +128,7 @@ protected:
   void on_tick() {
     auto& ref = fences_->ref;
     const bool answer = ref.answer(SimPlatform::instance().cycles());
-    if (answer && !Out.full()) {
+    if (answer && ready_()) {
       auto& req = *fences_->asked.at(ref.answer_entry());
       auto pkt = std::make_shared<NocRspPkt>();
       pkt->hdr.op    = packet_ref::DATA;
@@ -141,7 +144,7 @@ protected:
       if (flit.pkt->hdr.op == packet_ref::ACK) {
         ref.acked(flit.pkt->hdr.tag);
         In.pop();
-      } else if (!answer && !Out.full()) {
+      } else if (!answer && ready_()) {
         Out.send(flit, 0);
         In.pop();
       }
@@ -152,47 +155,55 @@ protected:
 
 private:
   std::shared_ptr<NocFences> fences_;
+  std::function<bool()> ready_;
 
   friend class SimObject<NocFenceRecv>;
 };
 
-// One SM's memory port as packets. Create the request half before the network
-// and the reply half after it.
+// One SM's port on its CPC's switches: VX_sm_l2_port and the fences it waits
+// for. Create the request half before the network and the reply half after it.
 class NocSmPort {
 public:
-  NocSmPort(const std::string& name, const NocPort& port)
+  NocSmPort(const std::string& name, uint32_t srcs, uint32_t tma_src, uint32_t cid)
     : name_(name)
-    , port_(port)
+    , port_(name, srcs, tma_src, cid, place)
     , fences_(std::make_shared<NocFences>(VX_CFG_NUM_SLICES, VX_CFG_NOC_FENCES)) {
-    send_  = NocReqSend::Create((name + "-req-send").c_str(), std::vector<NocPort>{port}, nullptr);
     fence_ = NocFenceSend::Create((name + "-fence-send").c_str(), fences_);
-    send_->Out.at(0).bind(&fence_->In);
+    port_.req()->Out.bind(&fence_->In);
   }
 
   NocSmPort(const NocSmPort&) = delete;
   NocSmPort& operator=(const NocSmPort&) = delete;
 
   void create_reply(uint32_t credits) {
-    answer_ = NocFenceRecv::Create((name_ + "-fence-recv").c_str(), credits, fences_);
-    recv_   = NocRspRecv::Create((name_ + "-rsp-recv").c_str(), 2, port_);
-    answer_->Out.bind(&recv_->In);
+    answer_ = NocFenceRecv::Create((name_ + "-fence-recv").c_str(), credits, fences_,
+                                   [this]() { return port_.rsp()->ready(); });
+    port_.create_reply();
+    answer_->Out.bind(&port_.rsp()->In);
   }
 
-  SimChannel<MemReq>& req_in()               { return send_->In.at(0); }
+  SimChannel<MemReq>& req_in(uint32_t src)   { return port_.req()->In.at(src); }
   SimChannel<LinkFlit<NocReqPkt>>& req_out() { return fence_->Out; }
   SimChannel<LinkFlit<NocRspPkt>>& rsp_in()  { return answer_->In; }
-  SimChannel<MemRsp>& rsp_out()              { return recv_->Out; }
+  SimChannel<MemRsp>& rsp_out(uint32_t src)  { return port_.rsp()->Out.at(src); }
+#ifdef VX_CFG_EXT_DXA_ENABLE
+  SimChannel<MemReq>& tma_acc_out()          { return port_.req()->TmaAccOut; }
+#endif
 
-  bool busy() const { return !fences_->ref.idle(); }
+  bool busy() const { return !fences_->ref.idle() || !port_.empty(); }
 
 private:
+  static void place(packet_ref::ReqHdr& h) {
+    static const packet_ref::Shape shape = noc_shape();
+    h.home = packet_ref::addr_map(shape, h.addr);
+    h.dst  = packet_ref::route(h.rqst, h.home, false).dst;
+  }
+
   std::string name_;
-  NocPort     port_;
+  SmL2Port    port_;
   std::shared_ptr<NocFences> fences_;
-  NocReqSend::Ptr   send_;
   NocFenceSend::Ptr fence_;
   NocFenceRecv::Ptr answer_;
-  NocRspRecv::Ptr   recv_;
 };
 
 } // namespace vortex

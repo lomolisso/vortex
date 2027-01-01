@@ -9,7 +9,7 @@
 # synthesizes, so both gates measure the same modules and a divergence between
 # them is meaningful rather than an artefact of two DUT lists.
 
-DUTS := cache core tcu gfx tex raster om rtu dxa vm tensor dlmem cta_gang dlmem_xlate dlmem_ep sm_sram noc_cpc noc_mp l2_slice part_port vortex
+DUTS := cache core tcu gfx tex raster om rtu dxa vm tensor dlmem cta_gang dlmem_xlate dlmem_ep sm_sram noc_cpc noc_mp sm_l2_port l2_slice part_port vortex
 
 UNITTEST_DIR ?= $(VORTEX_HOME)/hw/unittest
 
@@ -121,6 +121,12 @@ noc_cpc_CFG := $(NOC_SYN_CFG)
 noc_mp_TOP := VX_noc_mp_top
 noc_mp_INC := $(NOC_SYN_INC)
 noc_mp_CFG := $(NOC_SYN_CFG)
+
+# One SM's port to the L2, of the same GPU: its L1, the copy engine and the caches
+# that the SMs of a TPC share.
+sm_l2_port_TOP := VX_sm_l2_port_top
+sm_l2_port_INC := -I$(UNITTEST_DIR)/sm_l2_port -I$(VORTEX_HOME)/hw/rtl/noc -I$(VORTEX_HOME)/hw/rtl/l2
+sm_l2_port_CFG = $(l2_slice_CFG) -DVX_CFG_NOC_ADAPTER_ENABLE
 
 # One slice of the L2, of a GPU with two partitions of 16 SMs and 16 slices.
 l2_slice_TOP := VX_l2_slice

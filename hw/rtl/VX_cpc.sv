@@ -79,8 +79,6 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 `ifdef VX_CFG_NOC_XBAR_ENABLE
     localparam NUM_SMS = TPCS_PER_CPC * SMS_PER_TPC;
 
-    `STATIC_ASSERT(L1_MEM_PORTS == SMS_PER_TPC, ("an SM has one port on its CPC's switches"))
-
     wire [NUM_SMS-1:0] sm_req_valid, sm_req_head, sm_req_tail, sm_req_ready;
     VX_noc_pkg::noc_req_flit_t [NUM_SMS-1:0] sm_req_flit;
     wire [NUM_SMS-1:0] sm_rsp_valid, sm_rsp_ready;
@@ -170,55 +168,58 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
         localparam SOCKET_IN_GPC = t * CPCS_PER_GPC + CPC_ID;
 
+    `ifdef VX_CFG_NOC_XBAR_ENABLE
+        wire [SMS_PER_TPC-1:0] socket_req_valid, socket_req_head, socket_req_tail, socket_req_ready;
+        wire [SMS_PER_TPC-1:0] socket_rsp_valid, socket_rsp_ready;
+        VX_noc_pkg::noc_req_flit_t [SMS_PER_TPC-1:0] socket_req_flit;
+        VX_noc_pkg::noc_rsp_flit_t [SMS_PER_TPC-1:0] socket_rsp_flit;
+    `else
         // sv2v cannot resolve a slice of a port array as a modport binding, so
         // the socket's array ports go through local arrays.
         VX_mem_bus_if #(
             .DATA_SIZE (`VX_CFG_L1_LINE_SIZE),
             .TAG_WIDTH (SOCKET_MEM_ARB_TAG_WIDTH)
         ) socket_mem_bus_if[L1_MEM_PORTS]();
+    `endif
 
-        for (genvar m = 0; m < L1_MEM_PORTS; ++m) begin : g_mem
-        `ifdef VX_CFG_NOC_XBAR_ENABLE
+    `ifdef VX_CFG_NOC_XBAR_ENABLE
+        for (genvar m = 0; m < SMS_PER_TPC; ++m) begin : g_l2
             localparam I = t * SMS_PER_TPC + m;
             localparam SM_IN_GPC = SOCKET_IN_GPC * SMS_PER_TPC + m;
-            wire req_valid, req_head, req_tail, req_ready;
             VX_noc_pkg::noc_req_flit_t req_flit;
-            wire rsp_valid, rsp_ready;
-            VX_noc_pkg::noc_rsp_flit_t rsp_flit;
 
-            VX_mem_to_link #(
-                .INSTANCE_ID (`SFORMATF(("%s-noc%0d", INSTANCE_ID, SM_IN_GPC))),
-                .DATA_SIZE   (`VX_CFG_L1_LINE_SIZE),
-                .TAG_WIDTH   (SOCKET_MEM_ARB_TAG_WIDTH),
-                .CORE_BASE   (CLUSTER_ID * SMS_PER_GPC + SM_IN_GPC)
-            ) port (
-                .clk         (clk),
-                .reset       (reset),
-                .bus_if      (socket_mem_bus_if[m]),
-                .req_valid   (req_valid),
-                .req_head    (req_head),
-                .req_tail    (req_tail),
-                .req_flit    (req_flit),
-                .req_ready   (req_ready),
-                `UNUSED_PIN  (req_fence),
-                .rsp_valid   (rsp_valid),
-                .rsp_flit    (rsp_flit),
-                .rsp_ready   (rsp_ready)
+            // Which slice holds a line is decided here, not in the SM.
+            VX_noc_pkg::noc_home_t home;
+            VX_noc_pkg::noc_node_t dst;
+            VX_addr_map addr_map (
+                .line (socket_req_flit[m].hdr.addr),
+                .home (home)
             );
+            VX_noc_route route (
+                .self (socket_req_flit[m].hdr.rqst),
+                .home (home),
+                .dst  (dst),
+                `UNUSED_PIN (leave)
+            );
+            always @(*) begin
+                req_flit = socket_req_flit[m];
+                req_flit.hdr.home = home;
+                req_flit.hdr.dst  = dst;
+            end
 
             VX_noc_fence_join #(
                 .INSTANCE_ID (`SFORMATF(("%s-fence%0d", INSTANCE_ID, SM_IN_GPC)))
             ) fence_join (
                 .clk           (clk),
                 .reset         (reset),
-                .in_valid      (req_valid),
-                .in_head       (req_head),
-                .in_tail       (req_tail),
+                .in_valid      (socket_req_valid[m]),
+                .in_head       (socket_req_head[m]),
+                .in_tail       (socket_req_tail[m]),
                 .in_flit       (req_flit),
-                .in_ready      (req_ready),
-                .in_rsp_valid  (rsp_valid),
-                .in_rsp_flit   (rsp_flit),
-                .in_rsp_ready  (rsp_ready),
+                .in_ready      (socket_req_ready[m]),
+                .in_rsp_valid  (socket_rsp_valid[m]),
+                .in_rsp_flit   (socket_rsp_flit[m]),
+                .in_rsp_ready  (socket_rsp_ready[m]),
                 .out_valid     (sm_req_valid[I]),
                 .out_head      (sm_req_head[I]),
                 .out_tail      (sm_req_tail[I]),
@@ -229,10 +230,12 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
                 .out_rsp_ready (sm_rsp_ready[I]),
                 .busy          (fence_busy[I])
             );
-        `else
-            `ASSIGN_VX_MEM_BUS_IF (mem_bus_if[t * L1_MEM_PORTS + m], socket_mem_bus_if[m]);
-        `endif
         end
+    `else
+        for (genvar m = 0; m < L1_MEM_PORTS; ++m) begin : g_mem
+            `ASSIGN_VX_MEM_BUS_IF (mem_bus_if[t * L1_MEM_PORTS + m], socket_mem_bus_if[m]);
+        end
+    `endif
 
         VX_kmu_bus_if socket_kmu_bus_if[1]();
         assign socket_kmu_bus_if[0].valid = kmu_bus_if[t].valid;
@@ -258,7 +261,18 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
             .dcr_bus_if     (dcr_bus_if[t]),
 
+        `ifdef VX_CFG_NOC_XBAR_ENABLE
+            .l2_req_valid   (socket_req_valid),
+            .l2_req_head    (socket_req_head),
+            .l2_req_tail    (socket_req_tail),
+            .l2_req_flit    (socket_req_flit),
+            .l2_req_ready   (socket_req_ready),
+            .l2_rsp_valid   (socket_rsp_valid),
+            .l2_rsp_flit    (socket_rsp_flit),
+            .l2_rsp_ready   (socket_rsp_ready),
+        `else
             .mem_bus_if     (socket_mem_bus_if),
+        `endif
 
         `ifdef VX_CFG_VM_ENABLE
             .cluster_tlb_bus_if (cluster_tlb_bus_if[t]),

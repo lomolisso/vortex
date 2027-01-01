@@ -626,6 +626,13 @@ tests:
     run: "make -C hw/unittest run-noc-xbar"
     touches: [hw/rtl/noc, hw/rtl/libs, sw/common/link_ref.h, sw/common/xbar_ref.h, hw/unittest/noc_xbar, hw/unittest/noc_xbar_chk,
               hw/unittest/Makefile, sim/simx/mem/noc_link.h, sim/simx/mem/noc_xbar.h, tests/unittest/noc_xbar]
+  # An SM's port to the L2 that speaks packets, RTL and SimX, against sm_l2_port_ref.h.
+  - id: hw-sm-l2-port
+    via: script
+    run: "make -C hw/unittest run-sm-l2-port"
+    touches: [hw/rtl/noc/VX_sm_l2_port.sv, hw/rtl/noc/VX_noc_pkg.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/sm_l2_port_ref.h,
+              sw/common/packet_ref.h, hw/unittest/sm_l2_port, hw/unittest/sm_l2_port_chk, hw/unittest/Makefile, sim/simx/mem/sm_l2_port.h,
+              sim/simx/mem/noc_adapter.h, tests/unittest/sm_l2_port, tests/unittest/sm_l2_port_chk, VX_config.toml]
   # One crossbar switch alone, with far buffers shorter than a packet, against xbar_ref.h.
   - id: hw-noc-switch
     via: script

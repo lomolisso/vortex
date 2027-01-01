@@ -386,34 +386,40 @@ package VX_noc_pkg;
         logic [NOC_BYTE_WIDTH-1:0] last;
     } noc_byte_code_t;
 
-    // The shortest form of a set of bytes.
+    // The shortest form of a set of bytes. Trees and no chain over the bytes: it
+    // stands between an L1 and its port's queue in one cycle.
     function automatic noc_byte_code_t noc_code_bytes(input logic [NOC_LINE_SIZE-1:0] mask);
         noc_byte_code_t c;
-        logic whole, begun, second;
+        logic [NOC_SECTORS-1:0]     part;
+        logic [NOC_LINE_SIZE-1:0]   starts, ends, index_bit;
+        logic [2*NOC_LINE_SIZE-1:0] one, two;  // of the starts below a node, 1 is the root
         c      = '0;
-        whole  = 1'b1;
-        begun  = 1'b0;
-        second = 1'b0;
+        starts = mask & ~(mask << 1);
+        ends   = mask & ~(mask >> 1);
         for (integer s = 0; s < NOC_SECTORS; ++s) begin
             c.smask[s] = (| mask[s * NOC_SECTOR_SIZE +: NOC_SECTOR_SIZE]);
-            whole &= ~c.smask[s] || (& mask[s * NOC_SECTOR_SIZE +: NOC_SECTOR_SIZE]);
+            part[s]    = c.smask[s] && ~(& mask[s * NOC_SECTOR_SIZE +: NOC_SECTOR_SIZE]);
         end
-        for (integer b = 0; b < NOC_LINE_SIZE; ++b) begin
-            if (mask[b] && (b == 0 || !mask[b-1])) begin
-                second |= begun;
-                begun   = 1'b1;
-            end
+        one = {starts, NOC_LINE_SIZE'(0)};
+        two = '0;
+        for (integer n = NOC_LINE_SIZE - 1; n >= 1; --n) begin
+            one[n] = one[2*n] || one[2*n+1];
+            two[n] = two[2*n] || two[2*n+1] || (one[2*n] && one[2*n+1]);
         end
-        if (whole) begin
+        if (part == '0) begin
             c.bytes = NOC_BYTES_SECTORS;
-        end else if (second) begin
+        end else if (two[1]) begin
             c.bytes = NOC_BYTES_MASK;
         end else begin
             c.bytes = NOC_BYTES_RUN;
+        end
+        // A run has one start and one end: the OR of their numbers is the number.
+        for (integer k = 0; k < NOC_BYTE_WIDTH; ++k) begin
             for (integer b = 0; b < NOC_LINE_SIZE; ++b) begin
-                if (mask[b]) c.last = NOC_BYTE_WIDTH'(b);
-                if (mask[NOC_LINE_SIZE-1-b]) c.first = NOC_BYTE_WIDTH'(NOC_LINE_SIZE-1-b);
+                index_bit[b] = 1'(b >> k);
             end
+            c.first[k] = (| (starts & index_bit)) && (c.bytes == NOC_BYTES_RUN);
+            c.last[k]  = (| (ends & index_bit)) && (c.bytes == NOC_BYTES_RUN);
         end
         return c;
     endfunction

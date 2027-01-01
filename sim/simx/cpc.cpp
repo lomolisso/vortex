@@ -38,7 +38,6 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
   }
 
 #ifdef VX_CFG_NOC_XBAR_ENABLE
-  static_assert(VX_CFG_L1_MEM_PORTS == VX_CFG_SOCKET_SIZE, "an SM has one port on its CPC's switches");
   const auto req = noc_net(true), rsp = noc_net(false);
   const std::string prefix = cluster->name() + "-cpc" + std::to_string(cpc_id);
   const uint32_t sms = sockets_.size() * VX_CFG_SOCKET_SIZE;
@@ -46,9 +45,15 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
   for (uint32_t i = 0; i < sms; ++i) {
     const uint32_t t = i / VX_CFG_SOCKET_SIZE, p = i % VX_CFG_SOCKET_SIZE;
     const uint32_t in_gpc = (t * VX_CFG_CPCS_PER_GPC + cpc_id) * VX_CFG_SOCKET_SIZE + p;
-    NocPort port{cluster->id() * NUM_SOCKETS * VX_CFG_SOCKET_SIZE + in_gpc, 1};
-    ports_.push_back(std::make_shared<NocSmPort>(cluster->name() + "-noc" + std::to_string(in_gpc), port));
-    sockets_.at(t)->mem_req_out.at(p).bind(&ports_.back()->req_in());
+    const uint32_t cid = cluster->id() * NUM_SOCKETS * VX_CFG_SOCKET_SIZE + in_gpc;
+    const auto& l2 = sockets_.at(t)->l2_sources(p);
+    ports_.push_back(std::make_shared<NocSmPort>(cluster->name() + "-noc" + std::to_string(in_gpc),
+                                                 uint32_t(l2.srcs.size()), l2.tma_src, cid));
+    for (uint32_t s = 0; s < l2.srcs.size(); ++s)
+      l2.srcs.at(s).req->bind(&ports_.back()->req_in(s));
+  #ifdef VX_CFG_EXT_DXA_ENABLE
+    ports_.back()->tma_acc_out().bind(l2.tma_acc);
+  #endif
     tx.push_back(LinkTx<NocReqPkt>::Create((prefix + "-req-tx" + std::to_string(i)).c_str(), req.link(0)));
     ports_.back()->req_out().bind(&tx.back()->In.at(0));
   }
@@ -63,7 +68,9 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
     noc_join_dest(*replies_, i, *rx);
     ports_.at(i)->create_reply(rsp.link(2).credits[0]);
     rx->Out.at(0).bind(&ports_.at(i)->rsp_in());
-    ports_.at(i)->rsp_out().bind(&sockets_.at(i / VX_CFG_SOCKET_SIZE)->mem_rsp_in.at(i % VX_CFG_SOCKET_SIZE));
+    const auto& l2 = sockets_.at(i / VX_CFG_SOCKET_SIZE)->l2_sources(i % VX_CFG_SOCKET_SIZE);
+    for (uint32_t s = 0; s < l2.srcs.size(); ++s)
+      ports_.at(i)->rsp_out(s).bind(l2.srcs.at(s).rsp);
   }
 #endif
 }

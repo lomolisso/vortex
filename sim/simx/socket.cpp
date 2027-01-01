@@ -170,9 +170,7 @@ public:
     dxa_core_ = DxaCore::Create(sname, simobject_);
 #endif
 
-    // find overlap
-    uint32_t overlap = __MIN(VX_CFG_ICACHE_MEM_PORTS, VX_CFG_L1_MEM_PORTS);
-
+  #ifndef VX_CFG_NOC_XBAR_ENABLE
     // Registered socket memory interface: each direction of every socket mem
     // port crosses the execution-domain boundary through a RegSlice owned by
     // its producing domain (requests socket-side, responses uncore-side), so
@@ -195,11 +193,12 @@ public:
       simobject_->mem_rsp_in.at(port).bind(&brsp->In);
       brsp->Out.bind(&rsp_dst);
     };
+  #endif
 
-    __unused(overlap);
     // One port per SM (VX_sm_port) for its L1's and its TMA engine's line
     // requests and its SM-to-SM packets. Instruction fetch and the texture
-    // caches are not L1TEX traffic: they join SM 0's memory port.
+    // caches are not L1TEX traffic: they join SM 0's memory port. With the
+    // crossbars it carries the SM-to-SM packets alone.
     static_assert(VX_CFG_ICACHE_MEM_PORTS == 1, "the H100 SM path has one instruction-cache memory port");
     static_assert(VX_CFG_L1_MEM_PORTS == VX_CFG_SOCKET_SIZE, "the H100 SM path has one memory port per SM");
     {
@@ -214,11 +213,30 @@ public:
   #ifdef VX_CFG_EXT_DXA_ENABLE
     // Each SM's copy engine has its own way to its SM's port.
     for (uint32_t i = 0; i < cores_per_socket; ++i) {
+    #ifndef VX_CFG_NOC_XBAR_ENABLE
       dxa_core_->gmem_req_out.at(i).bind(&sm_ports_.at(i)->SrcReqIn.at(SmPort::SRC_TMA));
       sm_ports_.at(i)->SrcRspOut.at(SmPort::SRC_TMA).bind(&dxa_core_->gmem_rsp_in.at(i));
       sm_ports_.at(i)->TmaAccOut.bind(&dxa_core_->gmem_acc_in.at(i));
+    #endif
     }
   #endif
+  #ifdef VX_CFG_NOC_XBAR_ENABLE
+    {
+      constexpr uint32_t kArbIns = 1 + VX_CFG_EXT_TEX_ENABLED + VX_CFG_EXT_RTU_ENABLED;
+      snprintf(sname, 100, "%s-mem_arb0", name.c_str());
+      shared_arb_ = MemArbiter::Create(sname, ArbiterType::Priority, kArbIns, 1);
+      icaches_->mem_req_out.at(0).bind(&shared_arb_->ReqIn.at(0));
+      shared_arb_->RspOut.at(0).bind(&icaches_->mem_rsp_in.at(0));
+    #ifdef VX_CFG_EXT_TEX_ENABLE
+      tcache_->mem_req_out.at(0).bind(&shared_arb_->ReqIn.at(1));
+      shared_arb_->RspOut.at(1).bind(&tcache_->mem_rsp_in.at(0));
+    #endif
+    #ifdef VX_CFG_EXT_RTU_ENABLE
+      rtcache_->mem_req_out.at(0).bind(&shared_arb_->ReqIn.at(1 + VX_CFG_EXT_TEX_ENABLED));
+      shared_arb_->RspOut.at(1 + VX_CFG_EXT_TEX_ENABLED).bind(&rtcache_->mem_rsp_in.at(0));
+    #endif
+    }
+  #else
     {
       constexpr uint32_t kArbIns = 2 + VX_CFG_EXT_TEX_ENABLED + VX_CFG_EXT_RTU_ENABLED;
       snprintf(sname, 100, "%s-mem_arb0", name.c_str());
@@ -240,6 +258,7 @@ public:
         bind_mem_port(i, sm_ports_.at(i)->MemReqOut, sm_ports_.at(i)->MemRspIn);
       }
     }
+  #endif
 
     // The DLMEM endpoints and switches tick in the order their models need:
     // each egress before the request switch it feeds, each ingress after it
@@ -303,10 +322,27 @@ public:
         // The SM's L1 is in the core: its one bus goes straight to the SM's port.
         if (j != 0)
           continue;
+      #ifndef VX_CFG_NOC_XBAR_ENABLE
         cores_.at(i)->dcache_req_out.at(0).bind(&sm_ports_.at(i)->SrcReqIn.at(SmPort::SRC_L1));
         sm_ports_.at(i)->SrcRspOut.at(SmPort::SRC_L1).bind(&cores_.at(i)->dcache_rsp_in.at(0));
+      #endif
       }
     }
+
+  #ifdef VX_CFG_NOC_XBAR_ENABLE
+    l2_sources_.resize(cores_per_socket);
+    for (uint32_t i = 0; i < cores_per_socket; ++i) {
+      auto& l2 = l2_sources_.at(i);
+      l2.srcs.push_back({&cores_.at(i)->dcache_req_out.at(0), &cores_.at(i)->dcache_rsp_in.at(0)});
+    #ifdef VX_CFG_EXT_DXA_ENABLE
+      l2.tma_src = uint32_t(l2.srcs.size());
+      l2.tma_acc = &dxa_core_->gmem_acc_in.at(i);
+      l2.srcs.push_back({&dxa_core_->gmem_req_out.at(i), &dxa_core_->gmem_rsp_in.at(i)});
+    #endif
+      if (i == 0)
+        l2.srcs.push_back({&shared_arb_->ReqOut.at(0), &shared_arb_->RspIn.at(0)});
+    }
+  #endif
 
     // Each core's endpoints: the egress takes the load/store switches' remote
     // legs and reports completions to the core's access tracker, the ingress
@@ -520,6 +556,10 @@ public:
   RtuCore::Ptr& rtu_core() { return rtu_core_; }
 #endif
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  const Socket::L2Sources& l2_sources(uint32_t sm) const { return l2_sources_.at(sm); }
+#endif
+
   Socket::DlmemReqSwitch* dlmem_req_switch() const { return dlmem_req_switch_.get(); }
   Socket::DlmemRspSwitch* dlmem_rsp_switch() const { return dlmem_rsp_switch_.get(); }
 
@@ -547,6 +587,10 @@ private:
   Socket::DlmemReqSwitch::Ptr    dlmem_req_switch_;
   Socket::DlmemRspSwitch::Ptr    dlmem_rsp_switch_;
   std::vector<SmPort::Ptr>       sm_ports_;
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  MemArbiter::Ptr                shared_arb_;    // the caches that the SMs share
+  std::vector<Socket::L2Sources> l2_sources_;
+#endif
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -556,8 +600,10 @@ Socket::Socket(const SimContext& ctx,
                 uint32_t socket_id,
                 Cluster* cluster)
   : SimObject(ctx, name)
+#ifndef VX_CFG_NOC_XBAR_ENABLE
   , mem_req_out(VX_CFG_L1_MEM_PORTS, this)
   , mem_rsp_in(VX_CFG_L1_MEM_PORTS, this)
+#endif
   , socket_id_(socket_id)
   , cluster_(cluster)
   , impl_(new Impl(this))
@@ -633,6 +679,12 @@ DxaCore::Ptr& Socket::dxa_core() {
 #ifdef VX_CFG_EXT_RTU_ENABLE
 RtuCore::Ptr& Socket::rtu_core() {
   return impl_->rtu_core();
+}
+#endif
+
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+const Socket::L2Sources& Socket::l2_sources(uint32_t sm) const {
+  return impl_->l2_sources(sm);
 }
 #endif
 

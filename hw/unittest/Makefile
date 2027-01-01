@@ -1140,6 +1140,28 @@ else
 	@echo "run-sm-port: the SM path is RV64 only (skipped at XLEN $(XLEN))"
 endif
 
+# An SM's port to the L2 that speaks packets (VX_sm_l2_port) and its SimX twin, both
+# cycle for cycle against sm_l2_port_ref.h: bytes and rates counted by hand, a full
+# table, stopped takers, random traffic; then with a table that is always full.
+# sm_l2_port_chk sees both from outside, without that file: two memories, one before
+# the port and one behind it, and rates and flit counts counted by hand.
+SM_L2_PORT_BASE := -DVX_CFG_L2_ENABLE -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE
+define sm_l2_port_case
+	$(MAKE) -C sm_l2_port clean
+	$(MAKE) -C sm_l2_port run CONFIGS="$(SM_L2_PORT_BASE) $(1)"
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/sm_l2_port clean
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/sm_l2_port run CONFIGS="$(SM_L2_PORT_BASE) $(1)"
+	$(MAKE) -C sm_l2_port_chk clean
+	$(MAKE) -C sm_l2_port_chk run CONFIGS="$(SM_L2_PORT_BASE) $(1)"
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/sm_l2_port_chk clean
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/sm_l2_port_chk run CONFIGS="$(SM_L2_PORT_BASE) $(1)"
+endef
+run-sm-l2-port:
+	$(call sm_l2_port_case,)
+	$(call sm_l2_port_case,-DVX_CFG_SM_L2_ENTRIES=16)
+	$(MAKE) -C sm_l2_port clean
+	$(MAKE) -C sm_l2_port_chk clean
+
 # One slice of the shared L2 (VX_l2_slice) and its SimX class on the same inputs:
 # every output of every cycle and every counter must be equal, and both must
 # agree with a memory that knows nothing of caches. All cases on the default

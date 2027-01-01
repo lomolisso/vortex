@@ -50,8 +50,24 @@ public:
 #endif
   };
 
+#ifdef VX_CFG_NOC_XBAR_ENABLE
+  // What sends to the L2 through one SM's port (VX_sm_l2_port): its L1, the copy
+  // engine, and at the TPC's first SM the caches that the TPC's SMs share.
+  struct L2Sources {
+    struct Source {
+      SimChannel<MemReq>* req;
+      SimChannel<MemRsp>* rsp;
+    };
+    std::vector<Source> srcs;
+    uint32_t tma_src = 0;                    // the copy engine's, 0: none
+    SimChannel<MemReq>* tma_acc = nullptr;   // hears of each of its requests taken
+  };
+
+  const L2Sources& l2_sources(uint32_t sm) const;
+#else
   std::vector<SimChannel<MemReq>> mem_req_out;
   std::vector<SimChannel<MemRsp>> mem_rsp_in;
+#endif
 
   Socket(const SimContext& ctx,
          const char* name,
