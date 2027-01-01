@@ -100,7 +100,7 @@ module VX_ltc import VX_gpu_pkg::*, VX_noc_pkg::*, VX_l2_pkg::*, VX_part_pkg::*;
         `UNUSED_VAR ({far_rsp_head, far_rsp_tail})
 
     `ifdef NOC_TEST_SLOW_SLICE
-        // For the tests of the order between slices: the last one takes a request
+        // For the tests of the order between slices: the last one takes a flit
         // each NOC_TEST_SLOW_SLICE cycles.
         reg [31:0] slow_r;
         always @(posedge clk) begin

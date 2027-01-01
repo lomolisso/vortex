@@ -194,7 +194,7 @@ private:
     return 4 * (cycles + 1);
   }
 
-  // For the tests of the order between slices: the last one takes a request
+  // For the tests of the order between slices: the last one takes a flit
   // each NOC_TEST_SLOW_SLICE cycles, as in VX_ltc.sv.
   bool open(uint64_t cycle) const {
   #ifdef NOC_TEST_SLOW_SLICE

@@ -684,7 +684,8 @@ tests:
     via: script
     xlen: [64]
     run: "make -C hw/unittest run-hub"
-    touches: [hw/rtl/noc, hw/rtl/l2/VX_l2_pkg.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs,
+    touches: [hw/rtl/noc, hw/rtl/l2/VX_l2_pkg.sv, hw/rtl/l2/VX_hub.sv, hw/rtl/l2/VX_hub_lanes.sv, hw/rtl/l2/VX_hub_pkg.sv,
+              hw/rtl/l2/VX_hub_port.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs,
               hw/rtl/mem/VX_mem_bus_if.sv, hw/unittest/hub, hw/unittest/Makefile, VX_config.toml]
   # The front end's PEs (benches and twins): the uniform
   # datapath (UR file, scoreboard UR mask, operand substitution, uniform PE) and the warp-op

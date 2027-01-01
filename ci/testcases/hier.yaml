@@ -392,7 +392,7 @@ tests:
     shape: {l2cache: true}
     args: "-n1"
     touches: &xbar4_touches [hw/rtl/noc, hw/rtl/l2, hw/rtl/cache, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_partition.sv,
-              hw/rtl/noc/VX_hub.sv, hw/rtl/Vortex.sv,
+              hw/rtl/l2/VX_hub.sv, hw/rtl/Vortex.sv,
               sw/common/packet_ref.h, sw/common/link_ref.h, sw/common/xbar_ref.h, sw/common/fence_ref.h, sw/common/sm_l2_port_ref.h, sim/simx/mem,
               hw/rtl/mem, hw/rtl/VX_cpc.sv, hw/rtl/VX_socket.sv, sim/simx/cpc.cpp, sim/simx/socket.cpp, sim/simx/cluster.cpp, sim/simx/partition.cpp, sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp,
               sim/simx/hub.cpp, sim/simx/processor.cpp, tests/regression/amo]
@@ -504,7 +504,7 @@ tests:
     tier: nightly
     configs+: "-DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DVX_CFG_NUM_WARPS=2 -DVX_CFG_NUM_THREADS=16"
     env: {LOST: "2703"}
-    touches: &console_xbar_touches [sw/kernel/src, sw/runtime/common/device.cpp, tests/regression/printf, hw/rtl/noc/VX_hub.sv,
+    touches: &console_xbar_touches [sw/kernel/src, sw/runtime/common/device.cpp, tests/regression/printf, hw/rtl/l2/VX_hub.sv,
               hw/rtl/Vortex.sv, hw/rtl/noc, hw/rtl/l2, hw/rtl/hash, sw/common/vx_hash.h, sim/simx/hub.cpp, sim/simx/mp.cpp,
               sim/simx/ltc.cpp, sim/simx/processor.cpp, sim/simx/mem]
     run: *console_full_run
@@ -616,7 +616,7 @@ tests:
     env: {ROWS: "35"}
     touches: [hw/rtl/VX_platform.vh, hw/rtl/core/VX_core.sv, sim/simx/hier_table.h, sim/simx/core.cpp,
               hw/rtl/VX_partition.sv, hw/rtl/VX_cluster.sv, hw/rtl/VX_cpc.sv, hw/rtl/VX_socket.sv,
-              hw/rtl/noc/VX_hub.sv, hw/rtl/Vortex.sv,
+              hw/rtl/l2/VX_hub.sv, hw/rtl/Vortex.sv,
               sim/simx/partition.cpp, sim/simx/cluster.cpp, sim/simx/cpc.cpp, sim/simx/socket.cpp,
               sim/simx/l2_block.cpp, sim/simx/mp.cpp, sim/simx/ltc.cpp, sim/simx/hub.cpp]
     run: |

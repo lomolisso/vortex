@@ -22,7 +22,7 @@ SRCS += $(SRC_DIR)/main.cpp $(SIMX_DIR)/hub.cpp $(SW_COMMON_DIR)/util.cpp
 
 DBG_TRACE_FLAGS :=
 
-RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_part_pkg.sv $(RTL_DIR)/l2/VX_l2_pkg.sv $(RTL_DIR)/noc/VX_hub_pkg.sv
+RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_part_pkg.sv $(RTL_DIR)/l2/VX_l2_pkg.sv $(RTL_DIR)/l2/VX_hub_pkg.sv
 
 RTL_INCLUDE := -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(RTL_DIR) -I$(DPI_DIR) -I$(RTL_DIR)/libs
 RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/mem -I$(RTL_DIR)/cache -I$(RTL_DIR)/noc -I$(RTL_DIR)/l2 -I$(SRC_DIR)
