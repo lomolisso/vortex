@@ -61,16 +61,13 @@ void DlmemWTrack::on_tick() {
     in.pop();
   }
   std::vector<uint64_t> dec(NW, 0);
-  bool acked = false;
   if (!DecIn.empty()) {
     uint32_t wid = DecIn.peek();
-    __assert(wid < NW, this->name() << ": ack warp id " << wid << " out of range");
+    __assert(wid < NW, this->name() << ": sent warp id " << wid << " out of range");
     ++dec[wid];
-    acked = true;
     DecIn.pop();
   }
   if (!DoneIn.empty()) {
-    __assert(!acked, this->name() << ": an ack and a done in one cycle");
     uint32_t wid = DoneIn.peek();
     __assert(wid < NW, this->name() << ": done warp id " << wid << " out of range");
     ++dec[wid];

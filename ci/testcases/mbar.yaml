@@ -455,6 +455,15 @@ tests:
               sim/simx/sfu_unit]
     shape: {cores: 2, l2cache: true}
     args: "-k 2 -n 2"
+  # Two accesses of one thread to one remote word, back to back: performed in
+  # program order (one SM's requests to one line of one other SM).
+  - id: dlmem_st_async-order
+    app: dlmem_st_async
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_DXA_ENABLE"
+    touches: *st_async_touches
+    shape: {cores: 2, threads: 32, l2cache: true}
+    args: "-q -r 16"
   # The vector stores (v2.b32, v4.b32 as one 16-byte instruction from an
   # even/odd register pair, v2.b64) with the scalar ones.
   - id: dlmem_st_async-vec
@@ -960,8 +969,9 @@ tests:
       "$vl/bin/verilator" --lint-only -Wno-lint -Wno-style -Wno-REDEFMACRO \
         -DVX_CFG_XLEN="$xl" -DVX_CFG_XLEN_"$xl" -DSIMULATION ${CONFIGS:-} \
         -Isw -Ihw -I"$r" -I"$r/libs" -I"$r/interfaces" -I"$r/core" -I"$r/mem" \
-        -I"$r/vm" -I"$r/cache" -I"$r/fpu" -I"$r/dlmem" \
+        -I"$r/vm" -I"$r/cache" -I"$r/fpu" -I"$r/dlmem" -I"$r/noc" \
         "$r/VX_gpu_pkg.sv" "$r/fpu/VX_fpu_pkg.sv" "$r/dlmem/VX_dlmem_pkg.sv" \
+        "$r/noc/VX_noc_pkg.sv" "$r/noc/VX_sm2sm_pkg.sv" \
         "$r/VX_trace_pkg.sv" "$r/Vortex.sv" \
         --top-module Vortex > "$tmp/rtl.log" 2>&1; rtl_rc=$?
       fail=0

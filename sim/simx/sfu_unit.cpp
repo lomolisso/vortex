@@ -416,6 +416,24 @@ void SfuUnit::on_tick() {
 			         "ahead of its warp's older instructions: " << *trace);
 			__assert(!waited || *wctl_p == WctlType::WSYNC || core_->mem_drained(trace->wid),
 			         "ahead of its warp's memory accesses: " << *trace);
+			// An exit, or a barrier across SMs, also waits until the warp's stores
+			// into other SMs are performed.
+			if (trace->eop && (*wctl_p == WctlType::BAR || *wctl_p == WctlType::TMC)) {
+				int last = VX_CFG_NUM_THREADS - 1;
+				while (last > 0 && !trace->tmask.test(last))
+					--last;
+				const auto rs1 = trace->src_data[0].at(last).u;
+				bool waits;
+				if (*wctl_p == WctlType::BAR) {
+					waits = ((rs1 >> 31) & 1) && !(rs1 & BAR_CLUSTER_BIT);
+				} else {
+					waits = true;
+					for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t)
+						waits = waits && !((rs1 >> t) & 1);
+				}
+				if (waits && !core_->dlmem_stores_done(trace->wid))
+					continue;
+			}
 		}
 
 		bool release_warp = trace->fetch_stall;

@@ -528,18 +528,18 @@ module VX_lsu_slice import VX_gpu_pkg::*; #(
 
     // pack memory request tag
     wire req_aq, req_rl;
-`ifdef VX_CFG_EXT_DXA_ENABLE
-    // A proxy fence unlocks its warp as an acquire does, when it retires; the
-    // global form is a full fence with amo_aq set.
-    assign req_aq = (execute_if.data.op_args.lsu.amo_aq
-                     && (execute_if.data.op_args.lsu.amo_valid || (execute_if.data.op_type == INST_LSU_FENCE)))
-                 || (execute_if.data.op_type == INST_LSU_PFENCE);
-    assign req_rl = execute_if.data.op_args.lsu.amo_valid && execute_if.data.op_args.lsu.amo_rl;
-`elsif VX_CFG_EXT_A_ENABLE
-    assign req_aq = execute_if.data.op_args.lsu.amo_valid && execute_if.data.op_args.lsu.amo_aq;
+    // Full and proxy fences unlock their warp as an acquire does, when they are
+    // answered. vx_l1_inval, a full fence with is_float set, stalls no warp.
+    wire req_fence_unlock = ((execute_if.data.op_type == INST_LSU_FENCE) && ~execute_if.data.op_args.lsu.is_float)
+                        `ifdef VX_CFG_EXT_DXA_ENABLE
+                         || (execute_if.data.op_type == INST_LSU_PFENCE)
+                        `endif
+                         ;
+`ifdef VX_CFG_EXT_A_ENABLE
+    assign req_aq = (execute_if.data.op_args.lsu.amo_valid && execute_if.data.op_args.lsu.amo_aq) || req_fence_unlock;
     assign req_rl = execute_if.data.op_args.lsu.amo_valid && execute_if.data.op_args.lsu.amo_rl;
 `else
-    assign req_aq = 1'b0;
+    assign req_aq = req_fence_unlock;
     assign req_rl = 1'b0;
 `endif
     // Marks a try_wait, whose retire the waiter table needs.

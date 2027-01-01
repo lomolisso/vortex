@@ -13,6 +13,8 @@
 // and its own DATA right behind it, so only the .aq hold keeps the fast local
 // load from overtaking the AMO. Rank 3 floods rank 1 with window stores and
 // rank 1 hammers its own banks with atomics, or streams DXA copies into them.
+// With `busy`, rank 0's second warp keeps storing into rank 3 until the consumer
+// is done: a release that also waited for stores issued after it would never end.
 // The counters only grow, so the producer needs no handshake. In lat mode rank
 // 0 lane 0 times fixed probe sequences against rank 1 (LAT_* in common.h). In
 // wide mode every lane of two warps per block runs mixed .aq/.rl atomics.
@@ -153,7 +155,7 @@ __kernel void kernel_main(amo_arg_t* __UNIFORM__ arg) {
     return;
   }
 
-  uint32_t viol = 0, reads = 0, work = 0, first_f = 0, first_d = 0;
+  uint32_t viol = 0, reads = 0, work = 0, first_f = 0, first_d = 0, slowest = 0;
   const uint64_t n = arg->iters;
   if (arg->mode == MODE_LAT) {
     if (rank == 0 && tid == 0) {
@@ -184,11 +186,28 @@ __kernel void kernel_main(amo_arg_t* __UNIFORM__ arg) {
     volatile uint64_t* data = (aq ? own2 : own1) + AO_DATA;
     volatile uint64_t* flag = (aq ? own1 : own2) + AO_FLAG;
     // Nothing between the store and the AMO: the AMO issues right behind it.
-    if (arg->fence) {
+    if (arg->busy) {
+      uint32_t t0 = (uint32_t)csr_read(VX_CSR_MCYCLE);
+      for (uint64_t r = 1; r <= n; ++r) {
+        *data = r;
+        if (arg->fence) { vx_fence(); amoswap_d(flag, r); }
+        else amoswap_d_rl(flag, r);
+        const uint32_t t1 = (uint32_t)csr_read(VX_CSR_MCYCLE);
+        slowest = (t1 - t0 > slowest) ? t1 - t0 : slowest;
+        t0 = t1;
+      }
+    } else if (arg->fence) {
       for (uint64_t r = 1; r <= n; ++r) { *data = r; vx_fence(); amoswap_d(flag, r); }
     } else {
       for (uint64_t r = 1; r <= n; ++r) { *data = r; amoswap_d_rl(flag, r); }
     }
+  } else if (rank == 0 && arg->busy && tid >= arg->lanes) {
+    volatile uint64_t* sink = own3 + AO_FLOOD;
+    do {
+      for (uint32_t j = 0; j < 64; ++j)
+        sink[(tid * 8 + j) % 64] = work + j;
+      work += 64;
+    } while (own[AO_DONE] == 0);
   } else if (rank == 2 && tid == 0) {
     const bool aq = (arg->mode == MODE_MPAQ);
     uint64_t last = 0;
@@ -211,6 +230,7 @@ __kernel void kernel_main(amo_arg_t* __UNIFORM__ arg) {
         first_d = (uint32_t)d;
       }
     }
+    reinterpret_cast<volatile uint64_t*>(cl.map_shared_rank(const_cast<uint64_t*>(own), 0))[AO_DONE] = 1;
     own3[AO_DONE] = 1;
     own1[AO_DONE] = 1;
   } else if (rank == 3 && arg->flood) {
@@ -250,6 +270,7 @@ __kernel void kernel_main(amo_arg_t* __UNIFORM__ arg) {
     out[OUT_WORK]    = work;
     out[OUT_FIRST_F] = first_f;
     out[OUT_FIRST_D] = first_d;
+    out[OUT_SLOWEST] = slowest;
     out[OUT_RAN]     = 1;
   }
 }

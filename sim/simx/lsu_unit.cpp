@@ -188,16 +188,15 @@ instr_trace_t* LsuUnit::end_packet(instr_trace_t* trace) {
 }
 
 bool LsuUnit::is_acquire_amo(const instr_trace_t* trace) {
-#ifdef VX_CFG_EXT_DXA_ENABLE
-	// A proxy fence releases its warp as an acquire does, when it retires; its
-	// global forms are full fences.
+	// Full and proxy fences release their warp as an acquire does, when they are
+	// answered. vx_l1_inval, also a FENCE, stalls no warp.
 	auto* lsu_type = std::get_if<LsuType>(&trace->op_type);
+#ifdef VX_CFG_EXT_DXA_ENABLE
 	if (lsu_type && *lsu_type == LsuType::PFENCE)
 		return true;
-	if (lsu_type && *lsu_type == LsuType::FENCE
-	 && std::get<IntrLsuArgs>(trace->instr_ptr->get_args()).red_op != 0)
-		return true;
 #endif
+	if (lsu_type && *lsu_type == LsuType::FENCE)
+		return !std::get<IntrLsuArgs>(trace->instr_ptr->get_args()).l1_inval;
 	return std::get_if<AmoType>(&trace->op_type)
 	    && std::get<IntrAmoArgs>(trace->instr_ptr->get_args()).aq;
 }

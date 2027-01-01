@@ -20,7 +20,8 @@
 // no tag layout; in_tag_eff returns the merged tag. The cfg_* outputs are
 // constants that give the testbench the package-derived widths and the
 // attribute fields the stage may rewrite. drained and lmem_acc_drained stand in
-// for the core's remote-access and local-access trackers.
+// for the core's remote-access and local-access trackers, and rel_granted for
+// its count of unacknowledged stores.
 module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
     parameter  CORE_ID       = 0,
     parameter  OOB_ASSERT    = 0,
@@ -80,6 +81,7 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
     input  wire [NB-1:0][PID_W-1:0]             in_pid,
     input  wire [NB-1:0]                        in_fence,
     input  wire [NB-1:0]                        in_rl,
+    input  wire [NB-1:0]                        in_cfence,   // a fence's op field names the CTA fence
 `ifdef VX_CFG_EXT_DXA_ENABLE
     input  wire [NB-1:0]                        in_pfence,   // a fence's op field names the proxy fence
 `endif
@@ -114,6 +116,11 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
     // until both are set.
     input  wire [NW-1:0]                        drained,
     input  wire [NW-1:0]                        lmem_acc_drained,
+
+    // A release that other SMs may see also waits until granted.
+    output wire [NB-1:0]                        rel_request,
+    output wire [NB-1:0]                        rel_leave,
+    input  wire [NB-1:0]                        rel_granted,
 
     // Responses, scheduler side in, LSU side out.
     input  wire [NB-1:0]                        mem_rsp_valid,
@@ -205,9 +212,15 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
             tag_eff.header.pid    = in_pid[b];
             tag_eff.flags.rl      = in_rl[b];
             tag_eff.flags.fence   = in_fence[b];
+            // A random op field names one of the other fences only when the
+            // bench asks for it: the CTA fence is not a release, and the stage
+            // answers a proxy fence itself.
+            if (in_cfence[b]) begin
+                tag_eff.op_type = INST_LSU_CFENCE;
+            end else if (tag_eff.op_type == INST_LSU_CFENCE) begin
+                tag_eff.op_type = INST_LSU_FENCE;
+            end
         `ifdef VX_CFG_EXT_DXA_ENABLE
-            // A random op field names the proxy fence, which the stage answers
-            // itself, only when the bench asks for one.
             if (in_pfence[b]) begin
                 tag_eff.op_type = INST_LSU_PFENCE;
             end else if (tag_eff.op_type == INST_LSU_PFENCE) begin
@@ -265,6 +278,9 @@ module VX_dlmem_xlate_top import VX_gpu_pkg::*; #(
         .peer_wr_stride (wr_stride),
         .drained        (drained),
         .lmem_acc_drained (lmem_acc_drained),
+        .rel_request    (rel_request),
+        .rel_leave      (rel_leave),
+        .rel_granted    (rel_granted),
         .in_if          (in_if),
         .out_if         (out_if),
         .out_remote     (out_remote),

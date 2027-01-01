@@ -69,11 +69,10 @@ constexpr uint32_t NT_BITS     = log2up(NT);
 constexpr uint32_t LMEM_LOG    = VX_CFG_LMEM_LOG_SIZE;
 constexpr uint32_t LMEM_AW     = LMEM_LOG - 3;
 constexpr uint32_t NBANKS      = VX_CFG_LMEM_NUM_BANKS;
-constexpr uint32_t CREDITS     = VX_CFG_DLMEM_STORE_CREDITS;
 constexpr uint32_t PENDING     = VX_CFG_DLMEM_PENDING_SIZE;
 constexpr uint32_t SLOTS       = 4;   // DLMEM_INGRESS_SLOTS
 constexpr uint32_t TAGS        = VX_CFG_LSU_PENDING_SIZE;
-constexpr uint32_t WT_MAX      = CREDITS + (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * NL;
+constexpr uint32_t WT_MAX      = PENDING + (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * NL;
 constexpr uint32_t WT_W        = log2up(WT_MAX + 1);
 constexpr uint64_t DLMEM_BASE  = VX_MEM_DLMEM_BASE_ADDR;
 constexpr uint64_t LMEM_BASE   = VX_MEM_LMEM_BASE_ADDR;
@@ -195,6 +194,7 @@ struct In {
   std::vector<uint8_t>  inc_valid = std::vector<uint8_t>(NP, 0);
   std::vector<uint32_t> inc_wid = std::vector<uint32_t>(NP, 0);
   std::vector<uint32_t> inc_cnt = std::vector<uint32_t>(NP, 0);
+  std::vector<uint8_t>  release = std::vector<uint8_t>(NP, 0);
 };
 
 // What the bench observes: handshakes of the cycle, then state after the edge.
@@ -202,17 +202,18 @@ struct Out {
   std::vector<uint8_t>  req_fire = std::vector<uint8_t>(NP, 0);
   std::vector<RspV>     rsp = std::vector<RspV>(NP);
   std::vector<LmemReqV> lmem = std::vector<LmemReqV>(NCC);
-  std::vector<uint8_t>  ack_valid = std::vector<uint8_t>(NCC, 0);
-  std::vector<uint32_t> ack_wid = std::vector<uint32_t>(NCC, 0);
+  std::vector<uint8_t>  sent_valid = std::vector<uint8_t>(NCC, 0);
+  std::vector<uint32_t> sent_wid = std::vector<uint32_t>(NCC, 0);
+  std::vector<uint8_t>  granted = std::vector<uint8_t>(NP, 0);
   std::vector<uint8_t>  sinks_ready = std::vector<uint8_t>(NCC, 1);
   std::vector<uint32_t> drained = std::vector<uint32_t>(NCC, 0);
   std::vector<uint8_t>  eg_empty = std::vector<uint8_t>(NCC, 0);
   std::vector<uint8_t>  in_empty = std::vector<uint8_t>(NCC, 0);
   std::vector<uint8_t>  wt_empty = std::vector<uint8_t>(NCC, 0);
-  // Outstanding stores, loads/AMOs and ingress requests as the DUT counts them.
-  std::vector<uint32_t> st_out = std::vector<uint32_t>(NCC, 0);
+  std::vector<uint32_t> warp_clean = std::vector<uint32_t>(NCC, 0);
+  std::vector<uint8_t>  rel_empty = std::vector<uint8_t>(NCC, 0);
+  // Outstanding loads and AMOs as the DUT counts them.
   std::vector<uint32_t> ld_out = std::vector<uint32_t>(NCC, 0);
-  std::vector<uint32_t> slot_out = std::vector<uint32_t>(NCC, 0);
 };
 
 class Dut {
@@ -221,9 +222,6 @@ public:
   // One clock cycle: apply `in`, report this cycle's handshakes and the
   // state after the edge in `out`.
   virtual void cycle(const In& in, Out& out) = 0;
-  // Bound on slot_out: the RTL counts requests until their response enters
-  // the network, the slot frees when it enters the ingress output buffer.
-  virtual uint32_t slot_bound() const = 0;
 };
 
 struct Options {
@@ -261,8 +259,11 @@ public:
     rspq_.resize(NCC);
     lmem_out_.assign(NCC, 0);
     wt_cnt_.assign(NCC, std::vector<int64_t>(NW, 0));
-    committed_.assign(NCC, std::vector<uint64_t>(NW, 0));
-    acked_.assign(NCC, std::vector<uint64_t>(NW, 0));
+    open_st_.resize(NCC);
+    warp_open_.assign(NCC, std::vector<uint64_t>(NW, 0));
+    sent_.assign(NCC, 0);
+    rel_from_.assign(NP, 0);
+    rel_since_.assign(NP, 0);
     st_fifo_.assign(NCC, std::vector<std::deque<int>>(NW));
     drained_.assign(NCC, (NW >= 32) ? ~0u : ((1u << NW) - 1));
     empty_.assign(NCC, 7);
@@ -297,7 +298,8 @@ public:
   uint64_t lmem_ops() const { return n_lmem_; }
   uint32_t max_st() const { return max_st_; }
   uint32_t max_ld() const { return max_ld_; }
-  uint32_t max_slot() const { return max_slot_; }
+  uint64_t releases() const { return n_release_; }
+  uint64_t max_release() const { return max_release_; }
   const std::string& first_failure() const { return first_failure_; }
 
   std::vector<LatRow> latency() const {
@@ -312,8 +314,7 @@ public:
   }
 
   // issue_cycle: first cycle the lane's request is offered; done_cycle: its LSU
-  // response, or for a store an ack of its warp (acks carry only the warp, so
-  // they are matched to the warp's stores in issue order).
+  // response, or for a store its arrival at the target's local memory.
   static void write_csv(const std::string& path, const std::vector<LatRow>& rows) {
     std::ofstream ofs(path);
     ofs << "src,dst,op,seq,issue_cycle,done_cycle\n";
@@ -337,6 +338,7 @@ private:
     uint64_t result = 0;
     bool     executed = false;
     bool     responded = false;
+    uint64_t sent_no = 0;       // of its core's counted stores
     uint64_t issue = 0;
     uint64_t done = 0;
   };
@@ -520,7 +522,7 @@ private:
     uint64_t tc = tb + 400;
     for (uint32_t c = 0; c < NCC; ++c) {
       for (uint32_t b = 0; b < NB; ++b) {
-        for (uint32_t j = 0; j < 3 * CREDITS / NL + 2; ++j) {
+        for (uint32_t j = 0; j < 192 / NL + 2; ++j) {
           add_fixed(c, b, K_ST, full, (c + 1 + j % (NCC - 1)) % NCC, 128 + (j % 8) * 4, tc);
         }
       }
@@ -586,6 +588,7 @@ private:
     uint32_t reqs = opts_.reqs ? opts_.reqs : 300;
     if (m == "latency") {
       gen_latency();
+      rel_pct_ = 0;
       lsu_pct_ = 100;
       lmem_pct_ = 100;
       lat_fixed_ = true;
@@ -704,6 +707,15 @@ private:
     }
     for (uint32_t c = 0; c < NCC; ++c) {
       in_.lmem_ready[c] = (lmem_pct_ >= 100) ? 1 : chance(lmem_pct_);
+    }
+
+    for (uint32_t p = 0; p < NP; ++p) {
+      if (in_.release[p] || !chance(rel_pct_)) {
+        continue;
+      }
+      in_.release[p] = 1;
+      rel_from_[p]  = sent_[p / NB];
+      rel_since_[p] = t;
     }
 
     // Each bank completes its oldest due request; one response per core per cycle.
@@ -855,6 +867,46 @@ private:
       }
     }
 
+    // A granted release: every store its core sent before it asked has been
+    // written. A store that leaves in this cycle came after it.
+    for (uint32_t p = 0; p < NP; ++p) {
+      if (!in_.release[p]) {
+        continue;
+      }
+      if (out_.granted[p]) {
+        const auto& open = open_st_[p / NB];
+        if (!open.empty() && open.begin()->first < rel_from_[p]) {
+          fail(strf("port %u: released with store %" PRIu64 " of %" PRIu64 " not written", p, open.begin()->first, rel_from_[p]));
+        }
+        max_release_ = std::max(max_release_, t - rel_since_[p]);
+        ++n_release_;
+        in_.release[p] = 0;
+        progress = true;
+        event(strf("%" PRIu64 " L %u", t, p));
+      } else if (t - rel_since_[p] > opts_.watchdog) {
+        fail(strf("port %u: a release waits since cycle %" PRIu64, p, rel_since_[p]));
+      }
+    }
+
+    for (uint32_t c = 0; c < NCC; ++c) {
+      if (!out_.sent_valid[c]) {
+        continue;
+      }
+      uint32_t w = out_.sent_wid[c];
+      progress = true;
+      event(strf("%" PRIu64 " A %u %u", t, c, w));
+      if (w >= NW || st_fifo_[c][w].empty()) {
+        fail(strf("core %u: a store of warp %u left that was not issued", c, w));
+        continue;
+      }
+      auto& op = ops_[st_fifo_[c][w].front()];
+      st_fifo_[c][w].pop_front();
+      op.sent_no = sent_[c]++;
+      open_st_[c][op.sent_no] = w;
+      ++warp_open_[c][w];
+      --wt_cnt_[c][w];
+    }
+
     for (uint32_t c = 0; c < NCC; ++c) {
       const LmemReqV& q = out_.lmem[c];
       if (q.fire) {
@@ -892,6 +944,11 @@ private:
             fail(strf("core %u: local-memory request out of order or corrupted: src %u blk %u addr %u %s",
                       c, src, blk, q.waddr, kind_name(op.kind)));
           }
+          if (exp_rw) {
+            op.done = t;
+            op.responded = true;
+            --n_open_;
+          }
           uint32_t bank = q.waddr % NBANKS;
           uint64_t lat = lat_fixed_ ? 1 : rnd(lat_max_);
           uint64_t ready = std::max(bank_last_[c][bank], t + 1 + lat);
@@ -908,48 +965,16 @@ private:
         rspq_[c].pop_front();
         auto& op = ops_.at(r.op);
         if (op.kind == K_ST) {
-          ++committed_[op.src][op.wid];
+          open_st_[op.src].erase(op.sent_no);
+          --warp_open_[op.src][op.wid];
         }
         --lmem_out_[c];
         progress = true;
       }
-      if (out_.ack_valid[c]) {
-        uint32_t w = out_.ack_wid[c];
-        progress = true;
-        event(strf("%" PRIu64 " A %u %u", t, c, w));
-        if (w >= NW) {
-          fail(strf("core %u: ack for warp %u", c, w));
-        } else {
-          --wt_cnt_[c][w];
-          ++acked_[c][w];
-          if (wt_cnt_[c][w] < 0) {
-            fail(strf("core %u warp %u: ack without a counted store", c, w));
-          }
-          if (acked_[c][w] > committed_[c][w]) {
-            fail(strf("core %u warp %u: ack before the store committed", c, w));
-          }
-          auto& sf = st_fifo_[c][w];
-          if (sf.empty()) {
-            fail(strf("core %u warp %u: ack without an issued store", c, w));
-          } else {
-            ops_[sf.front()].done = t;
-            ops_[sf.front()].responded = true;
-            --n_open_;
-            sf.pop_front();
-          }
-        }
-      }
-      max_st_ = std::max(max_st_, out_.st_out[c]);
+      max_st_ = std::max(max_st_, uint32_t(open_st_[c].size()));
       max_ld_ = std::max(max_ld_, out_.ld_out[c]);
-      max_slot_ = std::max(max_slot_, out_.slot_out[c]);
-      if (out_.st_out[c] > CREDITS) {
-        fail(strf("core %u: %u stores outstanding", c, out_.st_out[c]));
-      }
       if (out_.ld_out[c] > PENDING) {
         fail(strf("core %u: %u loads/AMOs outstanding", c, out_.ld_out[c]));
-      }
-      if (out_.slot_out[c] > dut_.slot_bound()) {
-        fail(strf("core %u: %u ingress requests outstanding", c, out_.slot_out[c]));
       }
     }
 
@@ -958,7 +983,8 @@ private:
       last_progress_ = cycle_;
     }
 
-    // After the edge, drained[w] must say the warp has no unacknowledged store.
+    // After the edge, drained[w] must say that the warp's stores have all left,
+    // and a clean warp must have none that is not written.
     for (uint32_t c = 0; c < NCC; ++c) {
       uint32_t expect = 0;
       for (uint32_t w = 0; w < NW; ++w) {
@@ -966,6 +992,11 @@ private:
       }
       if (out_.drained[c] != expect) {
         fail(strf("core %u: drained=0x%x, expected 0x%x", c, out_.drained[c], expect));
+      }
+      for (uint32_t w = 0; w < NW; ++w) {
+        if ((out_.warp_clean[c] >> w & 1) && warp_open_[c][w] != 0) {
+          fail(strf("core %u: warp %u is clean with %" PRIu64 " stores not written", c, w, warp_open_[c][w]));
+        }
       }
       if (out_.drained[c] != drained_[c]) {
         drained_[c] = out_.drained[c];
@@ -989,7 +1020,7 @@ private:
       return true;
     }
     for (uint32_t c = 0; c < NCC; ++c) {
-      if (!rspq_[c].empty()) {
+      if (!rspq_[c].empty() || !out_.rel_empty[c]) {
         return true;
       }
       for (uint32_t w = 0; w < NW; ++w) {
@@ -1028,10 +1059,9 @@ private:
       if (!out_.wt_empty[c]) {
         fail(strf("core %u: store tracker not empty at the end", c));
       }
-      for (uint32_t w = 0; w < NW; ++w) {
-        if (acked_[c][w] != committed_[c][w]) {
-          fail(strf("core %u warp %u: %" PRIu64 " acks for %" PRIu64 " stores", c, w, acked_[c][w], committed_[c][w]));
-        }
+      const uint32_t warps = (NW >= 32) ? ~0u : ((1u << NW) - 1);
+      if (!out_.rel_empty[c] || out_.warp_clean[c] != warps) {
+        fail(strf("core %u: stores not acknowledged at the end, warps 0x%x clean", c, out_.warp_clean[c]));
       }
     }
     if (opts_.mode == "hotspot" && image_[0][0] != hot_expect_) {
@@ -1069,11 +1099,14 @@ private:
   std::vector<std::deque<LmemRsp>> rspq_;
   std::vector<uint32_t> lmem_out_;
   std::vector<std::vector<int64_t>> wt_cnt_;
-  std::vector<std::vector<uint64_t>> committed_;
-  std::vector<std::vector<uint64_t>> acked_;
-  std::vector<std::vector<std::deque<int>>> st_fifo_;  // (src, wid) -> stores in issue order
+  std::vector<std::map<uint64_t, uint32_t>> open_st_;   // per core, stores sent and not written, with their warp
+  std::vector<std::vector<uint64_t>> warp_open_;       // their number per warp
+  std::vector<uint64_t> sent_;                         // stores sent so far
+  std::vector<uint64_t> rel_from_, rel_since_;          // a release waits for the stores before this one
+  std::vector<std::vector<std::deque<int>>> st_fifo_;  // (src, wid) -> stores not sent, in issue order
   std::vector<uint32_t> drained_;
   std::vector<uint32_t> empty_;                        // egress, ingress, tracker empty bits
+  uint32_t rel_pct_ = 2;
   uint32_t lsu_pct_ = 70;
   uint32_t lmem_pct_ = 70;
   uint32_t lat_max_ = 6;
@@ -1082,7 +1115,8 @@ private:
   uint64_t n_lmem_ = 0;
   uint32_t max_st_ = 0;
   uint32_t max_ld_ = 0;
-  uint32_t max_slot_ = 0;
+  uint64_t n_release_ = 0;
+  uint64_t max_release_ = 0;
 };
 
 inline const std::vector<std::string>& all_modes() {

@@ -281,8 +281,7 @@ public:
     queue_.clear();
     this->fe_reset();
     for (auto& e : egress_) {
-      e.stream.clear();
-      e.row_flits.clear();
+      e.clear();
     }
     for (auto& w : workers_) {
       w.rd_lines.clear();
@@ -1072,7 +1071,7 @@ private:
     uint32_t socket_local_cid = w.req.core->id() % kCoresPerSocket;
     // A beat for the row egress, or one behind a beat still in the engine's
     // stream, queues in that stream; any other goes straight to its core.
-    auto& stream = egress_.at(w.worker_id).stream;
+    auto& stream = egress_.at(w.worker_id);
     const uint32_t beat_rcv = w.is_multicast ? w.mc_cta_idx : 0u;
     const bool to_stream = w.rcvs.at(beat_rcv).remote || !stream.empty();
 
@@ -1125,28 +1124,13 @@ private:
   // in this stream every later beat queues behind it; with the stream empty a
   // local beat goes straight to its core, as before. A local head moves to its
   // core's DXA input. A remote head starts once the beats ahead of it have left
-  // the core inputs, and the row egress keeps it until its last flit has gone:
-  // one flit per cycle, a DATA flit per bank word the beat writes, in bank
-  // order, and after a copy's final beat its COMPL. A flit's send is its offer
-  // at the request switch's DXA input, which holds two, as the RTL egress's
-  // output buffer does.
+  // the core inputs, and leaves as one packet through this SM's port on the
+  // network between the SMs.
   void tick_stream(Worker& w) {
-    auto& stream    = egress_.at(w.worker_id).stream;
-    auto& row_flits = egress_.at(w.worker_id).row_flits;
+    auto& stream = egress_.at(w.worker_id);
     auto& out = simobject_->row_out.at(w.worker_id);
-    // A cluster reduction's packet takes the egress when no copy beat is half
-    // sent, ahead of a waiting beat.
-    const bool red_taken = row_flits.empty() && this->egress_red(w);
-    if (!row_flits.empty()) {
-      if (out.full())
-        return;
-      DT(3, simobject_->name() << "[" << w.worker_id << "] row flit: " << row_flits.front());
-      out.send(row_flits.front(), 0);
-      row_flits.pop_front();
-      if (!row_flits.empty())
-        return;
-      stream.pop();
-    }
+    // A cluster reduction's packet takes the egress ahead of a waiting beat.
+    const bool red_taken = this->egress_red(w);
     if (stream.empty() || stream.front().ready > cycle_)
       return;
     const StreamBeat& head = stream.front();
@@ -1163,67 +1147,48 @@ private:
       return;
     if (!this->core_inputs_empty(head.core))
       return;
-    this->load_row_beat(head, row_flits);
-    // A beat with neither data nor a completion leaves at once.
-    if (row_flits.empty()) {
-      stream.pop();
+    if (out.full())
+      return;
+    DlmemReqPkt pkt = this->row_packet(head);
+    if (pkt.line->mask.any()) {
+      DT(3, simobject_->name() << "[" << w.worker_id << "] row packet: " << pkt);
+      out.send(pkt, 1);
     }
+    stream.pop();
   }
 
-  void load_row_beat(const StreamBeat& head, std::deque<DlmemReqPkt>& row_flits) {
-    std::vector<const MemReq*> writes;
-    for (uint32_t k = 0; k < head.count; ++k) {
-      writes.push_back(&head.writes.at(k));
-    }
-    std::sort(writes.begin(), writes.end(),
-              [](const MemReq* a, const MemReq* b) { return a->addr < b->addr; });
+  // A remote beat's bytes, which lie in one line of the target. The target
+  // completes them once they are written, whatever the order of a copy's packets.
+  DlmemReqPkt row_packet(const StreamBeat& head) const {
     constexpr uint64_t lmem_mask = (uint64_t(1) << VX_CFG_LMEM_LOG_SIZE) - 1;
-    constexpr uint32_t word = VX_CFG_XLEN / 8;
-    for (const MemReq* wr : writes) {
-      for (uint32_t off = 0; off < VX_CFG_MEM_BLOCK_SIZE; off += word) {
-        const uint64_t be = (wr->byteen >> off) & ((uint64_t(1) << word) - 1);
-        if (be == 0) {
+    const MemReq& first = head.writes.at(0);
+    __assert(first.dxa.mode, "a copy into another SM completes on an mbarrier");
+    auto line = std::make_shared<DlmemLine>();
+    const uint64_t base = (first.addr & lmem_mask) / packet_ref::LINE_SIZE * packet_ref::LINE_SIZE;
+    for (uint32_t k = 0; k < head.count; ++k) {
+      const MemReq& wr = head.writes.at(k);
+      const uint64_t block = (wr.addr & lmem_mask) & ~uint64_t(VX_CFG_MEM_BLOCK_SIZE - 1);
+      for (uint32_t b = 0; b < VX_CFG_MEM_BLOCK_SIZE; ++b) {
+        if (!((wr.byteen >> b) & 1))
           continue;
-        }
-        auto blk = make_mem_block();
-        std::memset(blk->data(), 0, blk->size());
-        std::memcpy(blk->data() + off, wr->data->data() + off, word);
-        DlmemReqPkt f;
-        f.dst       = wr->dxa.dst_core;
-        f.src       = wr->dxa.src_core;
-        f.op        = MemOp::ST;
-        f.lmem_addr = (wr->addr + off) & lmem_mask;
-        f.data      = blk;
-        f.byteen    = be << off;
-        f.hart_id   = 0;
-        f.tag       = wr->dxa.slot;
-        f.uuid      = wr->uuid;
-        f.dxa       = true;
-        row_flits.push_back(f);
+        const uint64_t off = block + b - base;
+        __assert(off < packet_ref::LINE_SIZE, "a beat into another SM must stay in one line");
+        line->mask[off] = 1;
+        line->data[off] = wr.data->at(b);
       }
     }
-    const MemReq& last = *writes.back();
-    if (last.dxa.last) {
-      const uint64_t addr = uint64_t(last.dxa.mbar_off) << 3;
-      const uint32_t off  = uint32_t(addr & (VX_CFG_MEM_BLOCK_SIZE - 1));
-      auto blk = make_mem_block();
-      std::memset(blk->data(), 0, blk->size());
-      const uint64_t bytes = last.dxa.tx_bytes;
-      std::memcpy(blk->data() + off, &bytes, sizeof(bytes));
-      DlmemReqPkt f;
-      f.dst       = last.dxa.dst_core;
-      f.src       = last.dxa.src_core;
-      f.op        = MemOp::MBAR_COMPLETE_TX;
-      f.lmem_addr = addr & lmem_mask;
-      f.data      = blk;
-      f.byteen    = uint64_t(0xff) << off;
-      f.hart_id   = 0;
-      f.tag       = last.dxa.slot;
-      f.uuid      = last.uuid;
-      f.dxa       = true;
-      f.flags.amo_unsigned = 1;
-      row_flits.push_back(f);
-    }
+    DlmemReqPkt p;
+    p.dst        = first.dxa.dst_core;
+    p.src        = first.dxa.src_core;
+    p.op         = MemOp::ST;
+    p.lmem_addr  = base;
+    p.tag        = first.dxa.slot;
+    p.uuid       = first.uuid;
+    p.dxa        = true;
+    p.line       = line;
+    p.mbar_valid = true;
+    p.mbar_addr  = (uint64_t(first.dxa.mbar_off) << 3) & lmem_mask;
+    return p;
   }
 
   // A drained line's next LMEM row. The elements of a scattering layout that
@@ -1364,7 +1329,7 @@ private:
         sb.writes.at(k) = beat.at(k);
         sb.ports.at(k)  = beat_port.at(k);
       }
-      egress_.at(w.worker_id).stream.push(sb);
+      egress_.at(w.worker_id).push(sb);
     } else {
       const uint32_t id = beat_seq_.at(cid)++;
       for (uint32_t k = 0; k < n; ++k) {
@@ -1931,7 +1896,7 @@ private:
     }
     if (w.drain_slot == UINT32_MAX || w.fb_at >= cycle_)
       return;
-    const auto& stream = egress_.at(w.worker_id).stream;
+    const auto& stream = egress_.at(w.worker_id);
     const bool to_stream = w.rcvs.at(0).remote || !stream.empty();
     if (to_stream ? stream.full() : !this->core_inputs_ready(cid))
       return;
@@ -1942,7 +1907,7 @@ private:
   // it.
   void bulk_read(Worker& w, Worker::RdLine& e, uint32_t cid) {
     const uint64_t word = e.addr;
-    auto& stream = egress_.at(w.worker_id).stream;
+    auto& stream = egress_.at(w.worker_id);
     const bool to_stream = !stream.empty();
     if (to_stream ? stream.full() : !this->core_inputs_ready(cid))
       return;
@@ -2573,7 +2538,7 @@ private:
     if (st.reads.size() >= kStCredits)
       return;
     const uint32_t cid = w.req.core->id() % kCoresPerSocket;
-    auto& stream = egress_.at(w.worker_id).stream;
+    auto& stream = egress_.at(w.worker_id);
     const bool to_stream = !stream.empty();
     if (to_stream ? stream.full() : !this->core_inputs_ready(cid))
       return;
@@ -2983,7 +2948,7 @@ private:
     if (out.full() || !this->red_offer(w))
       return false;
     const DlmemReqPkt f = this->red_take(w);
-    out.send(f, 0);
+    out.send(f, 1);
     DT(3, simobject_->name() << "[" << w.worker_id << "] red pkt: " << f);
     return true;
   }
@@ -3272,13 +3237,13 @@ private:
   uint32_t               rr_req_ = 0;
   uint32_t               xfer_seq_ = 1;
   std::vector<uint32_t>  beat_seq_ = std::vector<uint32_t>(kCoresPerSocket, 0);  // per core
-  // Per worker: its beats behind a remote one, and its row egress's flits of
-  // the head beat.
-  struct Egress {
-    RingQueue<StreamBeat>   stream{2};
-    std::deque<DlmemReqPkt> row_flits;
-  };
-  std::vector<Egress> egress_ = std::vector<Egress>(VX_CFG_NUM_DXA_CORES);
+  // Per worker: its beats behind a remote one.
+  std::vector<RingQueue<StreamBeat>> egress_ = [] {
+    std::vector<RingQueue<StreamBeat>> queues;  // one by one: a RingQueue cannot be copied
+    for (uint32_t i = 0; i < VX_CFG_NUM_DXA_CORES; ++i)
+      queues.emplace_back(2);
+    return queues;
+  }();
   // Per worker: its bulk-group completion events and the cycle each reaches
   // the per-core arbiter; per core: that arbiter's round-robin start.
   struct BgEv {
@@ -3349,7 +3314,7 @@ DxaCore::DxaCore(const SimContext& ctx, const char* name, Socket* socket)
   , gmem_acc_in(kCoresPerSocket, this)
   , lmem_req_out(kCoresPerSocket * LMEM_PORTS_PER_CORE, this)
   , compl_release_out(kCoresPerSocket, this)
-  , row_out(VX_CFG_NUM_DXA_CORES, this)
+  , row_out(kCoresPerSocket, this)
   , lmem_rsp_in(kCoresPerSocket * LMEM_PORTS_PER_CORE, this)
   , BgComplOut(kCoresPerSocket, this)
   , tmap_l2_req_out(this)

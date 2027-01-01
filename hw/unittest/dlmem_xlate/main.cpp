@@ -218,6 +218,8 @@ struct Request {
   bool     fence = false;
   bool     rl = false;              // release AMO
   bool     pfence = false;          // with fence: the proxy fence, which the stage answers
+  bool     cfence = false;          // with fence: the CTA fence, which is no release
+  bool     mbar = false;            // an mbarrier op
   uint32_t wid = 0;
   uint32_t cta = 0;
   uint32_t pid = 0;
@@ -238,6 +240,7 @@ struct Request {
   uint64_t exp_remote = 0;
   uint64_t exp_oob = 0;
   uint32_t exp_lacc = 0;         // local lanes
+  bool     exp_release = false;  // other SMs may see what it orders
 };
 
 enum class ReadyKind { ALWAYS, RANDOM, STALL };
@@ -348,6 +351,7 @@ public:
     lacc_cnt_.assign(nw_, 0);
     lacc_drained_.assign(nw_, true);
     rem_st_prev_.assign(nb_, std::nullopt);
+    granted_.assign(nb_, true);
 
     t->reset = 1;
     this->drive();
@@ -441,6 +445,7 @@ private:
       set_bits(at, kAttrAmoValid, 1, 1);
       set_bits(at, kAttrAmoOp, kAmoOpBits, op);
     }
+    q.mbar = true;
   }
 
   // Random attributes. An mbarrier build asserts on an mbarrier op outside the
@@ -629,6 +634,7 @@ private:
     q.pid   = below(uint64_t(1) << pid_w_);
     q.fence = chance(4);
     q.rw    = chance(40);
+    q.cfence = q.fence && chance(40);
     q.rl    = !q.fence && !q.rw && chance(10);
     uint32_t mpick = below(100);
     uint64_t full = ref::low_mask(nl_);
@@ -731,6 +737,9 @@ private:
         local_lane(i);
       }
     }
+    // An mbarrier named by its shared address is the CTA's own.
+    const bool window = std::any_of(q.kind.begin(), q.kind.end(), [](int k) { return k > int(ref::NONE); });
+    q.exp_release = q.fence ? !q.cfence : (q.rl && (!q.mbar || window));
   }
 
   ///////////////////////////////////////////////////////////////////////////
@@ -762,6 +771,8 @@ private:
   #ifdef VX_CFG_EXT_DXA_ENABLE
       set_bits(t->in_pfence, b, 1, o.has_value() && o->pfence);
   #endif
+      set_bits(t->in_cfence, b, 1, o.has_value() && o->cfence);
+      set_bits(t->rel_granted, b, 1, granted_[b]);
       set_bits(t->out_ready, b, 1, ready_[b]);
       set_bits(t->mem_rsp_valid, b, 1, rsp_valid_[b]);
       put_field(t->mem_rsp_data, b * rsp_w_, rsp_w_, rsp_data_[b]);
@@ -949,7 +960,9 @@ private:
 
       bool valid = get_bits(t->out_valid, b, 1);
       bool ordered = !q.empty() && (q.front().fence || q.front().rl);
-      bool held = ordered && !(drained_[q.front().wid] && lacc_drained_[q.front().wid]);
+      const bool undrained = ordered && !(drained_[q.front().wid] && lacc_drained_[q.front().wid]);
+      const bool release = ordered && !undrained && q.front().exp_release;
+      const bool held = undrained || (release && !granted_[b]);
       if (valid_prev_[b] && !ready_prev_[b] && !valid) {
         this->fail(strf("block %u: output dropped while stalled", b));
       }
@@ -974,8 +987,8 @@ private:
         const Request& h = q.front();
         const char* what = h.fence ? "fence" : "release AMO";
         if (valid) {
-          this->fail(strf("block %u seq %" PRIu64 ": %s of warp %u left with the warp undrained", b, h.seq, what,
-                          h.wid));
+          this->fail(strf("block %u seq %" PRIu64 ": %s of warp %u left %s", b, h.seq, what,
+                          h.wid, undrained ? "with the warp undrained" : "without a grant"));
         }
         ++n_held_cycles_;
         auto& fo = fobs_[h.seq];
@@ -985,7 +998,7 @@ private:
       }
       if (ordered && rem_st_prev_[b] == q.front().wid) {
         // The fence or release AMO right behind its warp's remote access sees that access counted.
-        if (!held) {
+        if (!undrained) {
           this->fail(strf("block %u seq %" PRIu64 ": %s behind a remote access of warp %u not held", b,
                           q.front().seq, q.front().fence ? "fence" : "release AMO", q.front().wid));
         }
@@ -993,7 +1006,7 @@ private:
       }
       if (ordered && lacc_prev_[b] == q.front().wid) {
         // The same for a local access.
-        if (!held) {
+        if (!undrained) {
           this->fail(strf("block %u seq %" PRIu64 ": %s behind a local access of warp %u not held", b,
                           q.front().seq, q.front().fence ? "fence" : "release AMO", q.front().wid));
         }
@@ -1016,6 +1029,22 @@ private:
           this->check_output(b, q.front());
           fire = ready_[b];
         }
+      }
+      const bool rel_request = get_bits(t->rel_request, b, 1);
+      const bool rel_leave = get_bits(t->rel_leave, b, 1);
+      if (rel_request != release || (rel_leave && !release)
+       || (release && granted_[b] && rel_leave != (fire || pf_take))) {
+        this->fail(strf("block %u: release request %d, leaves %d; expected request %d, left %d", b, rel_request,
+                        rel_leave, release, fire || pf_take));
+      }
+      n_released_ += rel_leave && granted_[b];
+      n_ungranted_ += release && !granted_[b];
+      n_not_release_ += ordered && !undrained && !release && !granted_[b];
+      // A grant stays until the release has left.
+      if (release && granted_[b]) {
+        granted_[b] = !(fire || pf_take) || !random_grants_ || chance(30);
+      } else if (!granted_[b]) {
+        granted_[b] = chance(15);
       }
       bool wt_valid = get_bits(t->wt_inc_valid, b, 1);
       bool lacc_valid = get_bits(t->lacc_inc_valid, b, 1);
@@ -1249,6 +1278,7 @@ private:
 
   void run_random() {
     uint32_t offer_pct = 100;
+    random_grants_ = true;
     for (uint32_t l = 0; l < opts_.launches && failures_ == 0; ++l) {
       this->drain();
       this->write_all_rows(this->gen_stride());
@@ -1303,6 +1333,13 @@ private:
       s += strf(" %u", v);
     }
     std::printf("random: strides%s\n", s.c_str());
+    std::printf("random: %" PRIu64 " releases left with a grant, waited %" PRIu64 " cycles for it; %" PRIu64
+                " cycles with a CTA fence going on without one\n", n_released_, n_ungranted_, n_not_release_);
+    random_grants_ = false;
+    granted_.assign(nb_, true);
+    if (n_released_ == 0 || n_ungranted_ == 0 || n_not_release_ == 0) {
+      this->fail("random traffic never held a release for its grant, or never let a CTA fence pass without one");
+    }
     if (n_in_ != n_out_) {
       this->fail(strf("%" PRIu64 " requests entered, %" PRIu64 " left", n_in_, n_out_));
     }
@@ -2014,6 +2051,9 @@ private:
   // Local-access tracker model.
   std::vector<uint64_t> lacc_cnt_;
   std::vector<bool> lacc_drained_;
+  std::vector<bool> granted_;     // per block, the release at its head may leave
+  bool random_grants_ = false;
+  uint64_t n_released_ = 0, n_ungranted_ = 0, n_not_release_ = 0;
   std::map<uint32_t, uint64_t> lacc_rise_;   // per warp, the last cycle lmem_acc_drained rose
   std::vector<std::optional<uint32_t>> lacc_prev_ = std::vector<std::optional<uint32_t>>(VX_CFG_NUM_LSU_BLOCKS);
   uint32_t commit_pct_ = 100;

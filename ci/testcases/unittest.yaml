@@ -138,19 +138,18 @@ tests:
     via: script
     run: "make -C tests/unittest run-cluster-dispatch"
     touches: *cluster_dispatch_touches
-  # Distributed local memory units (RV64 only): the cluster network at every
-  # socket shape, checked packet for packet against the SimX model, then the
-  # units the later steps add.
+  # Distributed local memory units (RV64 only): gangs, dispatch, barriers, the
+  # translation stage and the SMs' endpoints on the SM-to-SM network, the
+  # endpoints packet for packet against the SimX model.
   - id: hw-dlmem
     via: script
     run: "make -C hw/unittest run-dlmem"
     touches: [hw/rtl/dlmem, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs/VX_stream_xbar.sv,
               hw/rtl/core/VX_mem_unit.sv, hw/rtl/core/VX_core.sv, hw/rtl/VX_socket.sv,
-              hw/rtl/VX_cluster.sv, hw/unittest/dlmem_noc, hw/unittest/dlmem_ep,
+              hw/rtl/VX_cluster.sv, hw/unittest/dlmem_ep,
               hw/unittest/dlmem_xlate, hw/unittest/core, hw/unittest/Makefile,
               sim/simx/dlmem, sim/simx/types.h, sim/simx/cta_dispatcher,
-              tests/unittest/dlmem_noc, tests/unittest/dlmem_ep,
-              tests/unittest/dlmem_xlate, hw/rtl/VX_define.vh, sw/common/mbar_ref.h]
+              tests/unittest/dlmem_ep, tests/unittest/dlmem_xlate, hw/rtl/VX_define.vh, sw/common/mbar_ref.h]
   # Last-level cache bank (VX_cache_top): a held fill released at every cycle
   # offset around a racing atomic, store or load (also with memory refusing
   # requests), loads replaying ahead of an atomic's writeback while responses
@@ -545,15 +544,14 @@ tests:
   # The SM port: every leave cycle against sm_port_ref.h's SmEgressRef, each
   # stream's rate against its structural formula (one 32-B flit per cycle, a
   # packet's flits by the port's format: write = touched sectors + 1 mask flit
-  # if any is partial, read / atomic / SM-to-SM message = 1), the ingress gate
-  # and the ejection link, back-pressure from the L2 and SM-to-SM sinks; H100
-  # rates printed as H100REF lines. The twin checks the same formulas (its port
-  # also splits items into memory blocks).
+  # if any is partial, read / atomic = 1), the ingress link, back-pressure from
+  # the L2; H100 rates printed as H100REF lines. The twin checks the same
+  # formulas (its port also splits items into memory blocks).
   - id: hw-sm-port
     via: script
     run: "make -C hw/unittest run-sm-port"
     touches: &e12_port_touches [hw/rtl/mem/VX_sm_port.sv, hw/rtl/mem/VX_sm_ingress.sv, hw/rtl/VX_gpu_pkg.sv,
-              hw/rtl/dlmem/VX_dlmem_pkg.sv, hw/rtl/libs, sw/common/sm_port_ref.h, hw/unittest/sm_port,
+              hw/rtl/libs, sw/common/sm_port_ref.h, hw/unittest/sm_port,
               hw/unittest/Makefile, sim/simx/mem/sm_port.h, tests/unittest/sm_port, VX_config.toml]
   - id: sw-sm-port
     via: script
@@ -638,6 +636,19 @@ tests:
     run: "make -C hw/unittest run-l1-tags"
     touches: [hw/rtl/mem/VX_sm_l1_tags.sv, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/l1_slot_ref.h, sw/common/l1_ref.h,
               sw/common/vx_hash.h, hw/unittest/l1_tags, hw/unittest/Makefile, VX_config.toml]
+  # The network between the SMs of a GPC in both topologies: RTL and SimX against sm2sm_ref.h.
+  - id: hw-sm2sm
+    via: script
+    run: "make -C hw/unittest run-sm2sm"
+    touches: [hw/rtl/noc, hw/rtl/hash, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/link_ref.h, sw/common/xbar_ref.h,
+              sw/common/sm2sm_ref.h, hw/unittest/sm2sm, hw/unittest/Makefile, VX_config.toml,
+              sim/simx/mem/noc_link.h, sim/simx/mem/sm2sm.h, tests/unittest/sm2sm]
+  # Counted acknowledgements of stores into other SMs, and the releases that wait for them.
+  - id: hw-dlmem-release
+    via: script
+    run: "make -C hw/unittest run-dlmem-release"
+    touches: [hw/rtl/dlmem, hw/rtl/noc, hw/rtl/VX_gpu_pkg.sv, hw/rtl/libs, sw/common/dsm_release_ref.h,
+              hw/unittest/dlmem_release, hw/unittest/Makefile, VX_config.toml]
   # An SM's port to the L2 that speaks packets, RTL and SimX, against sm_l2_port_ref.h.
   - id: hw-sm-l2-port
     via: script

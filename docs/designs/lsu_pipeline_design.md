@@ -368,8 +368,9 @@ one peer table. It resolves the distributed local-memory window
   empty, so the core's busy, the flush gate behind the last store and the
   barrier drain all see a request still held in the stage.
 - **Warp exit.** A `TMC` that ends a warp waits until the warp has no
-  instruction in flight and no remote store unacknowledged
-  (`warp_pending_alm_empty & dlmem_drained`, the barrier's drain). A store
+  instruction in flight and no remote access outstanding
+  (`warp_pending_alm_empty & dlmem_drained`, the barrier's drain), and until the
+  stores its SM sent before are acknowledged (`VX_dlmem_release`). A store
   commits when it enters the stage, so by the time an exited warp's slot can be
   admitted again, every store it issued already holds its row.
 

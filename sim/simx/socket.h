@@ -25,7 +25,7 @@
 #include "rtu_core.h"
 #endif
 #include "dlmem/dlmem_types.h"
-#include "dlmem/dlmem_switch.h"
+#include "sm2sm.h"
 
 namespace vortex {
 
@@ -114,12 +114,8 @@ public:
   RtuCore::Ptr& rtu_core();
 #endif
 
-  using DlmemReqSwitch = DlmemSocketSwitch<DlmemReqPkt>;
-  using DlmemRspSwitch = DlmemSocketSwitch<DlmemRspPkt>;
-
-  // The DLMEM network switches, whose uplinks the cluster joins to its crossbars.
-  DlmemReqSwitch* dlmem_req_switch() const;
-  DlmemRspSwitch* dlmem_rsp_switch() const;
+  // The TPC's part of the network between the SMs of the GPC.
+  const Sm2SmTpc::Ptr& sm2sm() const;
 
 protected:
   void on_reset();

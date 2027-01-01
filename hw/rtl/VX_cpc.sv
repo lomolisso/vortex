@@ -56,10 +56,11 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     VX_gbar_bus_if.master       gbar_bus_if [TPCS_PER_CPC],
 
-    VX_dlmem_bus_if.master      dlmem_req_up_if [TPCS_PER_CPC],
-    VX_dlmem_bus_if.slave       dlmem_req_down_if [TPCS_PER_CPC],
-    VX_dlmem_bus_if.master      dlmem_rsp_up_if [TPCS_PER_CPC],
-    VX_dlmem_bus_if.slave       dlmem_rsp_down_if [TPCS_PER_CPC],
+    // The network between SMs.
+    output VX_sm2sm_pkg::sm2sm_cpc_flit_t [VX_sm2sm_pkg::SM2SM_LINKS_PER_CPC-1:0] sm2sm_up_flit,
+    input  VX_sm2sm_pkg::sm2sm_credit_t [VX_sm2sm_pkg::SM2SM_LINKS_PER_CPC-1:0] sm2sm_up_credit,
+    input  VX_sm2sm_pkg::sm2sm_cpc_flit_t [VX_sm2sm_pkg::SM2SM_LINKS_PER_CPC-1:0] sm2sm_dn_flit,
+    output VX_sm2sm_pkg::sm2sm_credit_t [VX_sm2sm_pkg::SM2SM_LINKS_PER_CPC-1:0] sm2sm_dn_credit,
 `ifdef VX_CFG_EXT_DXA_ENABLE
     VX_tmap_l2_bus_if.master    tmap_l2_bus_if [TPCS_PER_CPC],
 `endif
@@ -75,6 +76,24 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
     localparam scope_socket = 0;
     `SCOPE_IO_SWITCH (TPCS_PER_CPC);
 `endif
+
+    VX_sm2sm_pkg::sm2sm_tpc_flit_t [TPCS_PER_CPC-1:0][VX_sm2sm_pkg::SM2SM_LINKS_PER_TPC-1:0]   tpc_up_flit, tpc_dn_flit;
+    VX_sm2sm_pkg::sm2sm_credit_t [TPCS_PER_CPC-1:0][VX_sm2sm_pkg::SM2SM_LINKS_PER_TPC-1:0] tpc_up_credit, tpc_dn_credit;
+
+    VX_sm2sm_cpc #(
+        .INSTANCE_ID (`SFORMATF(("%s-cpc%0d-sm2sm", INSTANCE_ID, CPC_ID)))
+    ) sm2sm_cpc (
+        .clk          (clk),
+        .reset        (reset),
+        .dn_up_flit   (tpc_up_flit),
+        .dn_up_credit (tpc_up_credit),
+        .dn_dn_flit   (tpc_dn_flit),
+        .dn_dn_credit (tpc_dn_credit),
+        .up_up_flit   (sm2sm_up_flit),
+        .up_up_credit (sm2sm_up_credit),
+        .up_dn_flit   (sm2sm_dn_flit),
+        .up_dn_credit (sm2sm_dn_credit)
+    );
 
 `ifdef VX_CFG_NOC_XBAR_ENABLE
     localparam NUM_SMS = TPCS_PER_CPC * SMS_PER_TPC;
@@ -286,10 +305,10 @@ module VX_cpc import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
             .gbar_bus_if    (gbar_bus_if[t]),
 
-            .dlmem_req_up_if   (dlmem_req_up_if[t]),
-            .dlmem_req_down_if (dlmem_req_down_if[t]),
-            .dlmem_rsp_up_if   (dlmem_rsp_up_if[t]),
-            .dlmem_rsp_down_if (dlmem_rsp_down_if[t]),
+            .sm2sm_up_flit     (tpc_up_flit[t]),
+            .sm2sm_up_credit   (tpc_up_credit[t]),
+            .sm2sm_dn_flit     (tpc_dn_flit[t]),
+            .sm2sm_dn_credit   (tpc_dn_credit[t]),
         `ifdef VX_CFG_EXT_DXA_ENABLE
             .tmap_l2_bus_if    (tmap_l2_bus_if[t]),
         `endif

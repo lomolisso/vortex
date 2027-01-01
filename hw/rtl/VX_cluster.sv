@@ -500,57 +500,20 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
     wire mmu_busy = 1'b0;
 `endif
 
-    VX_dlmem_bus_if #(
-        .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
-        .DST_W (DLMEM_CORE_W)
-    ) per_socket_dlmem_req_up_if[NUM_SOCKETS](), per_socket_dlmem_req_down_if[NUM_SOCKETS]();
+    // The network between the GPC's SMs, one bundle of links per CPC.
+    VX_sm2sm_pkg::sm2sm_cpc_flit_t [CPCS_PER_GPC-1:0][VX_sm2sm_pkg::SM2SM_LINKS_PER_CPC-1:0]   cpc_sm2sm_up_flit, cpc_sm2sm_dn_flit;
+    VX_sm2sm_pkg::sm2sm_credit_t [CPCS_PER_GPC-1:0][VX_sm2sm_pkg::SM2SM_LINKS_PER_CPC-1:0] cpc_sm2sm_up_credit, cpc_sm2sm_dn_credit;
 
-    VX_dlmem_bus_if #(
-        .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),
-        .DST_W (DLMEM_CORE_W)
-    ) per_socket_dlmem_rsp_up_if[NUM_SOCKETS](), per_socket_dlmem_rsp_down_if[NUM_SOCKETS]();
-
-    if (NUM_SOCKETS > 1) begin : g_dlmem_xbar
-        VX_dlmem_xbar #(
-            .SOCKET_SIZE (`VX_CFG_SOCKET_SIZE),
-            .NUM_SOCKETS (NUM_SOCKETS),
-            .DATAW       (VX_dlmem_pkg::DLMEM_REQ_DATAW),
-            .DST_W       (DLMEM_CORE_W),
-            .OUT_BUF     (3)
-        ) dlmem_req_xbar (
-            .clk        (clk),
-            .reset      (reset),
-            .bus_in_if  (per_socket_dlmem_req_up_if),
-            .bus_out_if (per_socket_dlmem_req_down_if)
-        );
-
-        VX_dlmem_xbar #(
-            .SOCKET_SIZE (`VX_CFG_SOCKET_SIZE),
-            .NUM_SOCKETS (NUM_SOCKETS),
-            .DATAW       (VX_dlmem_pkg::DLMEM_RSP_DATAW),
-            .DST_W       (DLMEM_CORE_W),
-            .OUT_BUF     (3)
-        ) dlmem_rsp_xbar (
-            .clk        (clk),
-            .reset      (reset),
-            .bus_in_if  (per_socket_dlmem_rsp_up_if),
-            .bus_out_if (per_socket_dlmem_rsp_down_if)
-        );
-    end else begin : g_no_dlmem_xbar
-        // A single socket's switch delivers every packet itself.
-        assign per_socket_dlmem_req_down_if[0].valid = 1'b0;
-        assign per_socket_dlmem_req_down_if[0].data  = '0;
-        assign per_socket_dlmem_req_down_if[0].dst   = '0;
-        assign per_socket_dlmem_req_up_if[0].ready   = 1'b0;
-        assign per_socket_dlmem_rsp_down_if[0].valid = 1'b0;
-        assign per_socket_dlmem_rsp_down_if[0].data  = '0;
-        assign per_socket_dlmem_rsp_down_if[0].dst   = '0;
-        assign per_socket_dlmem_rsp_up_if[0].ready   = 1'b0;
-        `UNUSED_VAR (per_socket_dlmem_req_down_if[0].ready)
-        `UNUSED_VAR ({per_socket_dlmem_req_up_if[0].valid, per_socket_dlmem_req_up_if[0].data, per_socket_dlmem_req_up_if[0].dst})
-        `UNUSED_VAR (per_socket_dlmem_rsp_down_if[0].ready)
-        `UNUSED_VAR ({per_socket_dlmem_rsp_up_if[0].valid, per_socket_dlmem_rsp_up_if[0].data, per_socket_dlmem_rsp_up_if[0].dst})
-    end
+    VX_sm2sm_gpc #(
+        .INSTANCE_ID (`SFORMATF(("%s-sm2sm", INSTANCE_ID)))
+    ) sm2sm_gpc (
+        .clk          (clk),
+        .reset        (reset),
+        .dn_up_flit   (cpc_sm2sm_up_flit),
+        .dn_up_credit (cpc_sm2sm_up_credit),
+        .dn_dn_flit   (cpc_sm2sm_dn_flit),
+        .dn_dn_credit (cpc_sm2sm_dn_credit)
+    );
 `ifdef VX_CFG_EXT_DXA_ENABLE
 
     VX_tmap_l2_bus_if tmap_l2_bus_if[NUM_SOCKETS]();
@@ -590,15 +553,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
         VX_gbar_bus_if cpc_gbar_bus_if[TPCS_PER_CPC]();
 
-        VX_dlmem_bus_if #(
-            .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
-            .DST_W (DLMEM_CORE_W)
-        ) cpc_dlmem_req_up_if[TPCS_PER_CPC](), cpc_dlmem_req_down_if[TPCS_PER_CPC]();
-
-        VX_dlmem_bus_if #(
-            .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),
-            .DST_W (DLMEM_CORE_W)
-        ) cpc_dlmem_rsp_up_if[TPCS_PER_CPC](), cpc_dlmem_rsp_down_if[TPCS_PER_CPC]();
     `ifdef VX_CFG_EXT_DXA_ENABLE
         VX_tmap_l2_bus_if cpc_tmap_l2_bus_if[TPCS_PER_CPC]();
     `endif
@@ -636,25 +590,6 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             `ASSIGN_VX_MEM_BUS_IF (per_socket_gbar_bus_if[j], cpc_gbar_bus_if[t]);
 
-            assign per_socket_dlmem_req_up_if[j].valid = cpc_dlmem_req_up_if[t].valid;
-            assign per_socket_dlmem_req_up_if[j].data  = cpc_dlmem_req_up_if[t].data;
-            assign per_socket_dlmem_req_up_if[j].dst   = cpc_dlmem_req_up_if[t].dst;
-            assign cpc_dlmem_req_up_if[t].ready        = per_socket_dlmem_req_up_if[j].ready;
-
-            assign cpc_dlmem_req_down_if[t].valid      = per_socket_dlmem_req_down_if[j].valid;
-            assign cpc_dlmem_req_down_if[t].data       = per_socket_dlmem_req_down_if[j].data;
-            assign cpc_dlmem_req_down_if[t].dst        = per_socket_dlmem_req_down_if[j].dst;
-            assign per_socket_dlmem_req_down_if[j].ready = cpc_dlmem_req_down_if[t].ready;
-
-            assign per_socket_dlmem_rsp_up_if[j].valid = cpc_dlmem_rsp_up_if[t].valid;
-            assign per_socket_dlmem_rsp_up_if[j].data  = cpc_dlmem_rsp_up_if[t].data;
-            assign per_socket_dlmem_rsp_up_if[j].dst   = cpc_dlmem_rsp_up_if[t].dst;
-            assign cpc_dlmem_rsp_up_if[t].ready        = per_socket_dlmem_rsp_up_if[j].ready;
-
-            assign cpc_dlmem_rsp_down_if[t].valid      = per_socket_dlmem_rsp_down_if[j].valid;
-            assign cpc_dlmem_rsp_down_if[t].data       = per_socket_dlmem_rsp_down_if[j].data;
-            assign cpc_dlmem_rsp_down_if[t].dst        = per_socket_dlmem_rsp_down_if[j].dst;
-            assign per_socket_dlmem_rsp_down_if[j].ready = cpc_dlmem_rsp_down_if[t].ready;
         `ifdef VX_CFG_EXT_DXA_ENABLE
             assign tmap_l2_bus_if[j].req_valid  = cpc_tmap_l2_bus_if[t].req_valid;
             assign tmap_l2_bus_if[j].req_data   = cpc_tmap_l2_bus_if[t].req_data;
@@ -708,10 +643,10 @@ module VX_cluster import VX_gpu_pkg::*, VX_tlb_pkg::*;
 
             .gbar_bus_if    (cpc_gbar_bus_if),
 
-            .dlmem_req_up_if   (cpc_dlmem_req_up_if),
-            .dlmem_req_down_if (cpc_dlmem_req_down_if),
-            .dlmem_rsp_up_if   (cpc_dlmem_rsp_up_if),
-            .dlmem_rsp_down_if (cpc_dlmem_rsp_down_if),
+            .sm2sm_up_flit     (cpc_sm2sm_up_flit[c]),
+            .sm2sm_up_credit   (cpc_sm2sm_up_credit[c]),
+            .sm2sm_dn_flit     (cpc_sm2sm_dn_flit[c]),
+            .sm2sm_dn_credit   (cpc_sm2sm_dn_credit[c]),
         `ifdef VX_CFG_EXT_DXA_ENABLE
             .tmap_l2_bus_if    (cpc_tmap_l2_bus_if),
         `endif

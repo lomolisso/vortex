@@ -636,8 +636,11 @@ FIFO at NB + 2 × NUM_WARPS.
 
 **Drains.** A cluster arrive, a plain `BAR` and a warp exit wait in DLMEM
 builds until the warp's earlier instructions have committed (and, for the
-barriers, the LSU queues are empty). A per-warp `dlmem_drained` input of the
-same hook will add the warp's unacknowledged remote stores.
+barriers, the LSU queues are empty). They also wait for the warp's remote
+accesses (`dlmem_drained`): its stores have left the SM, its loads and atomics
+are answered. A cluster arrive needs no more, because requests of one SM for one
+line stay in order. A warp exit and a global barrier wait in addition until every
+store the SM sent before is acknowledged (`VX_dlmem_release`).
 
 **Co-residency.** A same-core cluster whose K blocks do not all fit at once
 (K above the usable slots, or K × W above NUM_WARPS) is admitted a few blocks

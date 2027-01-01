@@ -20,7 +20,7 @@
 namespace vortex {
 
 // The containers that can own an execution domain. Each GPC (its CPCs, TPCs,
-// SMs, L1s, L2, gang table and DLMEM crossbar) runs as one domain. Domain 0 holds the memory
+// SMs, L1s, L2, gang table and SM-to-SM network) runs as one domain. Domain 0 holds the memory
 // side, the KMU and its admission mirrors.
 enum class DomainLevel { Gpc, Socket };
 

@@ -19,24 +19,25 @@
 #include <vector>
 #include "types.h"
 #include "dlmem_types.h"
+#include "dsm_release_ref.h"
 
 namespace vortex {
 
 // VX_dlmem_ingress: serves remote requests on the core's local memory. A
 // request is accepted only into a free slot, which holds its response space
 // until the response enters the response network, so the local memory never
-// waits on the network.
+// waits on the network. A store that has committed is only counted, per sender
+// and release phase (VX_dlmem_acks); the counts return now and then.
 //
-// NetReqIn is the request network's ejection buffer: this object must tick
-// after the request switch so its pops free a slot the cycle after, as the
-// switch's registered ready. NetRspOut feeds the response switch, which must
-// tick after this object for the same reason.
+// This object must tick before the source of NetReqIn, a single register that is
+// refilled in the cycle it empties, and before the sink of NetRspOut.
 class DlmemIngress : public SimObject<DlmemIngress> {
 public:
   using Ptr = std::shared_ptr<DlmemIngress>;
 
   struct Config {
     uint32_t num_slots;
+    uint32_t num_sms;     // that may send requests here
     uint64_t lmem_base;   // MemReq.addr of local-memory byte 0
   };
 
@@ -45,12 +46,12 @@ public:
   SimChannel<MemRsp>      LmemRspIn;    // never refused
   SimChannel<DlmemRspPkt> NetRspOut;
 #ifdef VX_CFG_EXT_DXA_ENABLE
-  // A peer's DXA row flits: a DATA word is a DMA-class write on LmemDmaOut,
-  // which has no buffer of its own, so the next flit waits until the local
-  // memory has taken it toward its bank; the COMPL then becomes a posted
-  // complete_tx on LmemReqOut. Must tick before the local memory.
-  SimChannel<MemReq>     LmemDmaOut;
-  // The core's CTA slot admissions and frees, for the flits' occupancy check.
+  // A line of a peer's bulk copy or a word of an st.async, as the blocks of one row write; the next line
+  // waits until the local memory has taken this one. Its complete_tx follows
+  // on LmemReqOut. Must tick before the local memory.
+  static constexpr uint32_t DMA_BLOCKS = packet_ref::LINE_SIZE / VX_CFG_MEM_BLOCK_SIZE;
+  std::vector<SimChannel<MemReq>> LmemDmaOut;
+  // The core's CTA slot admissions and frees, for the occupancy check of the engines' packets.
   SimChannel<CtaSlotEvt> SlotIn;
 #endif
 
@@ -67,16 +68,15 @@ protected:
 private:
   struct Slot {
     bool busy = false;
+    bool done = false;     // the local memory has performed it
+    uint64_t line = 0;
     uint32_t src = 0;
     uint32_t tag = 0;
-    bool ack = false;
+    bool ack = false;      // a store: counted once it has committed
     std::shared_ptr<mem_block_t> data;
     uint64_t uuid = 0;
-#ifdef VX_CFG_EXT_DXA_ENABLE
-    bool posted = false;   // a COMPL's complete_tx: its response is dropped
-#endif
-    // An st.async / red.async: complete_tx of `bytes` on the mbarrier at
-    // mbar_addr follows its access's commit, before its ack.
+    // Its mbarrier alone tells of the access: complete_tx of `bytes` at
+    // mbar_addr follows the commit.
     bool     mbar = false;
     uint64_t mbar_addr = 0;
     uint32_t bytes = 0;
@@ -86,16 +86,28 @@ private:
   Config config_;
   std::vector<Slot> slots_;
   std::deque<uint32_t> done_;   // completion FIFO of slot indices
+  dsm_ref::AcksRef acks_;
 #ifdef VX_CFG_EXT_DXA_ENABLE
-  // Takes the head DXA flit if it can; false leaves it at the head.
-  bool accept_dxa(const DlmemReqPkt& pkt);
-  bool accept_dxa_red(const DlmemReqPkt& pkt);
+  // Takes the packet at the head if it can; false leaves it there.
+  bool accept_line(const DlmemReqPkt& pkt);
   void check_slot(const DlmemReqPkt& pkt) const;
 
+  bool dma_empty() const;
+  void complete_lines();
+
   std::vector<bool> slot_valid_;
+
+  // Bytes to complete on one mbarrier.
+  struct Complete {
+    uint64_t addr  = 0;
+    uint32_t bytes = 0;    // 0: none
+    uint64_t uuid  = 0;
+  };
+  Complete line_cx_;       // of the line on its way into the array
+  Complete done_cx_;       // of the lines before it, waiting for LmemReqOut
 #endif
   bool cx_valid() const;
-  MemReq complete_tx(uint32_t s) const;
+  MemReq complete_tx(uint64_t addr, uint32_t bytes, uint32_t tag, uint64_t uuid) const;
 
   friend class SimObject<DlmemIngress>;
 };

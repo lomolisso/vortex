@@ -719,9 +719,12 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
     }
   } break;
   case Opcode::FENCE: {
+    // a full fence holds its warp until it is answered: what follows may
+    // leave the SM by another way than the LSU (a bulk copy)
     instr->set_fu_type(FUType::LSU);
     instr->set_op_type(LsuType::FENCE);
     instr->set_args(IntrLsuArgs{0, 0, 0});
+    instr->set_wstall(true);
   } break;
   case Opcode::AMO: {
     instr->set_fu_type(FUType::LSU);
@@ -1261,6 +1264,7 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       instr->set_fu_type(FUType::LSU);
       instr->set_op_type(LsuType::FENCE);
       instr->set_args(IntrLsuArgs{0, 0, 0});
+      instr->set_wstall(true);
       break;
     }
     // funct7 = 3 is cp.async: funct3 0 commit_group, 1 wait_group N (N the rs2
@@ -1343,9 +1347,7 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       }
       instr->set_fu_type(FUType::LSU);
       instr->set_op_type((rs1 == 0) ? LsuType::PFENCE : LsuType::FENCE);
-      IntrLsuArgs args{0, 0, 0};
-      args.red_op = rs1;
-      instr->set_args(args);
+      instr->set_args(IntrLsuArgs{0, 0, 0});
       // the warp issues nothing more until the fence retires
       instr->set_wstall(true);
       break;

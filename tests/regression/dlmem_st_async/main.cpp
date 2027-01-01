@@ -30,6 +30,10 @@
 //             self (the destination is the issuer's own block), align16 (a
 //             16-byte store 8 bytes past a 16-byte boundary), oddpair (a
 //             16-byte store whose data register is odd)
+//   -q        order: a cluster of two one-warp blocks, -r rounds of pairs of
+//             accesses of one thread to one word of the other block (store,
+//             amoadd, red.async or load before st.async, and the reverse); the
+//             second of each pair must be performed last
 //   -v        print every cluster's placement
 //
 // Each round, every receiving block arms its mbarriers with arrive_tx of the
@@ -50,6 +54,7 @@
 #include <mbar_ref.h>
 #include "common.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -90,11 +95,12 @@ uint32_t rounds  = 2;
 uint32_t ops     = 0xF;
 bool     spread  = true;
 bool     verbose = false;
+bool     order   = false;
 bool     requested = false;
 
 void usage() {
   std::printf("Usage: [-p spread|single-core] [-k K] [-n clusters] [-w warps] [-e ops per thread]"
-              " [-r rounds] [-o op mask] [-x local|mbar|mbarlocal|rank|off|self|align16|oddpair] [-v] [-h]\n");
+              " [-r rounds] [-o op mask] [-x local|mbar|mbarlocal|rank|off|self|align16|oddpair] [-q] [-v] [-h]\n");
 }
 
 uint32_t parse_count(const char* s) {
@@ -120,7 +126,7 @@ uint32_t parse_name(const char* s, const char* const* names, uint32_t first, uin
 void parse_args(int argc, char** argv) {
   requested = (argc > 1);
   int c;
-  while ((c = getopt(argc, argv, "p:k:n:w:e:r:o:x:vh")) != -1) {
+  while ((c = getopt(argc, argv, "p:k:n:w:e:r:o:x:qvh")) != -1) {
     switch (c) {
       case 'p': {
         const char* const kPolicies[] = {"spread", "single-core"};
@@ -134,6 +140,7 @@ void parse_args(int argc, char** argv) {
       case 'r': rounds = parse_count(optarg); break;
       case 'o': ops    = parse_count(optarg); break;
       case 'x': neg    = parse_name(optarg, kNegNames, 1, NUM_NEGS); break;
+      case 'q': order = true; break;
       case 'v': verbose = true; break;
       case 'h': usage(); std::exit(0);
       default:  usage(); std::exit(-1);
@@ -196,6 +203,9 @@ int main(int argc, char** argv) {
   if (neg) {
     spread = true; req_k = 2; req_g = 1; req_w = 1; elems = 1; rounds = 1; ops = 1;
   }
+  if (order) {
+    spread = true; req_k = 2; req_g = 1; req_w = 1; elems = 1; ops = 1;
+  }
   const uint32_t k = req_k, nt = (uint32_t)num_threads, threads = req_w * nt;
   if (threads * elems > 1024 * 64 || threads > 1024) {
     usage();
@@ -210,6 +220,8 @@ int main(int argc, char** argv) {
   arg.elems      = elems;
   arg.lmem_bytes = lm_layout(threads, elems, ops, arg.mbar, arg.area, &arg.data_off);
   arg.linger     = kLinger;
+  if (order)
+    arg.lmem_bytes = ORD_LMEM;
 
   if (neg) {
     std::printf("dlmem_st_async: negative run '%s', SPREAD cluster of 2 blocks, %u cores of %u warps x %u threads\n",
@@ -265,7 +277,7 @@ int main(int argc, char** argv) {
   std::vector<uint32_t> recs((size_t)blocks * REC_WORDS, ~0u);
   for (uint32_t b = 0; b < blocks; ++b)
     recs[(size_t)b * REC_WORDS + REC_RAN] = 0;
-  std::vector<uint32_t> errs((size_t)blocks * threads * ERR_WORDS, 0);
+  std::vector<uint32_t> errs((size_t)blocks * std::max<size_t>(threads * ERR_WORDS, ORD_WORDS), 0);
   std::vector<uint32_t> dump((size_t)blocks * arg.lmem_bytes / sizeof(uint32_t), 0xDEADBEEFu);
   vx_buffer_h rec_buf  = upload(dev, q, recs, &arg.rec_addr, VX_MEM_READ_WRITE);
   vx_buffer_h err_buf  = upload(dev, q, errs, &arg.err_addr, VX_MEM_READ_WRITE);
@@ -273,7 +285,7 @@ int main(int argc, char** argv) {
   // Each block's counters after every round, folded in any order: every
   // reduction here is order-independent.
   std::vector<uint64_t> wantv((size_t)blocks * rounds * NUM_OPS, 0);
-  for (uint32_t b = 0; b < blocks && !neg; ++b) {
+  for (uint32_t b = 0; b < blocks && !neg && !order; ++b) {
     const uint32_t r = b % k, base = b - r;
     uint32_t c32[NUM_OPS];
     for (uint32_t o = 0; o < NUM_OPS; ++o)
@@ -302,7 +314,7 @@ int main(int argc, char** argv) {
   vx_module_h mod = nullptr;
   vx_kernel_h kernel = nullptr;
   CHECK(vx_module_load_file(dev, kernel_file, &mod));
-  CHECK(vx_module_get_kernel(mod, neg ? "neg_k" : "st_k", &kernel));
+  CHECK(vx_module_get_kernel(mod, neg ? "neg_k" : order ? "order_k" : "st_k", &kernel));
   vx_launch_info_t li = {};
   li.struct_size    = sizeof(li);
   li.kernel         = kernel;
@@ -353,7 +365,25 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (neg) {
+  if (order) {
+    const char* const what[] = {"store, st.async", "amoadd, st.async", "red.async, st.async", "load, st.async",
+                                "st.async, store", "st.async, red.async"};
+    for (uint32_t r = 0; r < 2; ++r) {
+      if (errs[r * ORD_WORDS + ORD_DONE] != 1) {
+        std::printf("*** rank %u did not finish\n", r);
+        ++errors;
+      }
+    }
+    for (uint32_t c = 0; c < NUM_ORD; ++c) {
+      const uint32_t bad = errs[ORD_WORDS + c] + ((c == ORD_LD_STA) ? errs[ORD_LD_OLD] : 0);
+      std::printf("order: %-20s %u of %u pairs performed out of order\n", what[c], bad, rounds);
+      errors += (bad != 0);
+    }
+    if (errs[ORD_WORDS + ORD_WAIT]) {
+      std::printf("*** %u waits gave up\n", errs[ORD_WORDS + ORD_WAIT]);
+      ++errors;
+    }
+  } else if (neg) {
     std::printf("*** the negative run '%s' completed: the simulator must stop it\n", kNegNames[neg]);
     ++errors;
   } else {

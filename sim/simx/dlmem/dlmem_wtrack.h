@@ -20,10 +20,10 @@
 
 namespace vortex {
 
-// VX_dlmem_wtrack: per-warp count of remote accesses not yet performed.
-// Increments come from each LSU block's translation, decrements from the
-// egress: DecIn for store acks, DoneIn for answered loads, AMOs and SCs, never
-// both in one cycle (the core merges them into the RTL's one decrement port).
+// VX_dlmem_wtrack: per-warp count of remote stores not yet sent and of remote
+// loads, AMOs and SCs not yet answered. Increments come from each LSU block's
+// translation, decrements from the egress: DecIn for stores, DoneIn for answers.
+// From its departure on, DlmemRelease keeps count of a store.
 // The core's second instance counts local accesses instead: increments from
 // the translation, decrements on CommitIn: one per bank commit, or under the
 // H100 SM the lanes one bank access performed; several banks in one cycle.

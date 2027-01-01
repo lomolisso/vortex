@@ -13,13 +13,10 @@
 
 `include "VX_define.vh"
 
-// One SM port with its two L1TEX sources (the L1 and the TMA engine), a
-// line-wide memory side and, in DLMEM builds, its SM-to-SM legs. Every
-// payload is a pattern of its tag, so the *_ok outputs prove that the
-// deserialiser rebuilt each request's address, enabled bytes and message bits.
-module VX_sm_port_top import VX_gpu_pkg::*;
-    import VX_dlmem_pkg::*;
-#(
+// One SM port with its two L1TEX sources (the L1 and the TMA engine) and a
+// line-wide memory side. Every payload is a pattern of its tag, so mem_req_ok
+// proves that the deserialiser rebuilt each request's address and enabled bytes.
+module VX_sm_port_top import VX_gpu_pkg::*; #(
     parameter NUM_SRCS  = 2,
     parameter LINE_SIZE = SM_PORT_LINE_SIZE,
 
@@ -55,33 +52,6 @@ module VX_sm_port_top import VX_gpu_pkg::*;
     input  wire                         mem_rsp_valid,
     input  wire [MEM_TAG_W-1:0]         mem_rsp_tag,
     output wire                         mem_rsp_ready,
-
-    // SM-to-SM legs (DLMEM builds; tied off otherwise).
-    input  wire                         dsm_req_in_valid,
-    input  wire [TAGV-1:0]              dsm_req_in_tag,
-    output wire                         dsm_req_in_ready,
-    output wire                         dsm_req_out_valid,
-    output wire                         dsm_req_out_ok,
-    output wire [TAGV-1:0]              dsm_req_out_tag,
-    input  wire                         dsm_req_out_ready,
-
-    input  wire                         dsm_rsp_in_valid,
-    input  wire [TAGV-1:0]              dsm_rsp_in_tag,
-    output wire                         dsm_rsp_in_ready,
-    output wire                         dsm_rsp_out_valid,
-    output wire                         dsm_rsp_out_ok,
-    output wire [TAGV-1:0]              dsm_rsp_out_tag,
-    input  wire                         dsm_rsp_out_ready,
-
-    input  wire                         arr_req_in_valid,
-    output wire                         arr_req_in_ready,
-    output wire                         arr_req_out_valid,
-    input  wire                         arr_req_out_ready,
-
-    input  wire                         arr_rsp_in_valid,
-    output wire                         arr_rsp_in_ready,
-    output wire                         arr_rsp_out_valid,
-    input  wire                         arr_rsp_out_ready,
 
     output wire                         empty
 );
@@ -146,80 +116,6 @@ module VX_sm_port_top import VX_gpu_pkg::*;
     assign mem_bus_if.rsp_data.tag  = mem_rsp_tag;
     assign mem_rsp_ready = mem_bus_if.rsp_ready;
 
-    VX_dlmem_bus_if #(.DATAW (DLMEM_REQ_DATAW), .DST_W (DLMEM_CORE_W)) dsm_req_in_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_REQ_DATAW), .DST_W (DLMEM_CORE_W)) dsm_req_out_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_RSP_DATAW), .DST_W (DLMEM_CORE_W)) dsm_rsp_in_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_RSP_DATAW), .DST_W (DLMEM_CORE_W)) dsm_rsp_out_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_REQ_DATAW), .DST_W (DLMEM_CORE_W)) arr_req_in_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_REQ_DATAW), .DST_W (DLMEM_CORE_W)) arr_req_out_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_RSP_DATAW), .DST_W (DLMEM_CORE_W)) arr_rsp_in_if();
-    VX_dlmem_bus_if #(.DATAW (DLMEM_RSP_DATAW), .DST_W (DLMEM_CORE_W)) arr_rsp_out_if();
-
-    dlmem_req_pkt_t dreq, areq, dreq_out;
-    dlmem_rsp_pkt_t drsp, arsp, drsp_out;
-    always @(*) begin
-        dreq = '0;
-        dreq.tag = DLMEM_TAG_W'(dsm_req_in_tag);
-        dreq.addr = DLMEM_LMEM_AW'(~dreq.tag);
-        dreq.data = `VX_CFG_XLEN'({(`VX_CFG_XLEN / DLMEM_TAG_W + 1){dreq.tag}});
-        dreq.src = DLMEM_CORE_W'(dreq.tag);
-        areq = '0;
-        drsp = '0;
-        drsp.tag = DLMEM_TAG_W'(dsm_rsp_in_tag);
-        drsp.data = `VX_CFG_XLEN'({(`VX_CFG_XLEN / DLMEM_TAG_W + 1){drsp.tag}});
-        drsp.ack = drsp.tag[0];
-        arsp = '0;
-    end
-
-    assign dsm_req_in_if.valid = dsm_req_in_valid;
-    assign dsm_req_in_if.data  = dreq;
-    assign dsm_req_in_if.dst   = '0;
-    assign dsm_req_in_ready    = dsm_req_in_if.ready;
-    assign dreq_out            = dlmem_req_pkt_t'(dsm_req_out_if.data);
-    assign dsm_req_out_valid   = dsm_req_out_if.valid;
-    assign dsm_req_out_tag     = TAGV'(dreq_out.tag);
-    assign dsm_req_out_ok      = (dreq_out.addr == DLMEM_LMEM_AW'(~dreq_out.tag))
-                              && (dreq_out.data == `VX_CFG_XLEN'({(`VX_CFG_XLEN / DLMEM_TAG_W + 1){dreq_out.tag}}))
-                              && (dreq_out.src == DLMEM_CORE_W'(dreq_out.tag));
-    assign dsm_req_out_if.ready = dsm_req_out_ready;
-
-    assign dsm_rsp_in_if.valid = dsm_rsp_in_valid;
-    assign dsm_rsp_in_if.data  = drsp;
-    assign dsm_rsp_in_if.dst   = '0;
-    assign dsm_rsp_in_ready    = dsm_rsp_in_if.ready;
-    assign drsp_out            = dlmem_rsp_pkt_t'(dsm_rsp_out_if.data);
-    assign dsm_rsp_out_valid   = dsm_rsp_out_if.valid;
-    assign dsm_rsp_out_tag     = TAGV'(drsp_out.tag);
-    assign dsm_rsp_out_ok      = (drsp_out.data == `VX_CFG_XLEN'({(`VX_CFG_XLEN / DLMEM_TAG_W + 1){drsp_out.tag}}))
-                              && (drsp_out.ack == drsp_out.tag[0]);
-    assign dsm_rsp_out_if.ready = dsm_rsp_out_ready;
-
-    assign arr_req_in_if.valid = arr_req_in_valid;
-    assign arr_req_in_if.data  = areq;
-    assign arr_req_in_if.dst   = '0;
-    assign arr_req_in_ready    = arr_req_in_if.ready;
-    assign arr_req_out_valid   = arr_req_out_if.valid;
-    assign arr_req_out_if.ready = arr_req_out_ready;
-
-    assign arr_rsp_in_if.valid = arr_rsp_in_valid;
-    assign arr_rsp_in_if.data  = arsp;
-    assign arr_rsp_in_if.dst   = '0;
-    assign arr_rsp_in_ready    = arr_rsp_in_if.ready;
-    assign arr_rsp_out_valid   = arr_rsp_out_if.valid;
-    assign arr_rsp_out_if.ready = arr_rsp_out_ready;
-
-    // The packets' tag fields may be narrower than the bench's ports.
-    `UNUSED_VAR (dsm_req_in_tag)
-    `UNUSED_VAR (dsm_rsp_in_tag)
-    `UNUSED_VAR (dreq_out)
-    `UNUSED_VAR (drsp_out)
-    `UNUSED_VAR (dsm_req_out_if.dst)
-    `UNUSED_VAR (dsm_rsp_out_if.dst)
-    `UNUSED_VAR (arr_req_out_if.data)
-    `UNUSED_VAR (arr_req_out_if.dst)
-    `UNUSED_VAR (arr_rsp_out_if.data)
-    `UNUSED_VAR (arr_rsp_out_if.dst)
-
     VX_sm_port #(
         .INSTANCE_ID   ("sm_port"),
         .NUM_SRCS      (NUM_SRCS),
@@ -230,14 +126,6 @@ module VX_sm_port_top import VX_gpu_pkg::*;
         .reset          (reset),
         .src_bus_if     (src_bus_if),
         .mem_bus_if     (mem_bus_if),
-        .dsm_req_in_if  (dsm_req_in_if),
-        .dsm_req_out_if (dsm_req_out_if),
-        .dsm_rsp_in_if  (dsm_rsp_in_if),
-        .dsm_rsp_out_if (dsm_rsp_out_if),
-        .arr_req_in_if  (arr_req_in_if),
-        .arr_req_out_if (arr_req_out_if),
-        .arr_rsp_in_if  (arr_rsp_in_if),
-        .arr_rsp_out_if (arr_rsp_out_if),
         `UNUSED_PIN (tma_acc_valid),
         `UNUSED_PIN (tma_acc_amo),
         `UNUSED_PIN (tma_acc_tag),

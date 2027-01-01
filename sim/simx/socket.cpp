@@ -42,6 +42,7 @@
 #include "dlmem/dlmem_egress.h"
 #include "dlmem/dlmem_ingress.h"
 #include "sm_port.h"
+#include "sm2sm_port.h"
 
 using namespace vortex;
 
@@ -164,10 +165,68 @@ public:
     }
 #endif
 
+    // Each SM's port to the network between the SMs. A packet's producer ticks
+    // before the object that takes it, so a place in a two-entry buffer shows the
+    // cycle after; the ingress and the TMA engine, whose registers are refilled in
+    // the cycle they empty, tick on the other side. All tick before the cores, so
+    // a slot their buffers free in a load/store switch or a local memory shows the
+    // cycle after.
+    snprintf(sname, 100, "%s-sm2sm", name.c_str());
+    sm2sm_ = Sm2SmTpc::Create(sname, sm2sm_ref::built());
+    {
+      uint32_t ncc = NUM_SOCKETS * cores_per_socket;
+      for (uint32_t i = 0; i < cores_per_socket; ++i) {
+        uint32_t core_id = simobject_->id() * cores_per_socket + i;
+        DlmemEgress::Config cfg;
+        cfg.core_id       = core_id % ncc;
+        cfg.ncc           = ncc;
+        cfg.lmem_log      = VX_CFG_LMEM_LOG_SIZE;
+        cfg.dlmem_base    = VX_MEM_DLMEM_BASE_ADDR;
+        cfg.num_blocks    = VX_CFG_NUM_LSU_BLOCKS;
+        cfg.num_lanes     = VX_CFG_NUM_LSU_LANES;
+        cfg.pending_size  = VX_CFG_DLMEM_PENDING_SIZE;
+        cfg.lrsc_assert   = true;
+        snprintf(sname, 100, "%s-dlmem_egress%d", name.c_str(), i);
+        dlmem_egress_.push_back(DlmemEgress::Create(sname, cfg));
+      }
+      const auto net = sm2sm_ref::built();
+      for (uint32_t i = 0; i < cores_per_socket; ++i) {
+        snprintf(sname, 100, "%s-sm2sm_rx%d", name.c_str(), i);
+        auto rx = LinkRx<Sm2SmPkt>::Create(sname, net.to_sm());
+        DlmemIngress::Config cfg;
+        cfg.num_slots = DLMEM_INGRESS_SLOTS;
+        cfg.num_sms   = NUM_SOCKETS * cores_per_socket;
+        cfg.lmem_base = VX_MEM_LMEM_BASE_ADDR;
+        snprintf(sname, 100, "%s-dlmem_ingress%d", name.c_str(), i);
+        auto ingress = DlmemIngress::Create(sname, cfg);
+        snprintf(sname, 100, "%s-sm2sm_recv%d", name.c_str(), i);
+        auto recv = Sm2SmRecv::Create(sname, net.to_sm());
+        snprintf(sname, 100, "%s-sm2sm_send%d", name.c_str(), i);
+        auto send = Sm2SmSend::Create(sname);
+        snprintf(sname, 100, "%s-sm2sm_tx%d", name.c_str(), i);
+        auto tx = LinkTx<Sm2SmPkt>::Create(sname, net.to_net());
+
+        dlmem_egress_.at(i)->NetReqOut.bind(&send->ReqIn.at(Sm2SmSend::CORE));
+        ingress->NetRspOut.bind(&send->RspIn);
+        recv->ReqOut.bind(&ingress->NetReqIn);
+        recv->RspOut.bind(&dlmem_egress_.at(i)->NetRspIn);
+        send->join(*tx);
+        for (uint32_t c = 0; c < sm2sm_ref::CLASSES; ++c) {
+          rx->Out.at(c).bind(&recv->In.at(c));
+        }
+        sm2sm_->Dn.join(*tx, *rx, i);
+
+        dlmem_ingress_.push_back(ingress);
+        sm2sm_send_.push_back(send);
+      }
+    }
+
 #ifdef VX_CFG_EXT_DXA_ENABLE
     // ── Socket-resident DXA engine ──────────────────────────────────────
     snprintf(sname, 100, "%s-dxa-core", name.c_str());
     dxa_core_ = DxaCore::Create(sname, simobject_);
+    for (uint32_t i = 0; i < cores_per_socket; ++i)
+      dxa_core_->row_out.at(i).bind(&sm2sm_send_.at(i)->ReqIn.at(Sm2SmSend::ENGINE));
 #endif
 
   #ifndef VX_CFG_NOC_XBAR_ENABLE
@@ -195,12 +254,13 @@ public:
     };
   #endif
 
-    // One port per SM (VX_sm_port) for its L1's and its TMA engine's line
-    // requests and its SM-to-SM packets. Instruction fetch and the texture
-    // caches are not L1TEX traffic: they join SM 0's memory port. With the
-    // crossbars it carries the SM-to-SM packets alone.
+    // Without the crossbars, one port per SM (VX_sm_port) for its L1's and its
+    // TMA engine's line requests; with them, each SM's port is in its CPC.
+    // Instruction fetch and the texture caches are not L1TEX traffic: they join
+    // SM 0's memory port.
     static_assert(VX_CFG_ICACHE_MEM_PORTS == 1, "the H100 SM path has one instruction-cache memory port");
     static_assert(VX_CFG_L1_MEM_PORTS == VX_CFG_SOCKET_SIZE, "the H100 SM path has one memory port per SM");
+  #ifndef VX_CFG_NOC_XBAR_ENABLE
     {
       SmPort::Config pcfg;
       pcfg.num_srcs      = 1 + VX_CFG_EXT_DXA_ENABLED;
@@ -213,12 +273,11 @@ public:
   #ifdef VX_CFG_EXT_DXA_ENABLE
     // Each SM's copy engine has its own way to its SM's port.
     for (uint32_t i = 0; i < cores_per_socket; ++i) {
-    #ifndef VX_CFG_NOC_XBAR_ENABLE
       dxa_core_->gmem_req_out.at(i).bind(&sm_ports_.at(i)->SrcReqIn.at(SmPort::SRC_TMA));
       sm_ports_.at(i)->SrcRspOut.at(SmPort::SRC_TMA).bind(&dxa_core_->gmem_rsp_in.at(i));
       sm_ports_.at(i)->TmaAccOut.bind(&dxa_core_->gmem_acc_in.at(i));
-    #endif
     }
+  #endif
   #endif
   #ifdef VX_CFG_NOC_XBAR_ENABLE
     {
@@ -259,52 +318,6 @@ public:
       }
     }
   #endif
-
-    // The DLMEM endpoints and switches tick in the order their models need:
-    // each egress before the request switch it feeds, each ingress after it
-    // and before the response switch. All tick before the cores, so a slot their
-    // buffers free in a load/store switch or a local memory shows the cycle after.
-    {
-      uint32_t ncc = NUM_SOCKETS * cores_per_socket;
-      uint32_t socket_idx = simobject_->id() % NUM_SOCKETS;
-      for (uint32_t i = 0; i < cores_per_socket; ++i) {
-        uint32_t core_id = simobject_->id() * cores_per_socket + i;
-        DlmemEgress::Config cfg;
-        cfg.core_id       = core_id % ncc;
-        cfg.ncc           = ncc;
-        cfg.lmem_log      = VX_CFG_LMEM_LOG_SIZE;
-        cfg.dlmem_base    = VX_MEM_DLMEM_BASE_ADDR;
-        cfg.num_blocks    = VX_CFG_NUM_LSU_BLOCKS;
-        cfg.num_lanes     = VX_CFG_NUM_LSU_LANES;
-        cfg.store_credits = DLMEM_STORE_LANE_CREDITS;
-        cfg.pending_size  = VX_CFG_DLMEM_PENDING_SIZE;
-        cfg.lrsc_assert   = true;
-        snprintf(sname, 100, "%s-dlmem_egress%d", name.c_str(), i);
-        dlmem_egress_.push_back(DlmemEgress::Create(sname, cfg));
-      }
-      snprintf(sname, 100, "%s-dlmem_req_switch", name.c_str());
-      dlmem_req_switch_ = Socket::DlmemReqSwitch::Create(sname, socket_idx, cores_per_socket, NUM_SOCKETS);
-      for (uint32_t i = 0; i < cores_per_socket; ++i) {
-        DlmemIngress::Config cfg;
-        cfg.num_slots = DLMEM_INGRESS_SLOTS;
-        cfg.lmem_base = VX_MEM_LMEM_BASE_ADDR;
-        snprintf(sname, 100, "%s-dlmem_ingress%d", name.c_str(), i);
-        dlmem_ingress_.push_back(DlmemIngress::Create(sname, cfg));
-      }
-      snprintf(sname, 100, "%s-dlmem_rsp_switch", name.c_str());
-      dlmem_rsp_switch_ = Socket::DlmemRspSwitch::Create(sname, socket_idx, cores_per_socket, NUM_SOCKETS);
-      for (uint32_t i = 0; i < cores_per_socket; ++i) {
-        auto& port = sm_ports_.at(i);
-        dlmem_egress_.at(i)->NetReqOut.bind(&port->DsmReqIn);
-        port->DsmReqOut.bind(&dlmem_req_switch_->CoreIn.at(i));
-        dlmem_req_switch_->CoreOut.at(i).bind(&port->ArrReqIn);
-        port->ArrReqOut.bind(&dlmem_ingress_.at(i)->NetReqIn);
-        dlmem_ingress_.at(i)->NetRspOut.bind(&port->DsmRspIn);
-        port->DsmRspOut.bind(&dlmem_rsp_switch_->CoreIn.at(i));
-        dlmem_rsp_switch_->CoreOut.at(i).bind(&port->ArrRspIn);
-        port->ArrRspOut.bind(&dlmem_egress_.at(i)->NetRspIn);
-      }
-    }
 
     // create cores
     for (uint32_t i = 0; i < cores_per_socket; ++i) {
@@ -355,7 +368,10 @@ public:
         core->lmem_switch(b)->ReqOutRemote.bind(&egress->ReqIn.at(b));
         egress->RspOut.at(b).bind(&core->lmem_switch(b)->RspInRemote);
       }
-      egress->AckOut.bind(&core->dlmem_ack_in());
+      egress->SentOut.bind(&core->dlmem_sent_in());
+      egress->CountOut.bind(&core->dlmem_release()->SentIn);
+      egress->AckOut.bind(&core->dlmem_release()->AckIn);
+      egress->set_phase_query([rel = core->dlmem_release().get()]() { return rel->phase(); });
       egress->DoneOut.bind(&core->dlmem_done_in());
       ingress->LmemReqOut.bind(&core->local_mem()->Inputs.at(Core::LMEM_INGRESS_PORT));
       core->local_mem()->Outputs.at(Core::LMEM_INGRESS_PORT).bind(&ingress->LmemRspIn);
@@ -413,11 +429,7 @@ public:
       }
       dxa_core_->compl_release_out.at(c).bind(&core->dxa_compl()->ReleaseIn);
     }
-    // Copies into a block on another core of the cluster: each engine's row
-    // egress feeds the DLMEM request switch, and each core's ingress writes a
-    // peer's DXA words through a DMA port of its local memory.
     for (uint32_t c = 0; c < cores_per_socket; ++c) {
-      dxa_core_->row_out.at(c).bind(&dlmem_req_switch_->DxaIn.at(c));
       Core* core = cores_.at(c).get();
       // A bulk copy's source rows answer on the DXA ports.
       for (uint32_t p = 0; p < DxaCore::LMEM_PORTS_PER_CORE; ++p) {
@@ -425,7 +437,9 @@ public:
             &dxa_core_->lmem_rsp_in.at(c * DxaCore::LMEM_PORTS_PER_CORE + p));
       }
       auto& ingress = dlmem_ingress_.at(c);
-      ingress->LmemDmaOut.bind(&core->local_mem()->Inputs.at(Core::LMEM_DXA_ROW_PORT));
+      for (uint32_t p = 0; p < DlmemIngress::DMA_BLOCKS; ++p) {
+        ingress->LmemDmaOut.at(p).bind(&core->local_mem()->Inputs.at(Core::LMEM_DXA_ROW_PORT + p));
+      }
       core->scheduler().cta_dispatcher()->DxaSlotOut.at(2).bind(&ingress->SlotIn);
       // The progress of the core's bulk_group operations.
       dxa_core_->BgComplOut.at(c).bind(&core->BgComplIn);
@@ -438,7 +452,7 @@ public:
       if (core->running())
         return true;
     }
-    // Credits, pending entries and slots hold no channel packet while they wait.
+    // Pending entries, slots and store counts hold no channel packet while they wait.
     for (auto& egress : dlmem_egress_) {
       if (!egress->empty())
         return true;
@@ -451,7 +465,11 @@ public:
       if (!port->empty())
         return true;
     }
-    return false;
+    for (auto& send : sm2sm_send_) {
+      if (!send->idle())
+        return true;
+    }
+    return !sm2sm_->idle();
   }
 
   int get_exitcode() const {
@@ -556,12 +574,10 @@ public:
   RtuCore::Ptr& rtu_core() { return rtu_core_; }
 #endif
 
+  const Sm2SmTpc::Ptr& sm2sm() const { return sm2sm_; }
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   const Socket::L2Sources& l2_sources(uint32_t sm) const { return l2_sources_.at(sm); }
 #endif
-
-  Socket::DlmemReqSwitch* dlmem_req_switch() const { return dlmem_req_switch_.get(); }
-  Socket::DlmemRspSwitch* dlmem_rsp_switch() const { return dlmem_rsp_switch_.get(); }
 
 private:
   Socket*                 simobject_;
@@ -584,8 +600,8 @@ private:
 #endif
   std::vector<DlmemEgress::Ptr>  dlmem_egress_;
   std::vector<DlmemIngress::Ptr> dlmem_ingress_;
-  Socket::DlmemReqSwitch::Ptr    dlmem_req_switch_;
-  Socket::DlmemRspSwitch::Ptr    dlmem_rsp_switch_;
+  Sm2SmTpc::Ptr                  sm2sm_;
+  std::vector<Sm2SmSend::Ptr>    sm2sm_send_;
   std::vector<SmPort::Ptr>       sm_ports_;
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   MemArbiter::Ptr                shared_arb_;    // the caches that the SMs share
@@ -682,16 +698,12 @@ RtuCore::Ptr& Socket::rtu_core() {
 }
 #endif
 
+const Sm2SmTpc::Ptr& Socket::sm2sm() const {
+  return impl_->sm2sm();
+}
+
 #ifdef VX_CFG_NOC_XBAR_ENABLE
 const Socket::L2Sources& Socket::l2_sources(uint32_t sm) const {
   return impl_->l2_sources(sm);
 }
 #endif
-
-Socket::DlmemReqSwitch* Socket::dlmem_req_switch() const {
-  return impl_->dlmem_req_switch();
-}
-
-Socket::DlmemRspSwitch* Socket::dlmem_rsp_switch() const {
-  return impl_->dlmem_rsp_switch();
-}

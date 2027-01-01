@@ -3,62 +3,45 @@ include $(ROOT_DIR)/config.mk
 
 PROJECT := dlmem_ep
 
-SIMX_DIR := $(ROOT_DIR)/sim/simx
+# SimX twin of the endpoint bench (hw/unittest/dlmem_ep): the same stimulus and
+# options against the models in sim/simx, for the shape and network CONFIGS
+# describes. CONFIGS is not a make dependency, so clean before changing it.
+SRC_DIR  := $(VORTEX_HOME)/tests/unittest/$(PROJECT)
+RTL_DIR  := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
+SIMX_SRC := $(VORTEX_HOME)/sim/simx
 
-# The endpoints carry AMOs, mbarrier ops among them: always build with them on,
-# also under a command-line CONFIGS
-# (a DXA build adds the row flits of remote copies, --mode=rows*).
-override CONFIGS := $(if $(findstring -DVX_CFG_EXT_A_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_A_ENABLE)
+# The endpoints carry AMOs, mbarrier ops among them: always build with them on.
+ifeq ($(filter -DVX_CFG_EXT_A_ENABLE,$(CONFIGS)),)
+override CONFIGS += -DVX_CFG_EXT_A_ENABLE
+endif
+# A remote access needs a second core: without a shape, build one 2-core socket.
+ifeq ($(filter -DVX_CFG_NUM_CORES=% -DVX_CFG_SOCKET_SIZE=% -DVX_CFG_SMS_PER_TPC=%,$(CONFIGS)),)
+override CONFIGS += -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2
+endif
 
-# The RTL bench's shapes (sockets x socket size x LSU blocks x LSU lanes). Each
-# builds into its own SimX output directory, so the shapes never share objects
-# with each other or with the simulator build. Multi-socket shapes also build
-# with worker threads (SIMX_MT), whose run must match the serial one.
-SHAPE_s121x32  := -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32
-SHAPE_s142x16  := -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=4 -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=16
-SHAPE_s211x32  := -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=32
-SHAPE_s222x32  := -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 -DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=32
-SHAPE_s411x16  := -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_LSU_LANES=16
-SHAPE_s421x32  := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32
-SHAPE_s221x32z := -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32 -DVX_CFG_EXT_ZACAS_ENABLE
-# PTX atomics: 5-bit op codes on the packets
-SHAPE_s221x32f := -DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32 -DVX_CFG_EXT_ZACAS_ENABLE -DVX_CFG_EXT_FPAMO_ENABLE
+SRCS := $(SRC_DIR)/main.cpp
+SRCS += $(addprefix $(SIMX_SRC)/dlmem/,dlmem_egress.cpp dlmem_ingress.cpp dlmem_wtrack.cpp)
 
-SHAPES    ?= s121x32 s142x16 s211x32 s222x32 s411x16 s421x32 s221x32z s221x32f
-MT_SHAPES := $(filter s211x32 s222x32 s411x16 s421x32 s221x32z s221x32f,$(SHAPES))
-MT        ?= 4
-BUILDS    := $(SHAPES) $(addsuffix _mt,$(MT_SHAPES))
+DEPS := $(SRCS) $(SRC_DIR)/dlmem_ep_bench.h $(wildcard $(RTL_DIR)/*.h)
+DEPS += $(wildcard $(SIMX_SRC)/*.h $(SIMX_SRC)/dlmem/*.h $(SIMX_SRC)/mem/*.h $(SW_COMMON_DIR)/*.h)
 
-cfg_of = $(CONFIGS) $(SHAPE_$(patsubst %_mt,%,$(1))) $(if $(filter %_mt,$(1)),-DSIMX_MT=$(MT))
+CXXFLAGS := -std=c++17 -Wall -Wextra -Wfatal-errors -Werror -Wno-maybe-uninitialized -O2
+CXXFLAGS += -I$(SRC_DIR) -I$(RTL_DIR)
+CXXFLAGS += $(addprefix -I$(SIMX_SRC),/ /mem /dxa /kmu /tex /om /raster /rtu /amo)
+CXXFLAGS += -I$(SIM_COMMON_DIR) -I$(SW_COMMON_DIR) -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(THIRD_PARTY_DIR)
+CXXFLAGS += -I$(THIRD_PARTY_DIR)/softfloat/source/include
+CXXFLAGS += -DVX_CFG_XLEN=$(XLEN) -DVX_CFG_XLEN_$(XLEN) $(CONFIGS)
+LDFLAGS  := $(THIRD_PARTY_DIR)/softfloat/build/Linux-x86_64-GCC/softfloat.a
 
 .PHONY: all run clean
 
-all:
-	$(foreach b,$(BUILDS),$(MAKE) -C $(SIMX_DIR) DESTDIR=$(CURDIR)/simx_$(b) $(CURDIR)/simx_$(b)/dlmem_ep_test CONFIGS="$(call cfg_of,$(b))" &&) true
+all: $(PROJECT)
 
-# With the assert on, a remote LR/SC must abort, as it does in the core. Every
-# build also runs random st.async / red.async lanes (mbarriers are always on).
-LRSC_BUILD := simx_$(firstword $(SHAPES))
+$(PROJECT): $(DEPS)
+	$(CXX) $(CXXFLAGS) $(SRCS) $(LDFLAGS) -o $@
 
-# Without DXA in CONFIGS, run also adds a DXA build per ROWS_SHAPES for the
-# row flits of remote copies: the fixed schedule, random copies under stalls,
-# and a flit into a free CTA slot, which must stop the run.
-ROWS_SHAPES ?= s211x32 s222x32
-ROWS_RUN := $(if $(findstring -DVX_CFG_EXT_DXA_ENABLE,$(CONFIGS)),,$(ROWS_SHAPES))
-ROWS_BUILD := simx_rows_$(firstword $(ROWS_SHAPES))
-rows_cfg = $(CONFIGS) -DVX_CFG_EXT_DXA_ENABLE $(SHAPE_$(1))
-
-run:
-	$(foreach b,$(BUILDS),$(MAKE) -C $(SIMX_DIR) DESTDIR=$(CURDIR)/simx_$(b) test-dlmem-ep CONFIGS="$(call cfg_of,$(b))" DLMEM_EP_OPTS="$(OPTS)" &&) true
-	! $(CURDIR)/$(LRSC_BUILD)/dlmem_ep_test --mode=lrsc --lrsc-assert > $(LRSC_BUILD)/lrsc_assert.log 2>&1
-	grep -q "remote LR/SC is not supported" $(LRSC_BUILD)/lrsc_assert.log
-	$(foreach b,$(BUILDS),$(CURDIR)/simx_$(b)/dlmem_ep_test --mode=async-random &&) true
-ifneq ($(ROWS_RUN),)
-	$(foreach s,$(ROWS_RUN),$(MAKE) -C $(SIMX_DIR) DESTDIR=$(CURDIR)/simx_rows_$(s) test-dlmem-ep CONFIGS="$(call rows_cfg,$(s))" DLMEM_EP_OPTS="--mode=rows" && \
-		$(MAKE) -C $(SIMX_DIR) DESTDIR=$(CURDIR)/simx_rows_$(s) test-dlmem-ep CONFIGS="$(call rows_cfg,$(s))" DLMEM_EP_OPTS="--mode=rows-random" &&) true
-	! $(CURDIR)/$(ROWS_BUILD)/dlmem_ep_test --mode=rows-retired > $(ROWS_BUILD)/rows_retired.log 2>&1
-	grep -q "DXA write into a retired CTA slot" $(ROWS_BUILD)/rows_retired.log
-endif
+run: $(PROJECT)
+	./$(PROJECT) $(OPTS)
 
 clean:
-	rm -rf simx_*
+	rm -rf $(PROJECT) *.csv *.log

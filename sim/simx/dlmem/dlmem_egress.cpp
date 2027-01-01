@@ -24,17 +24,18 @@ DlmemEgress::DlmemEgress(const SimContext& ctx, const char* name, const Config& 
   , RspOut(config.num_blocks, this)
   , NetReqOut(this)
   , NetRspIn(this)
+  , SentOut(this)
+  , CountOut(this)
   , AckOut(this)
   , DoneOut(this)
   , config_(config)
   , entries_(config.pending_size)
-  , credits_(config.store_credits)
   , locked_(false)
   , lock_block_(0)
   , rem_mask_(config.num_lanes)
   , rr_last_(config.num_blocks - 1) {
   __assert(config.num_blocks != 0 && config.num_lanes != 0, "empty egress");
-  __assert(config.store_credits != 0 && config.pending_size != 0, "egress without credits or entries");
+  __assert(config.pending_size != 0, "egress without entries");
   __assert(config.core_id < config.ncc, "egress core outside its cluster");
 }
 
@@ -42,7 +43,6 @@ void DlmemEgress::on_reset() {
   for (auto& e : entries_) {
     e = Entry();
   }
-  credits_ = config_.store_credits;
   locked_ = false;
   lock_block_ = 0;
   rem_mask_.reset();
@@ -59,10 +59,10 @@ uint32_t DlmemEgress::pending() const {
 }
 
 bool DlmemEgress::empty() const {
-  if (locked_ || credits_ != config_.store_credits || this->pending() != 0) {
+  if (locked_ || this->pending() != 0) {
     return false;
   }
-  if (NetReqOut.size() != 0 || AckOut.size() != 0 || DoneOut.size() != 0) {
+  if (NetReqOut.size() != 0 || SentOut.size() != 0 || AckOut.size() != 0 || DoneOut.size() != 0) {
     return false;
   }
   for (auto& out : RspOut) {
@@ -75,8 +75,8 @@ bool DlmemEgress::empty() const {
 
 void DlmemEgress::on_tick() {
   // Every stage reads the state registered at the start of the cycle: an entry
-  // delivered now is reusable next cycle, and data or a credit returned now is
-  // visible next cycle.
+  // delivered now is reusable next cycle, and data returned now is visible next
+  // cycle.
   std::vector<uint32_t> freed;
   this->deliver(freed);
   this->issue();
@@ -171,7 +171,7 @@ void DlmemEgress::issue() {
   // An async lane into a block of this core loops back through the network.
   const bool is_async = req.flags.async;
   __assert(dst < config_.ncc && (is_async || dst != config_.core_id), "egress: remote lane targets itself");
-  // A red.async returns nothing: it holds a store credit until its ack.
+  // A red.async returns nothing.
   bool is_st = (req.op == MemOp::ST) || is_async;
   bool is_lr = (req.op == MemOp::AMO_LR);
   bool is_sc = (req.op == MemOp::AMO_SC);
@@ -187,13 +187,11 @@ void DlmemEgress::issue() {
     if (e < 0) {
       return;
     }
-  } else if (credits_ == 0) {
-    return;
   }
   if (!is_sc && NetReqOut.full()) {
     return;
   }
-  // An SC yields to an arriving response so that an ack and a done never coincide.
+  // An SC yields to an arriving response: one access is done per cycle.
   if (is_sc && !NetRspIn.empty()) {
     return;
   }
@@ -242,8 +240,14 @@ void DlmemEgress::issue() {
       pkt.mbar_addr  = req.amo_cmp.at(l);
     }
     if (is_st) {
-      pkt.tag = req.wid;
-      --credits_;
+      // A store is acknowledged in a count of its phase, unless its mbarrier
+      // tells that it was performed.
+      pkt.tag = (is_async || !phase_) ? 0 : phase_();
+      if (!is_async) {
+        // Counted in the cycle that reads the phase.
+        SentOut.send(req.wid, 0);
+        CountOut.send(req.wid, 0);
+      }
     } else {
       pkt.tag = e;
       auto& ent = entries_.at(e);
@@ -268,7 +272,7 @@ void DlmemEgress::issue() {
   }
 }
 
-// The response sink never refuses: every response owns an entry or a credit.
+// The response sink never refuses: data owns an entry, a count needs none.
 void DlmemEgress::sink() {
   if (NetRspIn.empty()) {
     return;
@@ -276,12 +280,7 @@ void DlmemEgress::sink() {
   auto& rsp = NetRspIn.peek();
   __assert(rsp.dst == config_.core_id, "egress: response for another core");
   if (rsp.ack) {
-    __assert(credits_ < config_.store_credits, "egress: store credit overflow");
-    ++credits_;
-    // The tracker never counted an async access.
-    if (!rsp.mbar) {
-      AckOut.send(rsp.tag, 1);
-    }
+    AckOut.send(DsmAck{rsp.tag, rsp.count}, 1);
   } else {
     __assert(rsp.tag < entries_.size(), "egress: response tag out of range");
     auto& e = entries_.at(rsp.tag);

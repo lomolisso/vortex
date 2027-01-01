@@ -186,6 +186,15 @@ module VX_wctl_unit import VX_gpu_pkg::*; #(
 
     // Send scheduler request
 
+    // Barriers, wsync and thread-mask changes waited at issue for the warp's older
+    // instructions. An exit, or a barrier across SMs, which only the register value
+    // tells, waits here until the warp's stores into other SMs are performed too.
+    wire is_exit = is_tmc && execute_if.data.header.eop && (rs1_data[`VX_CFG_NUM_THREADS-1:0] == '0);
+    wire is_gbar = is_bar && execute_if.data.header.eop && rs1_data[31] && ~is_cbar;
+    wire stores_wait = execute_if.valid && (is_exit || is_gbar)
+                    && !warp_ctl_if.stores_done[execute_if.data.header.wid];
+    assign warp_ctl_if.stores_wait = stores_wait;
+
     wire execute_fire = execute_if.valid && execute_if.ready;
     assign wctl_valid = execute_fire && execute_if.data.header.eop;
 
@@ -243,14 +252,14 @@ module VX_wctl_unit import VX_gpu_pkg::*; #(
     ) rsp_buf (
         .clk       (clk),
         .reset     (reset),
-        .valid_in  (execute_if.valid),
+        .valid_in  (execute_if.valid && !stores_wait),
         .ready_in  (rsp_buf_ready),
         .data_in   ({execute_if.data.header, warp_ctl_if.dvstack_ptr, warp_ctl_if.bar_phase, bar_rsp_valid}),
         .data_out  ({result_if.data.header,  dvstack_ptr_r,           bar_phase_r,           bar_rsp_valid_r}),
         .valid_out (result_if.valid),
         .ready_out (result_if.ready)
     );
-    assign execute_if.ready = rsp_buf_ready;
+    assign execute_if.ready = rsp_buf_ready && !stores_wait;
 
     // Result data
     for (genvar i = 0; i < NUM_LANES; ++i) begin : g_result_if

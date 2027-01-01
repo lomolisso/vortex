@@ -43,7 +43,7 @@ public:
     uint32_t cpa_ports = 0;    // ports [num_reqs, num_reqs + cpa_ports): the cp.async writers, arbitrated apart
 #ifdef VX_CFG_EXT_DXA_ENABLE
     uint32_t dxa_compl_port = 0; // the DXA completion unit's complete_tx requests
-    uint32_t dxa_row_port = 0;   // a peer's DXA words from the DLMEM ingress: the last DMA port
+    uint32_t dxa_row_port = 0;   // ports [dxa_row_port, num_reqs): the blocks of a peer's line from the DLMEM ingress
 #endif
   };
 

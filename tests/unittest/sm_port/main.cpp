@@ -35,7 +35,6 @@ using namespace sm_port_cases;
 
 constexpr uint32_t BLOCK = VX_CFG_MEM_BLOCK_SIZE;
 constexpr uint32_t NSRC  = 2;
-constexpr bool DLMEM = true;
 
 static_assert(LINE % BLOCK == 0, "an SM port line is whole memory blocks");
 
@@ -44,9 +43,8 @@ public:
   Twin() : cfg_(knob_cfg()) {}
 
   int run() {
-    std::printf("sm_port (SimX): egress %u B/cycle, flit %u B, line %u B%s\n", cfg_.egress_bytes, cfg_.flit_bytes, LINE,
-                DLMEM ? ", DLMEM" : "");
-    for (const auto& s : scenarios(DLMEM)) {
+    std::printf("sm_port (SimX): egress %u B/cycle, flit %u B, line %u B\n", cfg_.egress_bytes, cfg_.flit_bytes, LINE);
+    for (const auto& s : scenarios()) {
       auto r = this->scenario(s);
       for (const auto& e : expectations(s, r, cfg_, BLOCK))
         this->expect(e.what, e.got, e.exp, e.tol_rel, e.tol_abs);
@@ -94,8 +92,6 @@ private:
     platform.reset();
     Rates r;
     std::deque<std::pair<uint64_t, MemRsp>> mem_rsp;
-    std::deque<uint32_t> served;
-    uint32_t rsp_tag = 0;
     uint32_t tag = 1;
     uint64_t last_uuid = 0;
     size_t next[NSRC] = {};
@@ -111,29 +107,6 @@ private:
       while (!mem_rsp.empty() && mem_rsp.front().first <= c && !port->MemRspIn.full()) {
         port->MemRspIn.send(mem_rsp.front().second, 0);
         mem_rsp.pop_front();
-      }
-      if (s.dsm_req && port->DsmReqIn.empty()) {
-        DlmemReqPkt p;
-        p.tag = tag & 0xff;
-        port->DsmReqIn.send(p, 0);
-      }
-      // Each reply answers an arriving request this SM served.
-      if (s.dsm_rsp && port->ArrReqIn.empty()) {
-        DlmemReqPkt p;
-        p.src = 0;
-        p.tag = ++rsp_tag;
-        port->ArrReqIn.send(p, 0);
-      }
-      if (s.dsm_rsp && port->DsmRspIn.empty() && !served.empty()) {
-        DlmemRspPkt p;
-        p.dst = 0;
-        p.tag = served.front();
-        port->DsmRspIn.send(p, 0);
-        served.pop_front();
-      }
-      if (s.arr_req && port->ArrReqIn.empty()) {
-        DlmemReqPkt p;
-        port->ArrReqIn.send(p, 0);
       }
       platform.tick();
       while (!port->MemReqOut.empty()) {
@@ -161,23 +134,8 @@ private:
           port->SrcRspOut.at(i).pop();
         }
       }
-      while (!port->DsmReqOut.empty()) {
-        if (win) r.dsm_req += 1;
-        port->DsmReqOut.pop();
-      }
-      while (!port->DsmRspOut.empty()) {
-        if (win) r.dsm_rsp += 1;
-        port->DsmRspOut.pop();
-      }
-      while (!port->ArrReqOut.empty()) {
-        if (s.dsm_rsp)
-          served.push_back(port->ArrReqOut.peek().tag);
-        else if (win)
-          r.arr_msgs += 1;
-        port->ArrReqOut.pop();
-      }
     }
-    for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.dsm_req, &r.dsm_rsp, &r.fill_sectors, &r.arr_msgs})
+    for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.fill_sectors})
       *v /= WINDOW;
     return r;
   }

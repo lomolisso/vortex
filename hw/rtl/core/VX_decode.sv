@@ -276,10 +276,6 @@ module VX_decode import
         op_args.lsu.amo_valid = 1'b0;
     `endif
         op_args.lsu.is_async = 1'b0;
-    `ifdef VX_CFG_EXT_DXA_ENABLE
-        // A full fence with amo_aq set is a global proxy fence.
-        op_args.lsu.amo_aq = 1'b0;
-    `endif
     `ifdef VX_CFG_EXT_OM_ENABLE
         // Same reason: op_args defaults to 'x, and a stale export_mask makes
         // VX_gfx_uops expand an ORDINARY store into an aperture record --
@@ -422,12 +418,15 @@ module VX_decode import
                 `USED_IREG (rs2);
             end
             INST_FENCE: begin
+                // A full fence holds its warp until it is answered: what follows
+                // may leave the SM by another way than the LSU (a bulk copy).
                 ex_type = EX_LSU;
                 op_type = INST_LSU_FENCE;
                 op_args.lsu.is_store = 0;
                 op_args.lsu.is_float = 0;
                 op_args.lsu.pack     = 0;
                 op_args.lsu.offset   = 0;
+                is_wstall = 1;
             end
         `ifdef VX_CFG_EXT_A_ENABLE
             INST_AMO: begin
@@ -494,6 +493,7 @@ module VX_decode import
                     op_args.lsu.is_float = 0;
                     op_args.lsu.pack     = 0;
                     op_args.lsu.offset   = 0;
+                    is_wstall = 1;
                 end
             `ifdef VX_CFG_EXT_DXA_ENABLE
                 if (funct7 == 7'd1 && funct3 == 3'd7) begin
@@ -502,14 +502,13 @@ module VX_decode import
                     // The rs1 field selects the state space: x0 shared memory only;
                     // x1 (global) and x2 (all) also take the full fence's path, which
                     // drains the warp's global stores below the dcache and walks the
-                    // dcache, and amo_aq marks it for the unlock at its retire.
+                    // dcache.
                     ex_type = EX_LSU;
                     op_type = (rs1 == 5'd0) ? INST_LSU_PFENCE : INST_LSU_FENCE;
                     op_args.lsu.is_store = 0;
                     op_args.lsu.is_float = 0;
                     op_args.lsu.pack     = 0;
                     op_args.lsu.offset   = 0;
-                    op_args.lsu.amo_aq   = (rs1 != 5'd0);
                     is_wstall = 1;
                 end
             `endif

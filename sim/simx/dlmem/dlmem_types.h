@@ -13,19 +13,19 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <memory>
 #include "types.h"
+#include "mem/sm2sm.h"
+#include "packet_ref.h"
 
 namespace vortex {
 
 // VX_dlmem_pkg's endpoint sizes.
 constexpr uint32_t DLMEM_INGRESS_SLOTS = VX_CFG_DLMEM_INGRESS_SLOTS;
-// The remote-store window in lanes: a credit per LSU word of every line it holds.
-constexpr uint32_t DLMEM_STORE_LANE_CREDITS = VX_CFG_DLMEM_STORE_CREDITS * (VX_CFG_N5_LINE_BYTES / (VX_CFG_XLEN / 8));
-constexpr uint32_t DLMEM_WT_MAX = DLMEM_STORE_LANE_CREDITS + VX_CFG_DLMEM_PENDING_SIZE
-                                + (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * VX_CFG_NUM_LSU_LANES;
+constexpr uint32_t DLMEM_WT_MAX = VX_CFG_DLMEM_PENDING_SIZE + (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * VX_CFG_NUM_LSU_LANES;
 
 constexpr uint32_t dlmem_clog2(uint64_t x) {
   uint32_t n = 0;
@@ -52,10 +52,14 @@ constexpr uint32_t DLMEM_LACC_MAX = (VX_CFG_LSU_QUEUE_IN_SIZE + 3) * VX_CFG_NUM_
 // The local-access tracker's largest count, 2^DLMEM_LACC_W - 1.
 constexpr uint32_t DLMEM_LACC_LIMIT = (1u << dlmem_clog2(uint64_t(DLMEM_LACC_MAX) + 1)) - 1;
 
-// Request network packet (VX_dlmem_pkg dlmem_req_pkt_t); the fabric routes it
-// to `dst`, the target core.
-struct DlmemReqPkt {
-  uint32_t dst = 0;
+// Bytes of one 128-B line of shared memory.
+struct DlmemLine {
+  packet_ref::Line     data{};
+  packet_ref::ByteMask mask;
+};
+
+// A request to another SM; the network takes it to `dst`, the target SM.
+struct DlmemReqPkt : public Sm2SmPkt {
   uint32_t src = 0;                    // requesting core, the response's dst
   MemOp    op = MemOp::LD;             // LD, ST or a read-modify-write atomic
   uint64_t lmem_addr = 0;              // byte address in the target's local memory
@@ -64,25 +68,40 @@ struct DlmemReqPkt {
   uint64_t amo_cmp = 0;
   uint32_t hart_id = 0;
   MemFlags flags;
-  uint32_t tag = 0;                    // LD/AMO: source pending index; ST: source warp id
+  uint32_t tag = 0;                    // LD/AMO: source pending index; ST: phase of its release
   uint64_t uuid = 0;                   // trace only; the RTL packet carries none
 #ifdef VX_CFG_EXT_DXA_ENABLE
-  // A posted flit of a peer's DXA copy, VX_dlmem_pkg's op 3 (DLMEM_OP_DXA):
-  // a DATA word write (op ST), or the COMPL that ends the copy
-  // (flags.amo_unsigned, op MBAR_COMPLETE_TX on the mbarrier word). The tag is
-  // the destination slot.
+  // From a peer's TMA engine. The tag
+  // is the destination slot. A copy's writes of one line come as one packet
+  // (op ST, `line` instead of `data`), a reduction's elements one by one.
   bool     dxa = false;
+  std::shared_ptr<const DlmemLine> line;
 #endif
-  // An st.async (op ST) or red.async (op AMO_ADD): once its access has
-  // committed, the ingress applies complete_tx of its bytes to the mbarrier at
-  // mbar_addr, a byte address in the target's local memory, and acks it.
+  // An st.async (op ST), a red.async (op AMO_ADD) or a packet of the engine:
+  // once its access has committed, the ingress applies complete_tx of its bytes
+  // to the mbarrier at mbar_addr, a byte address in the target's local memory.
+  // Nothing else tells of it: no reply and no acknowledgement.
   bool     mbar_valid = false;
   uint64_t mbar_addr = 0;
+
+  // On the links between the SMs. A lane's bytes and what an atomic brings
+  // along share the sector of its address.
+  uint32_t flits() const {
+  #ifdef VX_CFG_EXT_DXA_ENABLE
+    if (line) {
+      auto code = packet_ref::code_bytes(line->mask);
+      return packet_ref::req_len(packet_ref::SM_WR, code.smask, code.bytes, VX_CFG_SM2SM_FLIT_BYTES);
+    }
+  #endif
+    return 1;
+  }
+
+  uint32_t path_key() const { return uint32_t(lmem_addr / packet_ref::LINE_SIZE); }
 
   friend std::ostream& operator<<(std::ostream& os, const DlmemReqPkt& p) {
 #ifdef VX_CFG_EXT_DXA_ENABLE
     if (p.dxa) {
-      os << "dxa-" << (p.flags.amo_unsigned ? "compl" : "data") << ", ";
+      os << "dxa-" << (p.line ? "line" : "elem") << ", ";
     }
 #endif
     os << "src=" << p.src << ", dst=" << p.dst << ", op=" << p.op
@@ -95,18 +114,23 @@ struct DlmemReqPkt {
   }
 };
 
-// Response network packet (dlmem_rsp_pkt_t); `dst` is the requesting core.
-struct DlmemRspPkt {
-  uint32_t dst = 0;
-  bool     ack = false;                // store committed; data unused
+// A reply to another SM; `dst` is the requesting SM.
+struct DlmemRspPkt : public Sm2SmPkt {
+  bool     ack = false;                // `count` stores of phase `tag` committed; no data
   uint32_t tag = 0;
+  uint32_t count = 0;
   std::shared_ptr<mem_block_t> data;   // the bank's response block for LD/AMO
   uint64_t uuid = 0;
-  bool     mbar = false;               // the ack of an st.async / red.async
+
+  uint32_t flits() const { return 1; }
+  uint32_t path_key() const { return ack ? (count << 1 | tag) : tag; }   // the header's tag
 
   friend std::ostream& operator<<(std::ostream& os, const DlmemRspPkt& p) {
     os << "dst=" << p.dst << ", " << (p.ack ? "ack" : "data")
-       << ", tag=" << p.tag << " (#" << p.uuid << ")";
+       << ", tag=" << p.tag;
+    if (p.ack)
+      os << ", count=" << p.count;
+    os << " (#" << p.uuid << ")";
     return os;
   }
 };

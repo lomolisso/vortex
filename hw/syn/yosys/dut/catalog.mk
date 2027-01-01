@@ -9,7 +9,7 @@
 # synthesizes, so both gates measure the same modules and a divergence between
 # them is meaningful rather than an artefact of two DUT lists.
 
-DUTS := cache core tcu gfx tex raster om rtu dxa vm tensor dlmem cta_gang dlmem_xlate dlmem_ep sm_sram noc_cpc noc_mp sm_l2_port l2_slice part_port vortex
+DUTS := cache core tcu gfx tex raster om rtu dxa vm tensor sm2sm cta_gang dlmem_xlate dlmem_ep sm_sram noc_cpc noc_mp sm_l2_port l2_slice part_port vortex
 
 UNITTEST_DIR ?= $(VORTEX_HOME)/hw/unittest
 
@@ -78,12 +78,10 @@ tensor_CFG := -DVX_CFG_NUM_THREADS=16 -DVX_CFG_NUM_WARPS=16 -DVX_CFG_EXT_TCU_ENA
               -DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 \
               -DVX_CFG_DRAM_CHANNELS=1 -DVX_CFG_L2_ENABLE -DVX_CFG_L2_SIZE=262144
 
-# One cluster's DLMEM network: 4 socket switches of 2 cores plus the cluster
-# crossbar, at the top's default 160-bit (request-sized) packet. DLMEM is RV64
-# only, so synthesize it from an XLEN=64 build tree.
-dlmem_TOP := VX_dlmem_noc_top
-dlmem_INC := -I$(VORTEX_HOME)/hw/rtl/dlmem -I$(UNITTEST_DIR)/dlmem_noc
-dlmem_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
+# One GPC's SM-to-SM network with the SMs' ends of its links.
+sm2sm_TOP := VX_sm2sm_top
+sm2sm_INC := -I$(VORTEX_HOME)/hw/rtl/dlmem -I$(VORTEX_HOME)/hw/rtl/noc -I$(VORTEX_HOME)/hw/rtl/hash -I$(UNITTEST_DIR)/sm2sm
+sm2sm_CFG := -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2
 
 # One hardware cluster's gang admission unit: 4 sockets of 2 cores, 8 warps each.
 cta_gang_TOP := VX_cta_gang_top
@@ -97,10 +95,10 @@ dlmem_xlate_INC := -I$(VORTEX_HOME)/hw/rtl/dlmem -I$(UNITTEST_DIR)/dlmem_xlate
 dlmem_xlate_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \
                    -DVX_CFG_NUM_WARPS=16 -DVX_CFG_LMEM_LOG_SIZE=18
 
-# Every core's network endpoints (egress, ingress, store tracker) of one
-# 8-core cluster, with the request and response networks between them.
+# Every SM's network endpoints (egress, ingress, acknowledgements, releases) of
+# one 8-SM GPC, with the SM-to-SM network between them.
 dlmem_ep_TOP := VX_dlmem_ep_top
-dlmem_ep_INC := -I$(VORTEX_HOME)/hw/rtl/dlmem -I$(UNITTEST_DIR)/dlmem_ep -I$(UNITTEST_DIR)/dlmem_noc
+dlmem_ep_INC := -I$(VORTEX_HOME)/hw/rtl/dlmem -I$(VORTEX_HOME)/hw/rtl/noc -I$(VORTEX_HOME)/hw/rtl/hash -I$(UNITTEST_DIR)/dlmem_ep
 dlmem_ep_CFG := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
 
 # One SM's unified L1 / shared-memory array with the L1 tags, slots and MSHR.

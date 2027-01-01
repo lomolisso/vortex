@@ -7,7 +7,6 @@ RTL_DIR := $(VORTEX_HOME)/hw/rtl
 DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
-NOC_DIR := $(VORTEX_HOME)/hw/unittest/dlmem_noc
 
 # 1 makes a remote LR/SC an assertion failure, as in the core; the random and
 # directed modes run with 0 to cover the defined hardware behaviour. It is not a
@@ -19,7 +18,7 @@ ifeq ($(filter -DVX_CFG_EXT_A_ENABLE,$(CONFIGS)),)
 override CONFIGS += -DVX_CFG_EXT_A_ENABLE
 endif
 # A remote access needs a second core: without a shape, build one 2-core socket.
-ifeq ($(filter -DVX_CFG_NUM_CORES=% -DVX_CFG_SOCKET_SIZE=%,$(CONFIGS)),)
+ifeq ($(filter -DVX_CFG_NUM_CORES=% -DVX_CFG_SOCKET_SIZE=% -DVX_CFG_SMS_PER_TPC=%,$(CONFIGS)),)
 override CONFIGS += -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2
 endif
 
@@ -32,10 +31,11 @@ SRCS := $(SRC_DIR)/main.cpp
 
 DBG_TRACE_FLAGS :=
 
-RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
+RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_sm2sm_pkg.sv
+RTL_PKGS += $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
 RTL_INCLUDE := -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(RTL_DIR) -I$(DPI_DIR) -I$(RTL_DIR)/libs
-RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/hash -I$(RTL_DIR)/mem -I$(RTL_DIR)/dlmem -I$(NOC_DIR) -I$(SRC_DIR)
+RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/mem -I$(RTL_DIR)/dlmem -I$(RTL_DIR)/noc -I$(RTL_DIR)/hash -I$(SRC_DIR)
 
 TOP := VX_dlmem_ep_top
 

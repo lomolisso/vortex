@@ -36,6 +36,11 @@ Cpc::Cpc(const SimContext& ctx, const char* name, uint32_t cpc_id, Cluster* clus
     snprintf(sname, 100, "%s-socket%d", cluster->name().c_str(), i);
     sockets_.at(t) = Socket::Create(sname, socket_id, cluster);
   }
+  snprintf(sname, 100, "%s-sm2sm", name);
+  sm2sm_ = Sm2SmCpc::Create(sname, sm2sm_ref::built());
+  for (uint32_t s = 0; s < sm2sm_->Dn.size(); ++s) {
+    sm2sm_->Dn.join(sockets_.at(s / VX_CFG_SOCKET_SIZE)->sm2sm()->Up, s % VX_CFG_SOCKET_SIZE, s);
+  }
 
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   const auto req = noc_net(true), rsp = noc_net(false);

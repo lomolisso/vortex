@@ -200,8 +200,9 @@ tests:
       "$vl/bin/verilator" --lint-only -Wno-lint -Wno-style -Wno-REDEFMACRO \
         -DVX_CFG_XLEN="$xl" -DVX_CFG_XLEN_"$xl" -DSIMULATION ${CONFIGS:-} \
         -Isw -Ihw -I"$r" -I"$r/libs" -I"$r/interfaces" -I"$r/core" -I"$r/mem" \
-        -I"$r/vm" -I"$r/cache" -I"$r/fpu" -I"$r/dlmem" \
+        -I"$r/vm" -I"$r/cache" -I"$r/fpu" -I"$r/dlmem" -I"$r/noc" \
         "$r/VX_gpu_pkg.sv" "$r/fpu/VX_fpu_pkg.sv" "$r/dlmem/VX_dlmem_pkg.sv" \
+        "$r/noc/VX_noc_pkg.sv" "$r/noc/VX_sm2sm_pkg.sv" \
         "$r/VX_trace_pkg.sv" "$r/Vortex.sv" \
         --top-module Vortex > "$tmp/rtl.log" 2>&1; rtl_rc=$?
       fail=0

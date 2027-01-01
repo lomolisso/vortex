@@ -309,21 +309,26 @@ inline uint32_t sectors_of(uint32_t smask) {
   return std::bitset<SECTORS>(smask).count();
 }
 
-// Flits of a request on a 32-byte lane.
-inline uint32_t req_len(uint32_t op, uint32_t smask, uint32_t bytes) {
+// Blocks of `lane` bytes with a sector that is present.
+inline uint32_t blocks_of(uint32_t smask, uint32_t lane) {
+  uint32_t n = 0, per = lane / SECTOR_SIZE;
+  for (uint32_t s = 0; s < SECTORS; s += per)
+    n += ((smask >> s) & ((1u << per) - 1)) != 0;
+  return n;
+}
+
+// Flits of a request on a lane of `lane` bytes.
+inline uint32_t req_len(uint32_t op, uint32_t smask, uint32_t bytes, uint32_t lane = SECTOR_SIZE) {
   if (!has_payload(op) || smask == 0)
     return 1;
-  return sectors_of(smask) + (has_mask_flit(op, bytes) ? 1 : 0);
+  return blocks_of(smask, lane) + (has_mask_flit(op, bytes) ? 1 : 0);
 }
 
 // Flits of a reply on a lane of `lane` bytes: one per lane-wide block touched.
 inline uint32_t rsp_len(uint32_t op, uint32_t smask, uint32_t lane) {
   if (op != DATA && op != PUSH)
     return 1;
-  uint32_t n = 0, per = lane / SECTOR_SIZE;
-  for (uint32_t s = 0; s < SECTORS; s += per)
-    n += ((smask >> s) & ((1u << per) - 1)) != 0;
-  return std::max(1u, n);
+  return std::max(1u, blocks_of(smask, lane));
 }
 
 // The k-th sector present, lowest first.

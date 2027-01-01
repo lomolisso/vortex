@@ -10,8 +10,8 @@
 # Add a DUT: append its name to DUTS and define the five variables. No new
 # directory, no dispatcher edit.
 
-DUTS := cache core cp cta_gang dlmem dlmem_ep dlmem_xlate dxa fpu gfx issue \
-        mem_unit om part_port raster rtu scope sm_sram l2_slice tcu tensor tex top unittest vm vortex
+DUTS := cache core cp cta_gang dlmem_ep dlmem_xlate dxa fpu gfx issue \
+        mem_unit om part_port raster rtu scope sm2sm sm_sram l2_slice tcu tensor tex top unittest vm vortex
 
 # ---------------------------------------------------------------------------
 # shared include fragments
@@ -57,15 +57,15 @@ cta_gang_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_WARPS=8
 cta_gang_INC  = $(BASE_INC) -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/cta_gang
 cta_gang_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
-dlmem_PRJ := VX_dlmem_noc_top
-dlmem_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
-dlmem_INC  = $(BASE_INC) -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/dlmem_noc
-dlmem_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
+sm2sm_PRJ := VX_sm2sm_top
+sm2sm_CFG := -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2
+sm2sm_INC  = $(BASE_INC) -I$(RTL_DIR)/noc -I$(RTL_DIR)/hash -I$(UNITTEST_DIR)/sm2sm
+sm2sm_PKG  = $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_sm2sm_pkg.sv
 
 dlmem_ep_PRJ := VX_dlmem_ep_top
 dlmem_ep_CFG := -DVX_CFG_EXT_A_ENABLE -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2
-dlmem_ep_INC  = $(BASE_INC) -I$(RTL_DIR)/hash -I$(RTL_DIR)/mem -I$(RTL_DIR)/dlmem -I$(UNITTEST_DIR)/dlmem_ep -I$(UNITTEST_DIR)/dlmem_noc
-dlmem_ep_PKG  = $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
+dlmem_ep_INC  = $(BASE_INC) -I$(RTL_DIR)/mem -I$(RTL_DIR)/dlmem -I$(RTL_DIR)/noc -I$(RTL_DIR)/hash -I$(UNITTEST_DIR)/dlmem_ep
+dlmem_ep_PKG  = $(RTL_DIR)/noc/VX_noc_pkg.sv $(RTL_DIR)/noc/VX_sm2sm_pkg.sv $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
 dlmem_xlate_PRJ := VX_dlmem_xlate_top
 dlmem_xlate_CFG := -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \

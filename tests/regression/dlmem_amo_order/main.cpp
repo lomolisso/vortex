@@ -20,6 +20,8 @@
 //   -F       rank 3 floods rank 1 with window stores and rank 1 hammers its
 //            own banks with atomics
 //   -D       rank 1 streams DXA copies into its own local memory instead
+//   -B       (mp, mpaq) rank 0's second warp stores into rank 3 until the
+//            consumer is done, so a release must not wait for later stores
 //   -v       print every lat sample
 //
 // A device whose largest cluster is below four prints SKIPPED when the run was
@@ -51,6 +53,7 @@ uint32_t iters   = 2000;
 uint32_t fence   = 0;
 uint32_t flood   = 0;
 uint32_t dxa     = 0;
+uint32_t busy    = 0;
 bool     verbose = false;
 bool     requested = false;
 
@@ -64,7 +67,7 @@ bool     requested = false;
   } while (0)
 
 void usage() {
-  std::printf("Usage: [-m mp|mpaq|lat|wide] [-n rounds] [-f] [-F] [-D] [-v] [-h]\n");
+  std::printf("Usage: [-m mp|mpaq|lat|wide] [-n rounds] [-f] [-F] [-D] [-B] [-v] [-h]\n");
 }
 
 uint32_t parse_count(const char* s) {
@@ -81,7 +84,7 @@ uint32_t parse_count(const char* s) {
 void parse_args(int argc, char** argv) {
   requested = (argc > 1);
   int c;
-  while ((c = getopt(argc, argv, "m:n:fFDvh")) != -1) {
+  while ((c = getopt(argc, argv, "m:n:fFDBvh")) != -1) {
     switch (c) {
       case 'm':
         if (!std::strcmp(optarg, "mp")) {
@@ -101,12 +104,13 @@ void parse_args(int argc, char** argv) {
       case 'f': fence   = 1;                   break;
       case 'F': flood   = 1;                   break;
       case 'D': dxa     = 1;                   break;
+      case 'B': busy    = 1;                   break;
       case 'v': verbose = true;                break;
       case 'h': usage(); std::exit(0);
       default:  usage(); std::exit(-1);
     }
   }
-  if (optind < argc || iters == 0 || ((mode == MODE_LAT || mode == MODE_WIDE) && (fence || flood || dxa))) {
+  if (optind < argc || iters == 0 || ((mode == MODE_LAT || mode == MODE_WIDE) && (fence || flood || dxa || busy))) {
     usage();
     std::exit(-1);
   }
@@ -253,6 +257,8 @@ int main(int argc, char** argv) {
   arg.flood      = flood;
   arg.dxa        = dxa;
   arg.tile_elems = kTileElems;
+  arg.busy       = busy;
+  arg.lanes      = (uint32_t)nt;
 
   vx_module_h mod = nullptr;
   vx_kernel_h kernel = nullptr;
@@ -268,7 +274,7 @@ int main(int argc, char** argv) {
   li.grid_dim[0]    = K;
   li.grid_dim[1]    = 1;
   li.grid_dim[2]    = 1;
-  const uint32_t nb = (uint32_t)nt * (mode == MODE_WIDE ? 2 : 1);
+  const uint32_t nb = (uint32_t)nt * ((mode == MODE_WIDE || busy) ? 2 : 1);
   li.block_dim[0]   = nb;
   li.block_dim[1]   = 1;
   li.block_dim[2]   = 1;
@@ -337,6 +343,9 @@ int main(int argc, char** argv) {
         std::printf("*** the consumer observed no flag value\n");
         ++errors;
       }
+      if (busy)
+        std::printf("dlmem_amo_order: slowest producer round %u cycles beside a warp that keeps storing\n",
+                    o0[OUT_SLOWEST]);
     }
   }
 

@@ -76,7 +76,6 @@ endif
 SRCS += $(SRC_DIR)/kmu/cta_gang.cpp $(SRC_DIR)/kmu/cta_admit.cpp
 SRCS += $(SRC_DIR)/dlmem/dlmem_xlate.cpp
 SRCS += $(SRC_DIR)/dlmem/dlmem_egress.cpp $(SRC_DIR)/dlmem/dlmem_ingress.cpp $(SRC_DIR)/dlmem/dlmem_wtrack.cpp
-SRCS += $(SRC_DIR)/dlmem/dlmem_switch.cpp $(SRC_DIR)/dlmem/dlmem_xbar.cpp
 
 SRCS += $(SRC_DIR)/mbar_waiters.cpp
 SRCS += $(SRC_DIR)/cpa_unit.cpp
@@ -162,12 +161,6 @@ DXA_OOO_TEST      := $(DESTDIR)/dxa_ooo_test
 RVC_TEST_OBJ      := $(OBJ_DIR)/tests/rvc_decompress_test.o
 RVC_TEST          := $(DESTDIR)/rvc_decompress_test
 
-# The DLMEM network links standalone into its unit test, outside libsimx.
-DLMEM_NOC_SRCS     := $(SRC_DIR)/dlmem/dlmem_switch.cpp $(SRC_DIR)/dlmem/dlmem_xbar.cpp
-DLMEM_NOC_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(DLMEM_NOC_SRCS))
-DLMEM_NOC_TEST_OBJ := $(OBJ_DIR)/tests/dlmem_noc_test.o
-DLMEM_NOC_TEST     := $(DESTDIR)/dlmem_noc_test
-
 # The gang unit test links libsimx, which carries the gang in DLMEM builds.
 CTA_GANG_TEST_OBJ := $(OBJ_DIR)/tests/cta_gang_test.o
 CTA_GANG_TEST     := $(DESTDIR)/cta_gang_test
@@ -176,16 +169,11 @@ CTA_GANG_TEST     := $(DESTDIR)/cta_gang_test
 CLUSTER_DISPATCH_TEST_OBJ := $(OBJ_DIR)/tests/cluster_dispatch_test.o
 CLUSTER_DISPATCH_TEST     := $(DESTDIR)/cluster_dispatch_test
 
-# The DLMEM translation and endpoints link standalone into their unit tests.
+# The DLMEM translation links standalone into its unit test.
 DLMEM_XLATE_SRCS     := $(SRC_DIR)/dlmem/dlmem_xlate.cpp $(SRC_DIR)/dlmem/dlmem_wtrack.cpp
 DLMEM_XLATE_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(DLMEM_XLATE_SRCS))
 DLMEM_XLATE_TEST_OBJ := $(OBJ_DIR)/tests/dlmem_xlate_test.o
 DLMEM_XLATE_TEST     := $(DESTDIR)/dlmem_xlate_test
-
-DLMEM_EP_SRCS     := $(SRC_DIR)/dlmem/dlmem_egress.cpp $(SRC_DIR)/dlmem/dlmem_ingress.cpp $(SRC_DIR)/dlmem/dlmem_wtrack.cpp $(DLMEM_NOC_SRCS)
-DLMEM_EP_OBJS     := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(DLMEM_EP_SRCS))
-DLMEM_EP_TEST_OBJ := $(OBJ_DIR)/tests/dlmem_ep_test.o
-DLMEM_EP_TEST     := $(DESTDIR)/dlmem_ep_test
 
 # The local-memory switch test links libsimx, whose switch has the remote leg in DLMEM builds.
 LMEM_SWITCH_TEST_OBJ := $(OBJ_DIR)/tests/lmem_switch_test.o
@@ -204,10 +192,8 @@ DXA_TMAP_CORE_TEST_OBJ := $(OBJ_DIR)/tests/dxa_tmap_core_test.o
 DXA_TMAP_CORE_TEST     := $(DESTDIR)/dxa_tmap_core_test
 
 DEPS := $(OBJS:.o=.d) $(MAIN_OBJ:.o=.d) $(DXA_OOO_TEST_OBJ:.o=.d) $(RVC_TEST_OBJ:.o=.d)
-DEPS += $(DLMEM_NOC_OBJS:.o=.d) $(DLMEM_NOC_TEST_OBJ:.o=.d)
 DEPS += $(CTA_GANG_TEST_OBJ:.o=.d)
 DEPS += $(DLMEM_XLATE_OBJS:.o=.d) $(DLMEM_XLATE_TEST_OBJ:.o=.d)
-DEPS += $(DLMEM_EP_OBJS:.o=.d) $(DLMEM_EP_TEST_OBJ:.o=.d)
 DEPS += $(LMEM_SWITCH_TEST_OBJ:.o=.d)
 DEPS += $(MBAR_WAITERS_TEST_OBJ:.o=.d)
 DEPS += $(DXA_COMPL_TEST_OBJ:.o=.d)
@@ -236,7 +222,7 @@ PROJECT := simx
 VORTEX_LIB := libvortex.so
 VORTEX_GEM5_LIB := libvortex-gem5.so
 
-.PHONY: all force test-dxa-ooo test-rvc-decompress test-dlmem-noc test-cta-gang test-cluster-dispatch test-dlmem-xlate test-dlmem-ep test-lmem-switch test-mbar-waiters test-dxa-compl test-dxa-bulk test-cpa-unit test-bg-unit test-dxa-tmap-core clean clean-lib clean-exe clean-obj libvortex clean-libvortex libvortex-gem5 clean-libvortex-gem5
+.PHONY: all force test-dxa-ooo test-rvc-decompress test-cta-gang test-cluster-dispatch test-dlmem-xlate test-lmem-switch test-mbar-waiters test-dxa-compl test-dxa-bulk test-cpa-unit test-bg-unit test-dxa-tmap-core clean clean-lib clean-exe clean-obj libvortex clean-libvortex libvortex-gem5 clean-libvortex-gem5
 
 ifeq ($(USE_SST), 1)
 all: $(DESTDIR)/$(PROJECT) $(DESTDIR)/$(VORTEX_LIB)
@@ -250,7 +236,7 @@ include $(SIM_COMMON_DIR)/dram/ramulator.mk
 LDFLAGS += $(VXDRAM_LDFLAGS)
 
 $(DESTDIR)/$(PROJECT) $(DESTDIR)/lib$(PROJECT).so $(DESTDIR)/$(VORTEX_LIB) $(DESTDIR)/$(VORTEX_GEM5_LIB): $(VXDRAM_LIB)
-$(DXA_OOO_TEST) $(RVC_TEST) $(DLMEM_NOC_TEST) $(CTA_GANG_TEST) $(CLUSTER_DISPATCH_TEST) $(DLMEM_XLATE_TEST) $(DLMEM_EP_TEST): $(VXDRAM_LIB)
+$(DXA_OOO_TEST) $(RVC_TEST) $(CTA_GANG_TEST) $(CLUSTER_DISPATCH_TEST) $(DLMEM_XLATE_TEST): $(VXDRAM_LIB)
 $(LMEM_SWITCH_TEST) $(MBAR_WAITERS_TEST) $(DXA_COMPL_TEST) $(DXA_BULK_TEST) $(CPA_UNIT_TEST) $(BG_UNIT_TEST) $(DXA_TMAP_CORE_TEST): $(VXDRAM_LIB)
 
 # build common object files
@@ -286,10 +272,6 @@ $(RVC_TEST_OBJ): $(VORTEX_HOME)/tests/unittest/rvc_decompress/main.cpp $(CONFIG_
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(DLMEM_NOC_TEST_OBJ): $(VORTEX_HOME)/tests/unittest/dlmem_noc/main.cpp $(CONFIG_FILE)
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
 $(CTA_GANG_TEST_OBJ): $(VORTEX_HOME)/tests/unittest/cta_gang/main.cpp $(CONFIG_FILE)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
@@ -299,10 +281,6 @@ $(CLUSTER_DISPATCH_TEST_OBJ): $(VORTEX_HOME)/tests/unittest/cluster_dispatch/mai
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(DLMEM_XLATE_TEST_OBJ): $(VORTEX_HOME)/tests/unittest/dlmem_xlate/main.cpp $(CONFIG_FILE)
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(DLMEM_EP_TEST_OBJ): $(VORTEX_HOME)/tests/unittest/dlmem_ep/main.cpp $(CONFIG_FILE)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -350,12 +328,6 @@ test-rvc-decompress: $(RVC_TEST)
 $(RVC_TEST): $(OBJS) $(RVC_TEST_OBJ)
 	$(CXX) $(CXXFLAGS) $(filter-out $(VXDRAM_LIB),$^) $(LDFLAGS) -o $@
 
-test-dlmem-noc: $(DLMEM_NOC_TEST)
-	$(DLMEM_NOC_TEST) $(DLMEM_NOC_OPTS)
-
-$(DLMEM_NOC_TEST): $(DLMEM_NOC_OBJS) $(DLMEM_NOC_TEST_OBJ)
-	$(CXX) $(CXXFLAGS) $(filter-out $(VXDRAM_LIB),$^) $(LDFLAGS) -o $@
-
 test-cta-gang: $(CTA_GANG_TEST)
 	$(CTA_GANG_TEST) $(CTA_GANG_OPTS)
 
@@ -372,12 +344,6 @@ test-dlmem-xlate: $(DLMEM_XLATE_TEST)
 	$(DLMEM_XLATE_TEST) $(DLMEM_XLATE_OPTS)
 
 $(DLMEM_XLATE_TEST): $(DLMEM_XLATE_OBJS) $(DLMEM_XLATE_TEST_OBJ)
-	$(CXX) $(CXXFLAGS) $(filter-out $(VXDRAM_LIB),$^) $(LDFLAGS) -o $@
-
-test-dlmem-ep: $(DLMEM_EP_TEST)
-	$(DLMEM_EP_TEST) $(DLMEM_EP_OPTS)
-
-$(DLMEM_EP_TEST): $(DLMEM_EP_OBJS) $(DLMEM_EP_TEST_OBJ)
 	$(CXX) $(CXXFLAGS) $(filter-out $(VXDRAM_LIB),$^) $(LDFLAGS) -o $@
 
 test-lmem-switch: $(LMEM_SWITCH_TEST)
@@ -469,7 +435,7 @@ clean-libvortex-gem5:
 	rm -f $(DESTDIR)/$(VORTEX_GEM5_LIB)
 
 clean-exe:
-	rm -f $(DESTDIR)/$(PROJECT) $(DXA_OOO_TEST) $(DLMEM_NOC_TEST) $(CTA_GANG_TEST) $(DLMEM_XLATE_TEST) $(DLMEM_EP_TEST) $(LMEM_SWITCH_TEST) $(MBAR_WAITERS_TEST)
+	rm -f $(DESTDIR)/$(PROJECT) $(DXA_OOO_TEST) $(CTA_GANG_TEST) $(DLMEM_XLATE_TEST) $(LMEM_SWITCH_TEST) $(MBAR_WAITERS_TEST)
 
 clean-obj:
 	rm -rf $(OBJ_DIR)

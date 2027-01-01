@@ -481,7 +481,7 @@ module VX_dxa_st import VX_gpu_pkg::*, VX_dxa_pkg::*, VX_dlmem_pkg::*; #(
     always @(*) begin
         amo_pkt              = '0;
         amo_pkt.src          = DLMEM_CORE_W'(core_id);
-        amo_pkt.op           = DLMEM_OP_DXA;
+        amo_pkt.op           = DLMEM_OP_AMO;
         amo_pkt.addr         = DLMEM_LMEM_AW'(e_byte >> 3);
         amo_pkt.byteen       = (st.w8 ? 8'hff : 8'h0f) << w_byte[2:0];
         amo_pkt.data         = slot_data_r[{e_lane, 3'b000} +: 64];

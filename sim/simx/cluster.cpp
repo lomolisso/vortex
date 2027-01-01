@@ -33,7 +33,7 @@
 #include "scheduler.h"
 #include "cta_gang.h"
 #include "launch_tree.h"
-#include "dlmem/dlmem_xbar.h"
+#include "sm2sm.h"
 #include "hash_place.h"
 #ifdef VX_CFG_NOC_ADAPTER_ENABLE
 #include "noc_adapter.h"
@@ -143,16 +143,12 @@ public:
       }
     }
 
-    // One crossbar per DLMEM network joins the sockets' switch uplinks.
-    if (sockets_per_cluster > 1) {
-      snprintf(sname, 100, "%s-dlmem_req_xbar", name.c_str());
-      dlmem_req_xbar_ = DlmemXbar<DlmemReqPkt>::Create(sname, cores_per_socket_, sockets_per_cluster);
-      snprintf(sname, 100, "%s-dlmem_rsp_xbar", name.c_str());
-      dlmem_rsp_xbar_ = DlmemXbar<DlmemRspPkt>::Create(sname, cores_per_socket_, sockets_per_cluster);
-      for (uint32_t i = 0; i < sockets_per_cluster; ++i) {
-        dlmem_connect(sockets_.at(i)->dlmem_req_switch(), dlmem_req_xbar_.get(), i);
-        dlmem_connect(sockets_.at(i)->dlmem_rsp_switch(), dlmem_rsp_xbar_.get(), i);
-      }
+    // The GPC's part of the network between its SMs.
+    snprintf(sname, 100, "%s-sm2sm", name.c_str());
+    sm2sm_ = Sm2SmGpc::Create(sname, sm2sm_ref::built());
+    for (uint32_t l = 0; l < sm2sm_->Dn.size(); ++l) {
+      const uint32_t per_cpc = sm2sm_->Dn.size() / VX_CFG_CPCS_PER_GPC;
+      sm2sm_->Dn.join(cpcs_.at(l / per_cpc)->sm2sm()->Up, l % per_cpc, l);
     }
 
 #ifndef VX_CFG_NOC_XBAR_ENABLE   // the L2 is the partition's, behind the CPCs' switches
@@ -450,6 +446,14 @@ public:
         last_running_ = s;
         return true;
       }
+    }
+    // A packet of a remote bulk copy has no reply that anyone waits for.
+    for (auto& cpc : cpcs_) {
+      if (!cpc->sm2sm()->idle())
+        return true;
+    }
+    if (!sm2sm_->idle()) {
+      return true;
     }
     if (cta_gang_->busy() || (launch_ && launch_->busy())) {
       return true;
@@ -782,8 +786,7 @@ private:
   SimChannel<kmu_req_t>*      direct_lane_ = nullptr;
   RegSlice<uint8_t>::Ptr      direct_credit_;
   LaunchFanout::Ptr           launch_;
-  DlmemXbar<DlmemReqPkt>::Ptr dlmem_req_xbar_;
-  DlmemXbar<DlmemRspPkt>::Ptr dlmem_rsp_xbar_;
+  Sm2SmGpc::Ptr               sm2sm_;
 #ifdef VX_CFG_EXT_OM_ENABLE
   OmCore::Ptr                 om_core_;
   Cache::Ptr                  ocache_;

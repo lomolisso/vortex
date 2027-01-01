@@ -55,6 +55,25 @@ typedef struct {
   uint64_t neg_win;      // -x rank: window offset of the bad block; -x off: offset past the peer's block
 } sa_arg_t;
 
+// -q: pairs of accesses of one thread to one word of the other block, each on
+// its own line. Every pair leaves 2 behind if it is performed in program order.
+#define ORD_ST_STA    0   // store, then st.async
+#define ORD_AMO_STA   1   // amoadd, then st.async
+#define ORD_RED_STA   2   // red.async, then st.async
+#define ORD_LD_STA    3   // load, then st.async
+#define ORD_STA_ST    4   // st.async, then store
+#define ORD_STA_RED   5   // st.async, then red.async
+#define NUM_ORD       6
+#define ORD_LD_OLD    6   // loads of ORD_LD_STA that returned the later st.async's value
+#define ORD_WAIT      7
+#define ORD_DONE      8
+#define ORD_WORDS     9
+#define ORD_BYTES     32  // 8 async words per round
+#define ORD_LINE      32  // words
+#define ORD_CELLS     128
+#define ORD_FILL      1024
+#define ORD_LMEM      (ORD_FILL + 64 * 128)
+
 // The block's local memory (lm_layout()), for the enabled ops only: one
 // mbarrier per op, one 8-byte counter word per reduction (a 32-bit counter in
 // its low or high half, the other half a canary), then the store areas, each

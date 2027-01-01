@@ -53,8 +53,10 @@
 #include <mem.h>
 #endif
 #include "cta_gang.h"
+#include "dlmem/dlmem_ingress.h"
 #include "dlmem/dlmem_xlate.h"
 #include "dlmem/dlmem_wtrack.h"
+#include "dlmem/dlmem_release.h"
 #include "mbar_waiters.h"
 #ifdef VX_CFG_EXT_DXA_ENABLE
 #include "dxa_core.h"
@@ -148,7 +150,7 @@ public:
 #ifdef VX_CFG_EXT_DXA_ENABLE
     static_assert(LMEM_DXA_ROW_PORT == LMEM_DXA_PORT + DxaCore::LMEM_PORTS_PER_CORE,
                   "the DXA row port follows the DXA's");
-    lmem_num_reqs = LMEM_DXA_ROW_PORT + 1;
+    lmem_num_reqs = LMEM_DXA_ROW_PORT + DlmemIngress::DMA_BLOCKS;
 #endif
     local_mem_ = LocalMem::Create(sname, LocalMem::Config{
       (1 << VX_CFG_LMEM_LOG_SIZE),
@@ -299,6 +301,8 @@ public:
     // RTL's registered value, before this cycle's counts land.
     snprintf(sname, 100, "%s-dlmem_wtrack", name.c_str());
     dlmem_wtrack_ = DlmemWTrack::Create(sname, VX_CFG_NUM_LSU_BLOCKS, VX_CFG_NUM_WARPS, DLMEM_WT_LIMIT);
+    snprintf(sname, 100, "%s-dlmem_release", name.c_str());
+    dlmem_release_ = DlmemRelease::Create(sname, VX_CFG_NUM_LSU_BLOCKS, VX_CFG_NUM_WARPS);
     // Local-access lanes from the translation to their bank commit; created
     // after them for the same reason.
     snprintf(sname, 100, "%s-lmem_acc_track", name.c_str());
@@ -313,6 +317,7 @@ public:
         lsu->XlateReqOut.at(b).bind(&dlmem_xlate_->ReqIn.at(b));
         dlmem_xlate_->ReqOut.at(b).bind(&lmem_switch_.at(b)->ReqIn);
         dlmem_xlate_->WtIncOut.at(b).bind(&dlmem_wtrack_->IncIn.at(b));
+        dlmem_xlate_->RelReqOut.at(b).bind(&dlmem_release_->ReqIn.at(b));
         dlmem_xlate_->LaccIncOut.at(b).bind(&lmem_acc_track_->IncIn.at(b));
         lsu->UnlockOut.at(b).bind(&scheduler_->UnlockIn.at(b));
       }
@@ -355,6 +360,7 @@ public:
     dlmem_xlate_->set_drained_query([wtrack = dlmem_wtrack_.get(), lacc = lmem_acc_track_.get()](uint32_t wid) {
       return wtrack->drained(wid) && lacc->drained(wid);
     });
+    dlmem_xlate_->set_granted_query([rel = dlmem_release_.get()](uint32_t b) { return rel->granted(b); });
     scheduler_->peer_wr_out().bind(&dlmem_xlate_->PeerWrIn);
   #ifdef VX_CFG_EXT_DXA_ENABLE
     // Created after the local memory, so it sees a bank's DXA commit in the
@@ -980,7 +986,8 @@ public:
     }
     // A committed access can still wait in the translation stage, for a remote
     // ack or for its local bank commit.
-    if (!dlmem_xlate_->empty() || !dlmem_wtrack_->empty() || !lmem_acc_track_->empty()) {
+    if (!dlmem_xlate_->empty() || !dlmem_wtrack_->empty() || !dlmem_release_->empty()
+     || !lmem_acc_track_->empty()) {
       return true;
     }
     // cp.async work a warp left behind holds the core, as an exit waits for it.
@@ -1194,7 +1201,16 @@ public:
   const std::shared_ptr<LocalMemSwitch>& lmem_switch(uint32_t idx) const { return lmem_switch_.at(idx); }
 
   bool dlmem_drained(uint32_t wid) const { return dlmem_wtrack_->drained(wid) && lmem_acc_track_->drained(wid); }
-  SimChannel<uint32_t>& dlmem_ack_in() { return dlmem_wtrack_->DecIn; }
+  // The SM's stores into other SMs that a warp sent are performed. While it
+  // waits, the release unit is asked every cycle.
+  bool dlmem_stores_done(uint32_t wid) {
+    if (dlmem_release_->warp_clean(wid))
+      return true;
+    dlmem_release_->ExitIn.send(wid, 0);
+    return false;
+  }
+  const std::shared_ptr<DlmemRelease>& dlmem_release() const { return dlmem_release_; }
+  SimChannel<uint32_t>& dlmem_sent_in() { return dlmem_wtrack_->DecIn; }
   SimChannel<uint32_t>& dlmem_done_in() { return dlmem_wtrack_->DoneIn; }
   bool cpa_idle(uint32_t wid) const {
     for (auto& cpa : cpa_units_) {
@@ -1333,6 +1349,7 @@ public:
 private:
   DlmemXlate::Ptr dlmem_xlate_;
   DlmemWTrack::Ptr dlmem_wtrack_;
+  DlmemRelease::Ptr dlmem_release_;
   DlmemWTrack::Ptr lmem_acc_track_;
   // The scheduler's active warps as of the last cycle.
   WarpMask active_warps_;
@@ -1513,8 +1530,16 @@ const std::shared_ptr<LocalMemSwitch>& Core::lmem_switch(uint32_t idx) const {
   return impl_->lmem_switch(idx);
 }
 
-SimChannel<uint32_t>& Core::dlmem_ack_in() {
-  return impl_->dlmem_ack_in();
+bool Core::dlmem_stores_done(uint32_t wid) {
+  return impl_->dlmem_stores_done(wid);
+}
+
+const std::shared_ptr<DlmemRelease>& Core::dlmem_release() const {
+  return impl_->dlmem_release();
+}
+
+SimChannel<uint32_t>& Core::dlmem_sent_in() {
+  return impl_->dlmem_sent_in();
 }
 
 SimChannel<uint32_t>& Core::dlmem_done_in() {

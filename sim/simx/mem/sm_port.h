@@ -23,8 +23,6 @@
 #include <vector>
 #include "types.h"
 #include "sm_port_ref.h"
-#include "dlmem/dlmem_types.h"
-#include "dlmem/dlmem_switch.h"
 
 namespace vortex {
 
@@ -45,25 +43,17 @@ inline sm_port_ref::SmPortCfg sm_port_cfg() {
   sm_port_ref::SmPortCfg c{};
   c.egress_bytes  = VX_CFG_SM_EGRESS_BYTES;
   c.flit_bytes    = VX_CFG_SM_EGRESS_BEAT;
-  c.eject_bytes   = VX_CFG_SM2SM_EJECT_BYTES;
   c.ingress_bytes = VX_CFG_SM_INGRESS_BYTES;
-  c.w_fill        = VX_CFG_SM_INGRESS_FILL_WEIGHT;
-  c.w_dsmem       = VX_CFG_SM_INGRESS_DSMEM_WEIGHT;
-  // A reply leaves its ingress slot when it enters this queue, so no more
-  // than the ingress slots can wait.
-  c.rsp_slots     = VX_CFG_DLMEM_INGRESS_SLOTS;
   return c;
 }
 
-// VX_sm_port + VX_sm_mem_adapter: one SM's ports to the GPC, its decisions
-// those of sm_port_ref's SmEgressRef and SmIngressRef. Request-class packets
-// (the L1's and the TMA engine's line requests, this SM's SM-to-SM messages)
-// enter one in-order FIFO, one per cycle round robin over the sources; the
-// replies this SM serves wait in the response queue. Both share the egress
-// link flit by flit; an L2-side packet whose last flit is sent passes the
-// output register, then leaves as one memory block per cycle; its reply
-// blocks are gathered into one line, pass the input register and the ingress
-// gate with the SM-to-SM arrivals.
+// VX_sm_port + VX_sm_mem_adapter: one SM's port to the L2, its decisions those
+// of sm_port_ref's SmEgressRef and SmIngressRef. The L1's and the TMA engine's
+// line requests enter one in-order FIFO, one per cycle round robin over the
+// sources, whose head has the egress link; a packet whose last flit is sent
+// passes the output register, then leaves as one memory block per cycle; its
+// reply blocks are gathered into one line and pass the input register and the
+// ingress link.
 //
 // The memory tag carries what the reply needs on the way back: the source,
 // the blocks sent and the sectors the reply brings into the SM.
@@ -86,14 +76,6 @@ public:
   // Each TMA request the request FIFO takes, as its head block.
   SimChannel<MemReq> TmaAccOut;
 #endif
-  SimChannel<DlmemReqPkt> DsmReqIn;    // this SM's SM-to-SM requests
-  SimChannel<DlmemReqPkt> DsmReqOut;
-  SimChannel<DlmemRspPkt> DsmRspIn;    // the replies this SM serves
-  SimChannel<DlmemRspPkt> DsmRspOut;
-  SimChannel<DlmemReqPkt> ArrReqIn;    // requests arriving for this SM
-  SimChannel<DlmemReqPkt> ArrReqOut;
-  SimChannel<DlmemRspPkt> ArrRspIn;    // replies arriving for this SM
-  SimChannel<DlmemRspPkt> ArrRspOut;
 
   SmPort(const SimContext& ctx, const char* name, const Config& config)
     : SimObject<SmPort>(ctx, name)
@@ -104,14 +86,6 @@ public:
   #ifdef VX_CFG_EXT_DXA_ENABLE
     , TmaAccOut(this)
   #endif
-    , DsmReqIn(this)
-    , DsmReqOut(this)
-    , DsmRspIn(this)
-    , DsmRspOut(this)
-    , ArrReqIn(this)
-    , ArrReqOut(this)
-    , ArrRspIn(this)
-    , ArrRspOut(this)
     , config_(config)
     , cfg_(sm_port_cfg())
     , egress_(cfg_)
@@ -122,15 +96,12 @@ public:
       throw std::runtime_error("sm port: one L1 and at most one TMA source");
     if (cfg_.flit_bytes != VX_CFG_DCACHE_SECTOR_SIZE)
       throw std::runtime_error("sm port: the flit must be the L1 sector");
-    if ((cfg_.egress_bytes % cfg_.flit_bytes) != 0 || (cfg_.ingress_bytes % cfg_.flit_bytes) != 0
-     || (cfg_.eject_bytes % cfg_.flit_bytes) != 0)
-      throw std::runtime_error("sm port: the egress, ejection and ingress must be whole flits");
+    if ((cfg_.egress_bytes % cfg_.flit_bytes) != 0 || (cfg_.ingress_bytes % cfg_.flit_bytes) != 0)
+      throw std::runtime_error("sm port: the egress and ingress must be whole flits");
     if ((config.line_bytes % VX_CFG_MEM_BLOCK_SIZE) != 0 || (config.line_bytes % cfg_.flit_bytes) != 0)
       throw std::runtime_error("sm port: the line must be whole memory blocks and sectors");
     if (config.line_bytes > 8 * cfg_.flit_bytes)
       throw std::runtime_error("sm port: a line's byte mask must fit one flit");
-    if (cfg_.eject_bytes > cfg_.ingress_bytes)
-      throw std::runtime_error("sm port: ejection above the ingress");
     if (blocks_ > (1u << TAG_BLK_BITS))
       throw std::runtime_error("sm port: the line has more memory blocks than the memory tag holds");
   }
@@ -148,12 +119,8 @@ public:
       if (in.size() != 0)
         return false;
     }
-    return egress_.empty() && req_items_.empty() && rsp_items_.empty() && out_reg_.empty()
-        && in_reg_.empty() && MemReqOut.size() == 0 && MemRspIn.size() == 0
-        && DsmReqOut.size() == 0 && DsmRspOut.size() == 0
-        && ArrReqOut.size() == 0 && ArrRspOut.size() == 0
-        && DsmReqIn.size() == 0 && DsmRspIn.size() == 0
-        && ArrReqIn.size() == 0 && ArrRspIn.size() == 0;
+    return egress_.empty() && req_items_.empty() && out_reg_.empty() && in_reg_.empty()
+        && MemReqOut.size() == 0 && MemRspIn.size() == 0;
   }
 
 protected:
@@ -163,7 +130,6 @@ protected:
     for (auto& s : staged_)
       s.clear();
     req_items_.clear();
-    rsp_items_.clear();
     out_reg_.clear();
     pend_.clear();
     pend_free_.clear();
@@ -185,7 +151,6 @@ protected:
   }
 
 private:
-  enum { DSM = MAX_SRCS };
   static constexpr uint32_t TAG_BLK_BITS = 2;
   static constexpr uint32_t OUT_DEPTH = sm_port_ref::SM_PORT_REG_DEPTH;
   static constexpr uint32_t IN_DEPTH  = sm_port_ref::SM_PORT_REG_DEPTH;
@@ -200,7 +165,6 @@ private:
     std::vector<MemReq> blocks;
     uint32_t rsp_sect = 0;
     bool expects = false;
-    DlmemReqPkt dsm;
   };
 
   struct RegItem {
@@ -318,7 +282,6 @@ private:
               : is_wr ? sm_port_ref::SmItem::WriteLine
               : sm_port_ref::SmItem::ReadLine;
     eit->flits = sm_port_ref::sm_packet_flits(kind, be.data(), config_.line_bytes, cfg_);
-    eit->l2 = true;
     // A read's or a fence's header names sectors, not bytes.
     if (kind == sm_port_ref::SmItem::ReadLine || kind == sm_port_ref::SmItem::Fence) {
       for (auto& b : it.blocks)
@@ -327,56 +290,28 @@ private:
     return it;
   }
 
-  // One push per cycle into the request FIFO, round robin over the admissible
-  // sources; the response queue takes one reply per cycle.
+  // One push per cycle into the request FIFO, round robin over the sources.
   void admit(uint64_t now) {
+    if (!egress_.can_push())
+      return;
     uint32_t nsrc = SrcReqIn.size();
-    uint32_t nin = nsrc + 1;
-    for (uint32_t k = 1; k <= nin; ++k) {
-      uint32_t j = (rr_last_ + k) % nin;
-      sm_port_ref::SmEgressItem eit;
-      Item it;
-      uint32_t nblk = 0;
-      if (j < nsrc) {
-        nblk = this->item_blocks(j, now);
-        if (nblk == 0)
-          continue;
-        it = this->src_item(j, nblk, &eit);
-      } else {
-        if (DsmReqIn.empty())
-          continue;
-        it.src = DSM;
-        it.dsm = DsmReqIn.peek();
-        eit.flits = 1;
-        eit.l2 = false;
-      }
-      if (!egress_.req_can_push())
+    for (uint32_t k = 1; k <= nsrc; ++k) {
+      uint32_t j = (rr_last_ + k) % nsrc;
+      uint32_t nblk = this->item_blocks(j, now);
+      if (nblk == 0)
         continue;
-      egress_.req_push(eit);
+      sm_port_ref::SmEgressItem eit;
+      Item it = this->src_item(j, nblk, &eit);
+      egress_.push(eit);
       DT(3, this->name() << " push src" << j << " flits=" << eit.flits << " blocks=" << nblk);
-      if (j < nsrc) {
-        staged_[j].erase(staged_[j].begin(), staged_[j].begin() + nblk);
+      staged_[j].erase(staged_[j].begin(), staged_[j].begin() + nblk);
     #ifdef VX_CFG_EXT_DXA_ENABLE
       if (j == SRC_TMA)
         TmaAccOut.send(it.blocks.front(), 1);
     #endif
-      } else {
-        DsmReqIn.pop();
-      }
       req_items_.push_back(std::move(it));
       rr_last_ = j;
       break;
-    }
-    if (!DsmRspIn.empty()) {
-      auto& rsp = DsmRspIn.peek();
-      sm_port_ref::SmEgressItem eit;
-      eit.flits = 1;
-      eit.l2 = false;
-      if (egress_.rsp_can_push()) {
-        egress_.rsp_push(eit);
-        rsp_items_.push_back(rsp);
-        DsmRspIn.pop();
-      }
     }
   }
 
@@ -386,22 +321,10 @@ private:
   }
 
   void drain(uint64_t now) {
-    bool l2_ready = out_reg_.size() < OUT_DEPTH;
-    bool dsm_ready = room(DsmReqOut, 1);
-    bool rsp_ready = room(DsmRspOut, 1);
-    auto pops = egress_.tick(l2_ready, dsm_ready, rsp_ready);
-    if (pops.req) {
-      Item it = std::move(req_items_.front());
+    sm_port_ref::SmEgressItem out;
+    if (egress_.tick(out_reg_.size() < OUT_DEPTH, &out)) {
+      out_reg_.push_back(RegItem{now + sm_port_ref::SM_PORT_OUT_STAGES, std::move(req_items_.front())});
       req_items_.pop_front();
-      if (pops.req_item.l2) {
-        out_reg_.push_back(RegItem{now + sm_port_ref::SM_PORT_OUT_STAGES, std::move(it)});
-      } else {
-        DsmReqOut.send(it.dsm, 1);
-      }
-    }
-    if (pops.rsp) {
-      DsmRspOut.send(rsp_items_.front(), 1);
-      rsp_items_.pop_front();
     }
   }
 
@@ -469,41 +392,15 @@ private:
   }
 
   void ingress_pass(uint64_t now) {
-    using G = sm_port_ref::SmIngressRef;
-    bool valid[G::NSRC] = {false, false, false};
-    uint32_t sectors[G::NSRC] = {0, 0, 0};
-    bool ready[G::NSRC] = {false, false, false};
-    bool pass[G::NSRC];
-    if (!in_reg_.empty() && in_reg_.front().valid_at <= now) {
-      auto& r = in_reg_.front();
-      valid[G::FILL] = true;
-      sectors[G::FILL] = r.sectors;
-      ready[G::FILL] = room(SrcRspOut.at(r.src), r.blocks.size());
+    if (in_reg_.empty() || in_reg_.front().valid_at > now) {
+      ingress_.tick(false, 0, false);
+      return;
     }
-    if (!ArrReqIn.empty()) {
-      valid[G::DSM_REQ] = true;
-      sectors[G::DSM_REQ] = 1;
-      ready[G::DSM_REQ] = room(ArrReqOut, 1);
-    }
-    if (!ArrRspIn.empty()) {
-      valid[G::DSM_RSP] = true;
-      sectors[G::DSM_RSP] = 1;
-      ready[G::DSM_RSP] = room(ArrRspOut, 1);
-    }
-    ingress_.tick(valid, sectors, ready, pass);
-    if (pass[G::FILL]) {
-      auto& r = in_reg_.front();
+    auto& r = in_reg_.front();
+    if (ingress_.tick(true, r.sectors, room(SrcRspOut.at(r.src), r.blocks.size()))) {
       for (auto& b : r.blocks)
         SrcRspOut.at(r.src).send(b, 1);
       in_reg_.pop_front();
-    }
-    if (pass[G::DSM_REQ]) {
-      ArrReqOut.send(ArrReqIn.peek(), 1);
-      ArrReqIn.pop();
-    }
-    if (pass[G::DSM_RSP]) {
-      ArrRspOut.send(ArrRspIn.peek(), 1);
-      ArrRspIn.pop();
     }
   }
 
@@ -515,7 +412,6 @@ private:
   uint32_t blocks_;
   std::deque<Staged> staged_[MAX_SRCS];
   std::deque<Item> req_items_;
-  std::deque<DlmemRspPkt> rsp_items_;
   std::deque<RegItem> out_reg_;
   std::vector<Pending> pend_;
   std::vector<std::vector<uint32_t>> tags_;

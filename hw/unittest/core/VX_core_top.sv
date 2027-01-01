@@ -162,7 +162,12 @@ module VX_core_top import VX_gpu_pkg::*;
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
         .DST_W (DLMEM_CORE_W)
-    ) dlmem_req_out_if(), dlmem_req_in_if();
+    ) dlmem_req_out_if();
+
+    VX_dlmem_bus_if #(
+        .DATAW (VX_dlmem_pkg::DLMEM_ARR_DATAW),
+        .DST_W (DLMEM_CORE_W)
+    ) dlmem_req_in_if();
 
     VX_dlmem_bus_if #(
         .DATAW (VX_dlmem_pkg::DLMEM_RSP_DATAW),

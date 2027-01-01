@@ -28,9 +28,9 @@ package VX_dlmem_pkg;
     localparam DLMEM_TAG_W         = `MAX(DLMEM_PEND_W, NW_WIDTH);
     localparam DLMEM_INGRESS_SLOTS = `VX_CFG_DLMEM_INGRESS_SLOTS;
     localparam DLMEM_SLOT_W        = `UP(`CLOG2(DLMEM_INGRESS_SLOTS));
-    // The remote-store window in lanes: a credit per LSU word of every line it holds.
-    localparam DLMEM_STORE_LANE_CREDITS = `VX_CFG_DLMEM_STORE_CREDITS * (`VX_CFG_N5_LINE_BYTES / LSU_WORD_SIZE);
-    localparam DLMEM_WT_MAX        = DLMEM_STORE_LANE_CREDITS + `VX_CFG_DLMEM_PENDING_SIZE
+    // Stores acknowledged in one packet.
+    localparam DLMEM_ACK_W         = 8;
+    localparam DLMEM_WT_MAX        = `VX_CFG_DLMEM_PENDING_SIZE
                                    + (`VX_CFG_LSU_QUEUE_IN_SIZE + 3) * `VX_CFG_NUM_LSU_LANES;
     localparam DLMEM_WT_W          = `CLOG2(DLMEM_WT_MAX + 1);
     // A warp's local accesses between translation and their bank commit: what the
@@ -53,12 +53,6 @@ package VX_dlmem_pkg;
     localparam [1:0] DLMEM_OP_LD  = 2'd0;
     localparam [1:0] DLMEM_OP_ST  = 2'd1;
     localparam [1:0] DLMEM_OP_AMO = 2'd2;
-`ifdef VX_CFG_EXT_DXA_ENABLE
-    // A posted row flit of a remote DXA copy: amo_unsigned 0 is a word of
-    // data, 1 the copy's completion (a complete_tx on addr, data = box bytes).
-    // tag carries the destination CTA slot, and nothing answers either kind.
-    localparam [1:0] DLMEM_OP_DXA = 2'd3;
-`endif
     // A translated st.async/red.async lane leaves for the egress with its
     // mbarrier word address above the core field and the top address bit set;
     // no real remote address reaches that bit.
@@ -78,21 +72,63 @@ package VX_dlmem_pkg;
     `ifdef VX_CFG_EXT_ZACAS_ENABLE
         logic [`VX_CFG_XLEN-1:0]   amo_cmp;
     `endif
-        // st.async/red.async: after the access, complete_tx(bytes) on this mbarrier word.
+        // st.async, red.async and the TMA engine's packets: after the access,
+        // complete_tx(bytes) on this mbarrier word, and nothing answers.
         logic                      mbar_valid;
         logic [DLMEM_LMEM_AW-1:0]  mbar_addr;
-        logic [DLMEM_TAG_W-1:0]    tag;          // LD/AMO: source pending index; ST: source warp id
+        logic [DLMEM_TAG_W-1:0]    tag;          // LD/AMO: source pending index; ST: phase of its release
     } dlmem_req_pkt_t;
 
     // Response network packet; the fabric dst is the requesting core.
     typedef struct packed {
-        logic                      ack;          // 1: store committed, data unused (with MBAR, bit 0 marks an async access); 0: LD/AMO data
+        logic                      ack;          // 1: tag is a phase, data the number of its stores performed; 0: LD/AMO data
         logic [DLMEM_TAG_W-1:0]    tag;
         logic [`VX_CFG_XLEN-1:0]   data;         // full bank word, as the array returns it
     } dlmem_rsp_pkt_t;
 
+    // The bytes of one packet between SMs lie in one line.
+    localparam DLMEM_LINE_SIZE     = 128;
+    localparam DLMEM_LINE_WORDS    = DLMEM_LINE_SIZE / LSU_WORD_SIZE;
+    localparam DLMEM_LINE_BITS     = `CLOG2(DLMEM_LINE_WORDS);
+    localparam DLMEM_LINE_AW       = DLMEM_LMEM_AW - DLMEM_LINE_BITS;
+
+`ifdef VX_CFG_EXT_DXA_ENABLE
+    // What the TMA engine sends to another SM: the bytes one copy writes in a
+    // line, or an element of a reduction at its place in the line. After its
+    // write every packet completes its own bytes on the mbarrier, so the
+    // packets of a copy need no order among each other.
+    typedef struct packed {
+        logic [DLMEM_CORE_W-1:0]      src;
+        logic [DLMEM_TAG_W-1:0]       slot;     // the target's CTA slot
+        logic                         is_amo;
+        amo_op_e                      amo_op;
+        logic                         amo_unsigned;
+        logic [HART_ID_WIDTH-1:0]     hart_id;
+        logic [DLMEM_LINE_AW-1:0]     line;
+        logic [DLMEM_LINE_SIZE-1:0]   byteen;
+        logic [DLMEM_LINE_SIZE*8-1:0] data;
+        logic [DLMEM_LMEM_AW-1:0]     mbar_addr;
+    } dlmem_line_pkt_t;
+`endif
+
+    // A request as it reaches its target. A line is any store with an mbarrier:
+    // of the word's fields it uses src, addr (its first word), tag and mbar_addr.
+    typedef struct packed {
+    `ifdef VX_CFG_EXT_DXA_ENABLE
+        logic                         from_tma; // the tag is the target's CTA slot
+        logic                         is_line;
+        logic [DLMEM_LINE_SIZE-1:0]   line_byteen;
+        logic [DLMEM_LINE_SIZE*8-1:0] line_data;
+    `endif
+        dlmem_req_pkt_t               word;
+    } dlmem_arr_pkt_t;
+
     localparam DLMEM_REQ_DATAW = $bits(dlmem_req_pkt_t);
+    localparam DLMEM_ARR_DATAW = $bits(dlmem_arr_pkt_t);
     localparam DLMEM_RSP_DATAW = $bits(dlmem_rsp_pkt_t);
+`ifdef VX_CFG_EXT_DXA_ENABLE
+    localparam DLMEM_LINE_DATAW = $bits(dlmem_line_pkt_t);
+`endif
 
 endpackage
 

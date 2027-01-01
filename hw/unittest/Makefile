@@ -3,7 +3,7 @@ include $(ROOT_DIR)/config.mk
 
 # Distributed local memory units: the feature is RV64 only. A unit is listed
 # once its directory exists, so its bench can land without touching the lists.
-DLMEM_UNIT_DIRS := dlmem_noc cta_gang cluster_dispatch bar_unit dlmem_xlate dlmem_ep
+DLMEM_UNIT_DIRS := cta_gang cluster_dispatch bar_unit dlmem_xlate dlmem_ep
 DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(DLMEM_UNIT_DIRS)))))
 # The H100 SM path's units: RV64 only, listed once their directory exists.
 H100_SM_UNIT_DIRS := sm_sram l1h100 sm_port tcu_fetch
@@ -11,7 +11,7 @@ H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(
 # The shared L2's slice, and slices of several partitions with the links between
 # them: their benches build the machine shape of the H100 path.
 L2_UNITS := $(if $(filter 64,$(XLEN)),l2_slice part_link ltc hub)
-NOC_UNITS := noc_link noc_packet noc_adapter noc_switch noc_xbar noc_xbar_chk noc_fence noc_mem_bus
+NOC_UNITS := noc_link noc_packet noc_adapter noc_switch noc_xbar noc_xbar_chk noc_fence noc_mem_bus sm2sm
 
 all:
 	$(MAKE) -C ram
@@ -345,53 +345,9 @@ endif
 # Distributed local memory units, each over its parameter sets (RV64 only).
 run-dlmem:
 ifeq ($(XLEN),64)
-	$(MAKE) run-dlmem-noc
 	$(MAKE) run-dlmem-gang
 	$(MAKE) run-dlmem-xlate
 	$(MAKE) run-dlmem-ep
-else
-	@echo "run-dlmem: distributed local memory is RV64 only; nothing to run at XLEN $(XLEN)"
-endif
-
-# The network at every cluster shape (sockets x socket size) and two packet
-# widths: random traffic, then the fixed latency schedule, whose CSV must match
-# the SimX model's run of the same schedule packet for packet (fabric parity).
-# The width doubles as the random seed, so the two builds of a shape see
-# different traffic. 16x1 and 2x16 also have stages above 12 ports (a 16-port
-# crossbar, a 17-port switch), where the arbiters must stay flat.
-# $(1)=NUM_CORES $(2)=SOCKET_SIZE $(3)=DATAW
-DLMEM_NOC_SIMX := $(ROOT_DIR)/sim/simx/dlmem_noc_test
-define dlmem_noc_case
-	$(MAKE) -C dlmem_noc clean
-	$(MAKE) -C dlmem_noc CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3)
-	$(MAKE) -C dlmem_noc run CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3) \
-		OPTS="--seed=$(3)"
-	$(MAKE) -C dlmem_noc run CONFIGS="-DVX_CFG_NUM_CORES=$(1) -DVX_CFG_SOCKET_SIZE=$(2)" DATAW=$(3) \
-		OPTS="--mode=latency --csv=latency_c$(1)_s$(2)_w$(3).csv"
-	$(DLMEM_NOC_SIMX) --shape=$(shell expr $(1) / $(2))x$(2) --mode=latency --dataw=$(3) \
-		--csv=dlmem_noc/simx_latency_c$(1)_s$(2)_w$(3).csv
-	python3 $(VORTEX_HOME)/hw/unittest/dlmem_noc/compare_latency.py --socket-size=$(2) \
-		dlmem_noc/latency_c$(1)_s$(2)_w$(3).csv dlmem_noc/simx_latency_c$(1)_s$(2)_w$(3).csv
-endef
-run-dlmem-noc:
-ifeq ($(XLEN),64)
-	$(MAKE) -C $(ROOT_DIR)/tests/unittest/dlmem_noc
-	$(call dlmem_noc_case,1,1,160)
-	$(call dlmem_noc_case,1,1,48)
-	$(call dlmem_noc_case,2,2,160)
-	$(call dlmem_noc_case,2,2,48)
-	$(call dlmem_noc_case,4,4,160)
-	$(call dlmem_noc_case,4,4,48)
-	$(call dlmem_noc_case,2,1,160)
-	$(call dlmem_noc_case,2,1,48)
-	$(call dlmem_noc_case,4,2,160)
-	$(call dlmem_noc_case,4,2,48)
-	$(call dlmem_noc_case,4,1,160)
-	$(call dlmem_noc_case,4,1,48)
-	$(call dlmem_noc_case,8,2,160)
-	$(call dlmem_noc_case,8,2,48)
-	$(call dlmem_noc_case,16,1,160)
-	$(call dlmem_noc_case,32,16,48)
 else
 	@echo "run-dlmem: distributed local memory is RV64 only; nothing to run at XLEN $(XLEN)"
 endif
@@ -474,9 +430,9 @@ endif
 # Aperture translation: one core's peer table and per-block stages, checked
 # against dlmem_ref::translate on the shared vectors, then on random traffic.
 # The shapes span every window size (LMEM_LOG 14..18), MAX_CLUSTER 1, 2, 3, 4,
-# 8 and 16, core fields wider than the rank field (NCC 6, 8 and 16 over MAX 3,
-# 4 and 8), second-cluster core ids, 16 and 32 lanes, 1 and 2 blocks, and Zacas.
-# NCC 6 has no vectors, so it runs random traffic only. The full runs also feed
+# 8 and 16, core fields wider than the rank field (NCC 8 and 16 over MAX 3, 4
+# and 8), second-cluster core ids, 16 and 32 lanes, 1 and 2 blocks, and Zacas.
+# MAX 3 has no vectors, so it runs random traffic only. The full runs also feed
 # a model of the LSU scheduler's queue, stressing back-pressure and handoffs,
 # and every run models the core's remote-access and local-access trackers, so
 # fences and release AMOs wait for their warp's remote accesses and local
@@ -487,7 +443,7 @@ endif
 # block of the same core; a build with
 # DXA and mbarriers also reads a random slot's row, bases and stride on the
 # table's DXA port every cycle and checks them against the rows written; the last
-# build sends a remote lane, holds a fence until its store is acknowledged and
+# build sends a remote lane, holds a fence until the release unit grants it and
 # a local access's fence until its bank commit, and holds a release AMO the
 # same way; the final clean keeps a plain `run` from reusing it.
 # Then the core elaborates and lints with the stages and the DLMEM endpoints in
@@ -525,7 +481,7 @@ ifeq ($(XLEN),64)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_NUM_CORES=16 -DVX_CFG_SOCKET_SIZE=4 \
 		-DVX_CFG_NUM_WARPS=16 -DVX_CFG_DLMEM_MAX_CLUSTER=16 -DVX_CFG_LMEM_LOG_SIZE=18 -DVX_CFG_EXT_A_ENABLE \
 		-DVX_CFG_EXT_ZACAS_ENABLE,25,0,--mode=random --seed=14)
-	$(call dlmem_xlate_case,-DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_NUM_CORES=6 -DVX_CFG_SOCKET_SIZE=2 \
+	$(call dlmem_xlate_case,-DVX_CFG_NUM_CLUSTERS=2 -DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 \
 		-DVX_CFG_NUM_WARPS=4 -DVX_CFG_DLMEM_MAX_CLUSTER=3 -DVX_CFG_LMEM_LOG_SIZE=15 \
 		-DVX_CFG_NUM_LSU_LANES=16,10,0,--mode=random --seed=7)
 	$(call dlmem_xlate_case,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=1 -DVX_CFG_NUM_WARPS=4 \
@@ -553,17 +509,34 @@ ifeq ($(XLEN),64)
 	$(MAKE) -C core lint CONFIGS="-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=4"
 endif
 
-# Network endpoints: every core's egress, ingress and store tracker of one
-# cluster, joined by a request and a response network, at each shape (sockets,
-# socket size, LSU blocks, LSU lanes) and once with Zacas. Every traffic mode
+# Network endpoints: every SM's egress, ingress, store acknowledgements and
+# releases, joined by the SM-to-SM network, at each shape (TPCs, SMs per TPC, LSU
+# blocks, LSU lanes), at a whole GPC and once with Zacas. Every traffic mode
 # runs under random stalls, remote LR/SC as the defined hardware behaviour;
 # then the fixed latency schedule, whose CSV must match the SimX endpoints' run
 # of the same schedule packet for packet. The last build has the remote LR/SC
 # assert on and must abort; the final clean keeps a plain `run` from reusing it.
-# $(1)=shape tag of the SimX test (sockets, socket size, LSU blocks, x LSU lanes)
-# $(2)=that shape's CONFIGS $(3)=seed
+# $(1)=name of the shape's CSV files $(2)=its CONFIGS $(3)=seed
 DLMEM_EP_CFG := -DVX_CFG_EXT_A_ENABLE
+DLMEM_EP_GPC := -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_NUM_LSU_LANES=16
 DLMEM_EP_SIMX := $(ROOT_DIR)/tests/unittest/dlmem_ep
+# $(1)=CONFIGS $(2)=mode $(3)=name: the fixed schedule `mode` on both models, row for row
+define dlmem_ep_twin
+	$(MAKE) -C dlmem_ep run CONFIGS="$(1)" OPTS="--mode=$(2) --csv=$(2)_$(3).csv"
+	$(MAKE) -C $(DLMEM_EP_SIMX) clean
+	$(MAKE) -C $(DLMEM_EP_SIMX) run CONFIGS="$(1)" OPTS="--mode=$(2) --csv=$(CURDIR)/dlmem_ep/simx_$(2)_$(3).csv"
+	python3 $(VORTEX_HOME)/hw/unittest/dlmem_ep/compare_latency.py \
+		dlmem_ep/$(2)_$(3).csv dlmem_ep/simx_$(2)_$(3).csv
+endef
+# $(1)=CONFIGS $(2)=seed: both models, built by the case that calls it. st.async, red.async
+# and loads of one core on one line of another are performed in issue order, and a store does
+# not wait for an atomic on another line: directed, then random on two lines.
+define dlmem_ep_order
+	$(MAKE) -C dlmem_ep run CONFIGS="$(1)" OPTS="--mode=async-order"
+	$(MAKE) -C dlmem_ep run CONFIGS="$(1)" OPTS="--mode=async-lines --seed=$(2)"
+	$(MAKE) -C $(DLMEM_EP_SIMX) run CONFIGS="$(1)" OPTS="--mode=async-order"
+	$(MAKE) -C $(DLMEM_EP_SIMX) run CONFIGS="$(1)" OPTS="--mode=async-lines --seed=$(2)"
+endef
 define dlmem_ep_case
 	$(MAKE) -C dlmem_ep clean
 	$(MAKE) -C dlmem_ep CONFIGS="$(DLMEM_EP_CFG) $(2)"
@@ -573,46 +546,38 @@ define dlmem_ep_case
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_CFG) $(2)" OPTS="--mode=loadflood --seed=$(3)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_CFG) $(2)" OPTS="--mode=backpressure --seed=$(3)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_CFG) $(2)" OPTS="--mode=lrsc --seed=$(3)"
-	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_CFG) $(2)" OPTS="--mode=latency --csv=latency_$(1).csv"
-	$(MAKE) -C $(DLMEM_EP_SIMX) run SHAPES=$(1) OPTS="--mode=latency --csv=$(CURDIR)/dlmem_ep/simx_latency_$(1).csv"
-	python3 $(VORTEX_HOME)/hw/unittest/dlmem_ep/compare_latency.py \
-		dlmem_ep/latency_$(1).csv dlmem_ep/simx_latency_$(1).csv
+	$(call dlmem_ep_twin,$(DLMEM_EP_CFG) $(2),latency,$(1))
 endef
-# Posted row flits of remote DXA copies (DXA with mbarriers), injected at each
-# socket's row port: every data word on its core's DMA port and every copy's
-# completion on its local-memory port after the copy's words, in send order
-# per socket and core, with no response; random copies under DMA and
-# local-memory stalls, the endpoints' own random traffic in the same build, and
-# the fixed row schedule, whose CSV must match the SimX endpoints' run row for
-# row. A flit into a free CTA slot must stop the last build.
-# $(1)=shape tag of the SimX test $(2)=that shape's CONFIGS $(3)=seed
+# Lines of remote DXA copies (DXA with mbarriers), injected at each SM's line
+# port: every line on its target's DMA port, then a completion of that line's
+# bytes on its local-memory port, whatever the order the lines arrive in, with no
+# reply; random copies under DMA and local-memory stalls, the endpoints' own
+# random traffic in the same build, and the fixed schedule, whose CSV must match
+# the SimX endpoints' run row for row. A line into a free CTA slot must stop the
+# last build.
+# $(1)=name of the shape's CSV files $(2)=its CONFIGS $(3)=seed
 DLMEM_EP_ROWS_CFG := $(DLMEM_EP_CFG) -DVX_CFG_EXT_DXA_ENABLE
 define dlmem_ep_rows_case
 	$(MAKE) -C dlmem_ep clean
 	$(MAKE) -C dlmem_ep CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)" OPTS="--mode=rows-random --seed=$(3)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)" OPTS="--mode=random --seed=$(3)"
-	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(2)" OPTS="--mode=rows --csv=rows_$(1).csv"
-	$(MAKE) -C $(DLMEM_EP_SIMX) run SHAPES=$(1) CONFIGS="$(DLMEM_EP_ROWS_CFG)" \
-		OPTS="--mode=rows --csv=$(CURDIR)/dlmem_ep/simx_rows_$(1).csv"
-	python3 $(VORTEX_HOME)/hw/unittest/dlmem_ep/compare_latency.py \
-		dlmem_ep/rows_$(1).csv dlmem_ep/simx_rows_$(1).csv
+	$(call dlmem_ep_twin,$(DLMEM_EP_ROWS_CFG) $(2),rows,$(1))
+	$(call dlmem_ep_order,$(DLMEM_EP_ROWS_CFG) $(2),$(3))
 endef
 # st.async / red.async lanes (mbarriers): each core sends translated async
 # lanes into every core, its own included; each destination ingress performs
 # the store or add, then after its response a complete_tx of its bytes on the
-# lane's mbarrier, then acks; no ack reaches a store tracker. Random lanes
+# lane's mbarrier, and no acknowledgement goes back. Random lanes
 # under local-memory stalls and response delays, then the fixed schedule, whose
 # CSV must match the SimX endpoints' run row for row.
-# $(1)=shape tag of the SimX test $(2)=that shape's CONFIGS $(3)=seed
+# $(1)=name of the shape's CSV files $(2)=its CONFIGS $(3)=seed
 define dlmem_ep_async_case
 	$(MAKE) -C dlmem_ep clean
 	$(MAKE) -C dlmem_ep CONFIGS="$(DLMEM_EP_CFG) $(2)"
 	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_CFG) $(2)" OPTS="--mode=async-random --seed=$(3)"
-	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_CFG) $(2)" OPTS="--mode=async --csv=async_$(1).csv"
-	$(MAKE) -C $(DLMEM_EP_SIMX) run SHAPES=$(1) OPTS="--mode=async --csv=$(CURDIR)/dlmem_ep/simx_async_$(1).csv"
-	python3 $(VORTEX_HOME)/hw/unittest/dlmem_ep/compare_latency.py \
-		dlmem_ep/async_$(1).csv dlmem_ep/simx_async_$(1).csv
+	$(call dlmem_ep_twin,$(DLMEM_EP_CFG) $(2),async,$(1))
+	$(call dlmem_ep_order,$(DLMEM_EP_CFG) $(2),$(3))
 endef
 run-dlmem-ep:
 ifeq ($(XLEN),64)
@@ -626,6 +591,7 @@ ifeq ($(XLEN),64)
 	$(call dlmem_ep_case,s421x32,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,6)
 	$(call dlmem_ep_case,s221x32z,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32 \
 		-DVX_CFG_EXT_ZACAS_ENABLE,7)
+	$(call dlmem_ep_case,s422x16,$(DLMEM_EP_GPC),9)
 	$(MAKE) -C dlmem_ep clean
 	$(MAKE) -C dlmem_ep CONFIGS="$(DLMEM_EP_CFG) -DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2" LRSC_ASSERT=1
 	! dlmem_ep/dlmem_ep --mode=lrsc > dlmem_ep/lrsc_assert.log 2>&1
@@ -635,6 +601,9 @@ ifeq ($(XLEN),64)
 	$(call dlmem_ep_rows_case,s222x32,-DVX_CFG_NUM_CORES=4 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_ISSUE_WIDTH=2 \
 		-DVX_CFG_NUM_LSU_BLOCKS=2 -DVX_CFG_NUM_LSU_LANES=32,13)
 	$(call dlmem_ep_rows_case,s421x32,-DVX_CFG_NUM_CORES=8 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,14)
+	$(call dlmem_ep_rows_case,s422x16,$(DLMEM_EP_GPC),15)
+	$(MAKE) -C dlmem_ep run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(DLMEM_EP_GPC)" OPTS="--mode=rows-overtake"
+	$(MAKE) -C $(DLMEM_EP_SIMX) run CONFIGS="$(DLMEM_EP_ROWS_CFG) $(DLMEM_EP_GPC)" OPTS="--mode=rows-overtake"
 	! dlmem_ep/dlmem_ep --mode=rows-retired > dlmem_ep/rows_retired.log 2>&1
 	grep -q "DXA write into a retired CTA slot" dlmem_ep/rows_retired.log
 	$(call dlmem_ep_async_case,s121x32,-DVX_CFG_NUM_CORES=2 -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_NUM_LSU_LANES=32,21)
@@ -1120,8 +1089,7 @@ endif
 
 # The SM port (VX_sm_port with its ingress gate): every leave cycle against
 # sm_port_ref.h's SmEgressRef, each stream's rate against its flit formula, the
-# 5 : 1 ingress gate, the ejection link, back-pressure from the L2 and
-# SM-to-SM sinks; then a 64-B egress.
+# ingress link, back-pressure from the L2; then a 64-B egress.
 # The SimX twin runs the same scenarios against the same formulas; its port also
 # splits items into memory blocks (the RTL's adapter), so no CSV is compared.
 define sm_port_case
@@ -1346,6 +1314,39 @@ run-noc-xbar:
 	$(call noc_xbar_chk_case,CPCS=2 TPCS=4 LANES=1 OPTS="--only=stress+lone+rounds+periodic")
 	$(call noc_xbar_chk_case,GPCS=4 MPS=8 LANES=1 OPTS="--only=stress+reset+table+apart+lone+rounds+share --trials=20")
 	$(MAKE) -C noc_xbar_chk clean
+
+# The network between the SMs of a GPC, RTL and SimX against sm2sm_ref.h: both
+# topologies, twice the uplinks, the other path hash, longer links, and the
+# smallest GPCs.
+define sm2sm_case
+	$(MAKE) -C sm2sm clean
+	$(MAKE) -C sm2sm run CONFIGS="$(1)"
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/sm2sm clean
+	$(MAKE) -C $(ROOT_DIR)/tests/unittest/sm2sm run CONFIGS="$(1)"
+endef
+SM2SM_GPC := -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TPC=2
+SM2SM_1X1 := -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=1
+run-sm2sm:
+	$(call sm2sm_case,$(SM2SM_GPC))
+	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_LINKS_PER_CPC=8)
+	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_TOPOLOGY=FLAT)
+	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_HASH_SM2SM_PATH=0)
+	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_STAGES_CPC=3 -DVX_CFG_SM2SM_DEPTH=32)
+	$(call sm2sm_case,$(SM2SM_1X1) -DVX_CFG_CPCS_PER_GPC=1)
+	$(call sm2sm_case,$(SM2SM_1X1) -DVX_CFG_CPCS_PER_GPC=2)
+	$(MAKE) -C sm2sm clean
+
+# Counted acknowledgements of stores into other SMs, both ends against
+# dsm_release_ref.h: a whole GPC, few SMs with other limits, one SM.
+define dlmem_release_case
+	$(MAKE) -C dlmem_release clean
+	$(MAKE) -C dlmem_release run CONFIGS="$(1)"
+endef
+run-dlmem-release:
+	$(call dlmem_release_case,$(SM2SM_GPC))
+	$(call dlmem_release_case,$(SM2SM_1X1) -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_DSM_ACK_THRESHOLD=1 -DVX_CFG_DSM_ACK_FLUSH=16)
+	$(call dlmem_release_case,$(SM2SM_1X1) -DVX_CFG_CPCS_PER_GPC=1)
+	$(MAKE) -C dlmem_release clean
 
 # One switch alone, with sizes the crossbars do not use: buffers behind it that are
 # shorter than a packet, as between SMs, or of one flit; macros; two blocks. Then

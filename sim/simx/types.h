@@ -444,7 +444,7 @@ struct IntrLsuArgs {
   uint32_t stride : 4;  // per-uop multiplier: 0 = regular LD/ST; 0..N-1 = packLD uop_idx
   int32_t  offset;         // immediate addr offset (signed); 0 for packLD uops
   bool     l1_inval = false; // a FENCE that is vx_l1_inval
-  uint32_t red_op = 0;  // red.async: the op's funct5, cp.async: its funct3, a proxy fence: its rs1 field (its form); a default keeps {w, s, off} initialisers complete
+  uint32_t red_op = 0;  // red.async: the op's funct5, cp.async: its funct3; a default keeps {w, s, off} initialisers complete
   uint32_t cpa_n  = 0;  // cp.async.wait_group: the groups that may stay pending
 };
 

@@ -1,32 +1,25 @@
 ROOT_DIR := $(realpath ../../..)
 include $(ROOT_DIR)/config.mk
 
-PROJECT := dlmem_noc
+PROJECT := dlmem_release
 
 RTL_DIR := $(VORTEX_HOME)/hw/rtl
 DPI_DIR := $(VORTEX_HOME)/hw/dpi
 
 SRC_DIR := $(VORTEX_HOME)/hw/unittest/$(PROJECT)
 
-# Packet payload width. The RTL parameter and the testbench constant come from
-# this one variable; DATAW is not a make dependency, so rebuild after changing it.
-DATAW ?= 160
-
 CXXFLAGS := -I$(SRC_DIR) -I$(VORTEX_HOME)/hw/unittest/common -I$(SW_COMMON_DIR)
 CXXFLAGS += -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw
-CXXFLAGS += -DNOC_DATAW=$(DATAW)
 
-SRCS := $(SRC_DIR)/main.cpp
+SRCS += $(SRC_DIR)/main.cpp
 
 DBG_TRACE_FLAGS :=
 
 RTL_PKGS := $(RTL_DIR)/VX_gpu_pkg.sv $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
 
 RTL_INCLUDE := -I$(ROOT_DIR)/sw -I$(ROOT_DIR)/hw -I$(RTL_DIR) -I$(DPI_DIR) -I$(RTL_DIR)/libs
-RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/dlmem -I$(SRC_DIR)
+RTL_INCLUDE += -I$(RTL_DIR)/noc -I$(RTL_DIR)/dlmem -I$(SRC_DIR)
 
-TOP := VX_dlmem_noc_top
+TOP := VX_dlmem_release_top
 
 include ../common.mk
-
-VL_FLAGS += -GDATAW=$(DATAW)

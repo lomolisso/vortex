@@ -87,9 +87,8 @@ public:
   // DXA completion unit.
   std::vector<SimChannel<uint32_t>> compl_release_out;
 
-  // Per worker, its row egress: the flits of copies into a block on another
-  // core of the cluster, posted into the socket's DLMEM request switch, one per
-  // cycle.
+  // Per SM of the TPC, its engine's packets into other SMs of the GPC, at most
+  // one per cycle.
   std::vector<SimChannel<DlmemReqPkt>> row_out;
 
   // A bulk copy's row reads of its source, answered by the issuing core's

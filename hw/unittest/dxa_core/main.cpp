@@ -1321,19 +1321,15 @@ static constexpr int R_ST_OP    = R_ST_UNS + 1;
 static constexpr int R_ST_KIND  = R_ST_OP + AOW;
 static constexpr int R_ST_EN    = R_ST_KIND + 3;
 static constexpr int R_SEND     = R_ST_EN + 1;
-// dlmem_req_pkt_t from its last field up.
-static constexpr int PEND_W   = up1(clog2(VX_CFG_DLMEM_PENDING_SIZE));
-static constexpr int P_TAG    = 0;
-static constexpr int P_MBADDR = P_TAG + max2(PEND_W, NW_W);
-static constexpr int P_MBV    = P_MBADDR + LMEM_LOG - 3;
-static constexpr int P_CMP    = P_MBV + 1;
-static constexpr int P_HART   = P_CMP + ZCW;
+// dlmem_line_pkt_t from its last field up.
+static constexpr int P_MBADDR = 0;
+static constexpr int P_DATA   = P_MBADDR + LMEM_LOG - 3;
+static constexpr int P_BYTEEN = P_DATA + 1024;
+static constexpr int P_LINE   = P_BYTEEN + 128;
+static constexpr int P_HART   = P_LINE + LMEM_LOG - 7;
 static constexpr int P_UNS    = P_HART + HART_W;
 static constexpr int P_AOP    = P_UNS + 1;
-static constexpr int P_DATA   = P_AOP + AOW;
-static constexpr int P_BYTEEN = P_DATA + 64;
-static constexpr int P_ADDR   = P_BYTEEN + 8;
-static constexpr int P_OP     = P_ADDR + LMEM_LOG - 3;
+static constexpr int P_AMO    = P_AOP + AOW;
 
 // A store-family transfer: x's box and descriptor, or a bulk range (x.bytes
 // from x.smem to x.base), as the engine receives it.
@@ -1643,12 +1639,19 @@ static bool run_store(const char* name, std::vector<St> ss, int ready_pct, int m
         if (dut->row_out_valid && dut->row_out_ready) {
             ++pkts;
             auto pb = [&](int lsb, int w) { return port_bits(dut->row_out_data, lsb, w); };
-            uint32_t be = uint32_t(pb(P_BYTEEN, 8)), op = uint32_t(pb(P_AOP, AOW));
-            uint64_t addr = pb(P_ADDR, LMEM_LOG - 3) * 8, data = pb(P_DATA, 64);
-            if (pb(P_OP, 2) != 3 || !pb(P_MBV, 1) || !cl || pb(P_MBADDR, LMEM_LOG - 3) != cl->x.mbar
+            // The element's doubleword is the one with byte enables.
+            uint32_t be = 0, words = 0, op = uint32_t(pb(P_AOP, AOW));
+            uint64_t addr = 0, data = 0;
+            for (int i = 0; i < 16; ++i) {
+                uint32_t e = uint32_t(pb(P_BYTEEN + 8 * i, 8));
+                if (e == 0) continue;
+                ++words; be = e; data = pb(P_DATA + 64 * i, 64);
+                addr = pb(P_LINE, LMEM_LOG - 7) * 128 + 8 * i;
+            }
+            if (!pb(P_AMO, 1) || words != 1 || !cl || pb(P_MBADDR, LMEM_LOG - 3) != cl->x.mbar
              || uint32_t(dut->row_out_dst) != cl->dcore) {
-                printf("%s: packet op %lu mbar_valid %lu mbar 0x%lx dst %u\n", name, (unsigned long)pb(P_OP, 2),
-                       (unsigned long)pb(P_MBV, 1), (unsigned long)pb(P_MBADDR, LMEM_LOG - 3), uint32_t(dut->row_out_dst));
+                printf("%s: packet amo %lu of %u words, mbar 0x%lx dst %u\n", name, (unsigned long)pb(P_AMO, 1), words,
+                       (unsigned long)pb(P_MBADDR, LMEM_LOG - 3), uint32_t(dut->row_out_dst));
                 ok = false;
             }
             uint32_t w = __builtin_popcount(be), lo = __builtin_ctz(be ? be : 1);

@@ -16,8 +16,7 @@
 // Scenarios of the SM port bench, shared by the RTL testbench and its SimX
 // twin. Each scenario's expectation is a structural formula (flits per packet
 // by the port's format, one link of EGRESS_BYTES / FLIT flits per cycle, the
-// memory side's blocks per cycle, the ejection link's flits per cycle), checked
-// to equal sm_port_ref.h's steady state on the same stream; H100 rates of the
+// memory side's blocks per cycle), checked to equal sm_port_ref.h's steady state on the same stream; H100 rates of the
 // same streams are printed as H100REF lines (SMPORT_flit_h100.md), never judged.
 
 #include <sm_port_ref.h>
@@ -28,7 +27,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -46,11 +44,7 @@ inline SmPortCfg knob_cfg() {
   SmPortCfg c{};
   c.egress_bytes  = VX_CFG_SM_EGRESS_BYTES;
   c.flit_bytes    = VX_CFG_SM_EGRESS_BEAT;
-  c.eject_bytes   = VX_CFG_SM2SM_EJECT_BYTES;
   c.ingress_bytes = VX_CFG_SM_INGRESS_BYTES;
-  c.w_fill        = VX_CFG_SM_INGRESS_FILL_WEIGHT;
-  c.w_dsmem       = VX_CFG_SM_INGRESS_DSMEM_WEIGHT;
-  c.rsp_slots     = VX_CFG_DLMEM_INGRESS_SLOTS;
   return c;
 }
 
@@ -105,14 +99,6 @@ inline uint32_t flits_of(const LineReq& r, const SmPortCfg& cfg) {
 inline SmEgressItem egress_item(const LineReq& r, const SmPortCfg& cfg) {
   SmEgressItem it;
   it.flits = flits_of(r, cfg);
-  it.l2 = true;
-  return it;
-}
-
-inline SmEgressItem dsm_item() {
-  SmEgressItem it;
-  it.flits = 1;
-  it.l2 = false;
   return it;
 }
 
@@ -132,17 +118,12 @@ struct Scenario {
   std::string name;
   std::vector<LineReq> l1;      // cycled; empty = idle
   std::vector<LineReq> tma;
-  bool dsm_req = false;         // this SM's SM-to-SM messages, one per cycle offered
-  bool dsm_rsp = false;         // replies this SM serves
-  bool arr_req = false;         // SM-to-SM requests arriving for this SM
   uint32_t mem_delay = 8;       // reads answered after this many cycles
-  std::function<bool(uint64_t)> dsm_out_ready = [](uint64_t) { return true; };
 };
 
 // Class payloads per cycle in the measured window.
 struct Rates {
-  double l2_bytes = 0, l2_lines = 0, l2_reqs = 0, dsm_req = 0, dsm_rsp = 0;
-  double fill_sectors = 0, arr_msgs = 0;
+  double l2_bytes = 0, l2_lines = 0, l2_reqs = 0, fill_sectors = 0;
 };
 
 // The golden's steady state on the scenario's offered load (sinks ready).
@@ -162,29 +143,27 @@ inline Rates golden(const Scenario& s, const SmPortCfg& cfg_, uint32_t mem_blk) 
     std::vector<std::pair<int, SmEgressItem>> cand;
     if (!s.l1.empty()) cand.push_back({0, egress_item(s.l1[i1 % s.l1.size()], cfg_)});
     if (!s.tma.empty()) cand.push_back({1, egress_item(s.tma[i2 % s.tma.size()], cfg_)});
-    if (s.dsm_req) cand.push_back({2, dsm_item()});
     for (size_t k = 0; k < cand.size(); ++k) {
       auto& x = cand[(turn + k) % cand.size()];
-      if (eg.req_can_push()) {
+      if (eg.can_push()) {
         SmEgressItem it = x.second;
         // The source in the low bits, its stream position above: a popped
         // packet may be up to the FIFO depth behind the latest push.
         it.id = (uint64_t)x.first | ((uint64_t)(x.first == 1 ? i2 : i1) << 2);
-        eg.req_push(it);
+        eg.push(it);
         if (x.first == 0) ++i1;
         if (x.first == 1) ++i2;
         turn = (uint32_t)((turn + k + 1) % cand.size());
         break;
       }
     }
-    if (s.dsm_rsp && eg.rsp_can_push())
-      eg.rsp_push(dsm_item());
-    auto p = eg.tick(backlog == 0, true, true);
+    SmEgressItem out;
+    const bool left = eg.tick(backlog == 0, &out);
     const bool win = (c >= WARM);
     const LineReq* lr = nullptr;
-    if (p.req && p.req_item.l2) {
-      size_t k = (size_t)(p.req_item.id >> 2);
-      lr = ((p.req_item.id & 3) == 0) ? &s.l1[k % s.l1.size()] : &s.tma[k % s.tma.size()];
+    if (left) {
+      size_t k = (size_t)(out.id >> 2);
+      lr = ((out.id & 3) == 0) ? &s.l1[k % s.l1.size()] : &s.tma[k % s.tma.size()];
     }
     if (lr) {
       uint32_t nblk = mem_blk ? blocks_touched(*lr, mem_blk) : 1;
@@ -193,41 +172,23 @@ inline Rates golden(const Scenario& s, const SmPortCfg& cfg_, uint32_t mem_blk) 
       if (!lr->rw)
         fills.push_back(c + nblk + s.mem_delay);
     }
-    {
-      bool valid[SmIngressRef::NSRC] = {!fills.empty() && fills.front() <= c, s.arr_req, false};
-      uint32_t sectors[SmIngressRef::NSRC] = {SECTORS, 1, 0};
-      bool ready[SmIngressRef::NSRC] = {true, true, true};
-      bool pass[SmIngressRef::NSRC];
-      ig.tick(valid, sectors, ready, pass);
-      if (pass[SmIngressRef::FILL]) {
-        fills.pop_front();
-        if (win) r.fill_sectors += SECTORS;
-      }
-      if (pass[SmIngressRef::DSM_REQ] && win)
-        r.arr_msgs += 1;
+    if (ig.tick(!fills.empty() && fills.front() <= c, SECTORS, true)) {
+      fills.pop_front();
+      if (win) r.fill_sectors += SECTORS;
     }
-    if (!win)
-      continue;
-    if (p.req) {
-      if (lr) {
-        r.l2_reqs += 1;
-        r.l2_lines += lr->rw ? 0 : 1;
-        r.l2_bytes += lr->rw ? popcnt(lr->be) : 0;
-      } else {
-        r.dsm_req += 1;
-      }
+    if (win && lr) {
+      r.l2_reqs += 1;
+      r.l2_lines += lr->rw ? 0 : 1;
+      r.l2_bytes += lr->rw ? popcnt(lr->be) : 0;
     }
-    if (p.rsp)
-      r.dsm_rsp += 1;
   }
-  for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.dsm_req, &r.dsm_rsp, &r.fill_sectors, &r.arr_msgs})
+  for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.fill_sectors})
     *v /= WINDOW;
   return r;
 }
 
-// The scenarios: the L1TEX sources alone, both sources, the ingress, and in
-// DLMEM builds the SM-to-SM classes.
-inline std::vector<Scenario> scenarios(bool dlmem) {
+// The scenarios: each L1TEX source's streams, both sources, and the ingress.
+inline std::vector<Scenario> scenarios() {
   const uint32_t S = SECTORS;
   std::vector<Scenario> v;
   Scenario s;
@@ -247,13 +208,6 @@ inline std::vector<Scenario> scenarios(bool dlmem) {
     v.push_back(s);
   }
   s = Scenario{}; s.name = "fills alone"; s.l1 = {sectors_req(false, S, FLIT)}; s.mem_delay = 4; v.push_back(s);
-  if (dlmem) {
-    s = Scenario{}; s.name = "SM-to-SM messages alone"; s.dsm_req = true; v.push_back(s);
-    s = Scenario{}; s.name = "both classes"; s.l1 = {sectors_req(true, S, FLIT)}; s.dsm_rsp = true; v.push_back(s);
-    s = Scenario{}; s.name = "SM-to-SM arrivals alone"; s.arr_req = true; v.push_back(s);
-    s = Scenario{}; s.name = "fills and arrivals"; s.l1 = {sectors_req(false, S, FLIT)}; s.arr_req = true;
-    s.mem_delay = 4; v.push_back(s);
-  }
   return v;
 }
 
@@ -284,7 +238,6 @@ inline std::vector<Expect> expectations(const Scenario& s, const Rates& r, const
   Rates g = golden(s, cfg, mem_blk);
   const std::string& n = s.name;
   const double units = cfg.egress_bytes / cfg.flit_bytes;
-  const double eject = cfg.eject_bytes / cfg.flit_bytes;
   std::vector<Expect> v;
   auto add = [&](const std::string& what, double got, double formula, double gold, double tol) {
     v.push_back({n + ": " + what, got, formula, tol, 0});
@@ -302,7 +255,7 @@ inline std::vector<Expect> expectations(const Scenario& s, const Rates& r, const
     add("requests/cycle", r.l2_reqs, s.l1.size() / cyc, g.l2_reqs, 0.01);
     return v;
   }
-  if (!s.l1.empty() && s.tma.empty() && !s.dsm_rsp && !s.arr_req) {
+  if (!s.l1.empty() && s.tma.empty()) {
     const LineReq& q = s.l1[0];
     double pr = packet_rate(q, cfg, mem_blk);
     std::printf("  %s: %u flit(s) per packet\n", n.c_str(), flits_of(q, cfg));
@@ -334,27 +287,6 @@ inline std::vector<Expect> expectations(const Scenario& s, const Rates& r, const
   }
   if (n == "L1 and TMA writes") {
     add("B/cycle", r.l2_bytes, units * cfg.flit_bytes, g.l2_bytes, 0.01);
-    return v;
-  }
-  if (n == "SM-to-SM messages alone") {
-    add("messages/cycle", r.dsm_req, std::min(1.0, units), g.dsm_req, 0.01);
-    h100ref("sm_port_dsmem_store_Bpc_sd_lanes", 21.3, r.dsm_req * 8);
-    return v;
-  }
-  if (n == "both classes") {
-    // Round robin per flit: each class takes every other flit.
-    add("request flits/cycle", r.l2_bytes / cfg.flit_bytes, units / 2, g.l2_bytes / cfg.flit_bytes, 0.01);
-    add("replies/cycle", r.dsm_rsp, units / 2, g.dsm_rsp, 0.01);
-    return v;
-  }
-  if (n == "SM-to-SM arrivals alone") {
-    add("messages/cycle", r.arr_msgs, eject, g.arr_msgs, 0.02);
-    return v;
-  }
-  if (n == "fills and arrivals") {
-    double ratio = (r.arr_msgs > 0) ? r.fill_sectors / r.arr_msgs : 0;
-    v.push_back({n + ": fill sectors : arrivals", ratio, g.fill_sectors / g.arr_msgs, 0.02, 0});
-    v.push_back({n + ": arrivals/cycle within the ejection link", std::min(r.arr_msgs, eject), r.arr_msgs, 0, 1e-9});
     return v;
   }
   return v;

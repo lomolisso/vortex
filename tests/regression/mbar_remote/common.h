@@ -74,7 +74,7 @@ typedef struct {
 #define NUM_OBJS   8
 #define LM_COST    8    // cost: the window stores' targets
 #define MAX_STORES 8
-#define LM_FLAG    (LM_COST + MAX_STORES)   // data, tx: 1 + the last phase in which a peer said it is about to wait
+#define LM_FLAG    (LM_COST + MAX_STORES)   // 1 + the last phase in which a peer (data) or each of its warps, a byte each (tx), said it is about to wait
 #define LM_DONE    (LM_FLAG + 1)            // data, tx: thread-phases whose ops the block has issued (uint32)
 #define LM_COMP    (LM_DONE + 1)            // MAX_CLUSTER x MAX_ROUNDS uint32: the completion records
 #define LM_DATA    (LM_COMP + MAX_CLUSTER * MAX_ROUNDS / 2)   // data: two buffers of `elems` doublewords

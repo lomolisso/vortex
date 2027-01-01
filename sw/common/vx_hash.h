@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 // The functions that spread addresses, C++ form of hw/rtl/hash: home partition, slice, L2 lane
-// and set, L1 set, DRAM bank. Each takes a line address and has its own setting VX_CFG_HASH_<place>;
+// and set, L1 set, DRAM bank, path between two SMs. Each takes a line address and has its own setting VX_CFG_HASH_<place>;
 // 0 is always the plain low bits. docs/address_hashing.md says how to add one.
 
 static constexpr uint32_t VX_HASH_SEL_MAX = 9;    // partition and slice bits
@@ -68,6 +68,15 @@ static constexpr uint32_t vx_hash_l1_set(uint64_t line, uint32_t set_bits, uint3
   case 1:  return vx_hash_fold(line, set_bits);
   case 2:  return vx_hash_sum(line, set_bits);
   default: return uint32_t(line) & ((1u << set_bits) - 1);
+  }
+}
+
+// Path of a packet between two SMs among `paths` equal ways (the uplinks of a CPC), a power of two
+static constexpr uint32_t vx_hash_sm2sm_path(uint64_t line, uint32_t target, uint32_t paths, uint32_t kind) {
+  const uint32_t bits = vx_hash_log2(paths);
+  switch (kind) {
+  case 1:  return vx_hash_fold(line, bits) ^ vx_hash_fold(target, bits);
+  default: return uint32_t(line) & (paths - 1);
   }
 }
 
@@ -313,6 +322,7 @@ static_assert(VX_CFG_HASH_HOME >= 0 && VX_CFG_HASH_HOME <= 2, "unknown VX_CFG_HA
 static_assert(VX_CFG_HASH_SLICE >= 0 && VX_CFG_HASH_SLICE <= 2, "unknown VX_CFG_HASH_SLICE");
 static_assert(VX_CFG_HASH_L2_SET >= 0 && VX_CFG_HASH_L2_SET <= 2, "unknown VX_CFG_HASH_L2_SET");
 static_assert(VX_CFG_HASH_L1_SET >= 0 && VX_CFG_HASH_L1_SET <= 2, "unknown VX_CFG_HASH_L1_SET");
+static_assert(VX_CFG_HASH_SM2SM_PATH >= 0 && VX_CFG_HASH_SM2SM_PATH <= 1, "unknown VX_CFG_HASH_SM2SM_PATH");
 
 static constexpr vx_hash_t vx_hash_cfg = vx_hash_make(
   VX_CFG_NUM_PARTITIONS, VX_CFG_MPS_PER_PARTITION, VX_CFG_LTCS_PER_MP * VX_CFG_SLICES_PER_LTC,
@@ -325,6 +335,7 @@ static constexpr uint64_t vx_hash_place(uint64_t addr) { return vx_hash_plain ? 
 static constexpr uint64_t vx_hash_unplace(uint64_t place) { return vx_hash_plain ? place : vx_hash_unplace(place, vx_hash_cfg); }
 static constexpr uint32_t vx_hash_chunk_bits() { return vx_hash_plain ? 7 + vx_hash_log2(VX_CFG_NUM_SLICES) : vx_hash_chunk_bits(vx_hash_cfg); }
 static constexpr uint32_t vx_hash_l1_set(uint64_t line, uint32_t set_bits) { return vx_hash_l1_set(line, set_bits, VX_CFG_HASH_L1_SET); }
+static constexpr uint32_t vx_hash_sm2sm_path(uint64_t line, uint32_t target, uint32_t paths) { return vx_hash_sm2sm_path(line, target, paths, VX_CFG_HASH_SM2SM_PATH); }
 
 #if VX_CFG_HASH_DRAM_BANK == 0
 #define VX_HASH_DRAM_BANK VX_HASH_DRAM_BANK_0

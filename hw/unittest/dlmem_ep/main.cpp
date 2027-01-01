@@ -11,12 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// DLMEM endpoints testbench: VX_dlmem_ep_top (per core an egress, an ingress
-// and a store tracker, joined by a request and a response network) driven by
-// the bench shared with the SimX unit test (tests/unittest/dlmem_ep).
+// DLMEM endpoints testbench: VX_dlmem_ep_top (per SM an egress, an ingress, a
+// store tracker and the release unit, joined by the GPC's SM-to-SM network)
+// driven by the bench shared with the SimX unit test (tests/unittest/dlmem_ep).
 //
 // Modes: random all-to-all (its AMOs include mbarrier arrive and tx ops),
-// hotspot (AMO adds on one word of core 0), storeflood (credits bind),
+// hotspot (AMO adds on one word of core 0), storeflood (stores only),
 // loadflood (pending entries bind), backpressure (LSU response ready 10%),
 // lrsc (remote LR/SC mixed with loads and stores) and latency (a fixed
 // schedule with always-ready sinks; --csv writes src,dst,op,seq,issue_cycle,
@@ -25,7 +25,8 @@
 //
 // Built with LRSC_ASSERT=1, a remote LR or SC must stop the simulation on the
 // egress assertion, as it would in the core. --mode=async[-random] runs the
-// st.async/red.async bench (dlmem_async_bench.h), --mode=rows* the DXA rows.
+// st.async/red.async bench (dlmem_async_bench.h), --mode=rows* the lines
+// of the TMA engine (dlmem_rows_bench.h).
 
 #include "vl_simulator.h"
 #include "VVX_dlmem_ep_top.h"
@@ -97,7 +98,7 @@ using ep::NW;
 
 class RtlDut final : public ep::Dut {
 public:
-  RtlDut() : st_out_(NCC, 0), ld_out_(NCC, 0), slot_out_(NCC, 0) {
+  RtlDut() : ld_out_(NCC, 0) {
     auto* t = sim_.operator->();
     t->reset = 1;
     this->drive(ep::In());
@@ -106,12 +107,6 @@ public:
     }
     t->reset = 0;
     t->eval();
-  }
-
-  // An ingress slot frees as its response enters the ingress output buffer
-  // (two entries), so requests in flight past the slot table can reach SLOTS+2.
-  uint32_t slot_bound() const override {
-    return ep::SLOTS + 2;
   }
 
   void cycle(const ep::In& in, ep::Out& out) override {
@@ -145,31 +140,21 @@ public:
       q.data = get_bits(t->lmem_req_data, c * 64, 64);
       q.cmp = get_bits(t->lmem_req_amo_cmp, c * 64, 64);
 
-      out.ack_valid[c] = get_bits(t->ack_valid, c, 1);
-      out.ack_wid[c] = uint32_t(get_bits(t->ack_wid, c * 8, 8));
+      out.sent_valid[c] = get_bits(t->sent_valid, c, 1);
+      out.sent_wid[c] = uint32_t(get_bits(t->sent_wid, c * 8, 8));
       out.sinks_ready[c] = get_bits(t->rsp_ej_ready, c, 1) && get_bits(t->lmem_rsp_ready, c, 1);
 
-      // The network handshakes give the bounds the bench checks: stores and
-      // loads/AMOs in flight per source, requests in flight per ingress.
-      if (get_bits(t->req_inj_fire, c, 1)) {
-        if (get_bits(t->req_inj_op, c * 2, 2) == vortex::dlmem_ref::DLMEM_OP_ST) {
-          ++st_out_[c];
-        } else {
-          ++ld_out_[c];
-        }
+      // Loads and atomics between the egress and their answer.
+      if (get_bits(t->req_inj_fire, c, 1) && get_bits(t->req_inj_op, c * 2, 2) != vortex::dlmem_ref::DLMEM_OP_ST) {
+        ++ld_out_[c];
       }
-      if (get_bits(t->rsp_ej_fire, c, 1)) {
-        if (get_bits(t->rsp_ej_ack, c, 1)) {
-          --st_out_[c];
-        } else {
-          --ld_out_[c];
-        }
+      if (get_bits(t->rsp_ej_fire, c, 1) && !get_bits(t->rsp_ej_ack, c, 1)) {
+        --ld_out_[c];
       }
-      slot_out_[c] += get_bits(t->req_ej_fire, c, 1);
-      slot_out_[c] -= get_bits(t->rsp_inj_fire, c, 1);
-      out.st_out[c] = st_out_[c];
       out.ld_out[c] = ld_out_[c];
-      out.slot_out[c] = slot_out_[c];
+    }
+    for (uint32_t p = 0; p < NP; ++p) {
+      out.granted[p] = get_bits(t->rel_granted, p, 1);
     }
 
     tick_ = sim_.step(tick_, 2);
@@ -180,6 +165,8 @@ public:
       out.eg_empty[c] = get_bits(t->egress_empty, c, 1);
       out.in_empty[c] = get_bits(t->ingress_empty, c, 1);
       out.wt_empty[c] = get_bits(t->wtrack_empty, c, 1);
+      out.warp_clean[c] = uint32_t(get_bits(t->warp_clean, c * NW, NW));
+      out.rel_empty[c] = get_bits(t->release_empty, c, 1) && get_bits(t->port_empty, c, 1);
     }
   }
 
@@ -209,6 +196,7 @@ private:
       set_bits(t->wt_inc_valid, p, 1, in.inc_valid[p]);
       set_bits(t->wt_inc_wid, p * 8, 8, in.inc_wid[p]);
       set_bits(t->wt_inc_cnt, p * 8, 8, in.inc_cnt[p]);
+      set_bits(t->rel_request, p, 1, in.release[p]);
     }
     for (uint32_t c = 0; c < NCC; ++c) {
       set_bits(t->lmem_req_ready, c, 1, in.lmem_ready[c]);
@@ -216,28 +204,22 @@ private:
       set_bits(t->lmem_rsp_tag, c * 16, 16, in.lrsp_tag[c]);
       set_bits(t->lmem_rsp_data, c * 64, 64, in.lrsp_data[c]);
     #ifdef DLMEM_EP_ROWS
-      // No row flits: every slot occupied, the DMA port always ready.
+      // No lines: every slot occupied, the DMA port always ready.
+      set_bits(t->line_valid, c, 1, 0);
       set_bits(t->slot_valid, c * NW, NW, ~0ull);
       set_bits(t->dma_ready, c, 1, 1);
     #endif
     }
-  #ifdef DLMEM_EP_ROWS
-    for (uint32_t s = 0; s < ep::NUM_SOCKETS; ++s) {
-      set_bits(t->row_valid, s, 1, 0);
-    }
-  #endif
   }
 
   vl_simulator<VVX_dlmem_ep_top> sim_;
   uint64_t tick_ = 0;
-  std::vector<uint32_t> st_out_;
   std::vector<uint32_t> ld_out_;
-  std::vector<uint32_t> slot_out_;
 };
 
 #ifdef DLMEM_EP_ROWS
-// The same endpoints driven by the row-flit bench: row ports per socket, the
-// DMA and local-memory ports per core; the LSU ports stay idle.
+// The same endpoints driven by the line bench: the engine's line port, the DMA
+// and the local-memory port of each SM; the LSU ports stay idle.
 class RowRtlDut final : public rows::Dut {
 public:
   RowRtlDut() {
@@ -261,20 +243,17 @@ public:
     this->drive(in);
     t->eval();
 
-    for (uint32_t s = 0; s < rows::NUM_SOCKETS; ++s) {
-      out.row_fire[s] = (in.row[s] != nullptr) && get_bits(t->row_ready, s, 1);
-    }
     for (uint32_t c = 0; c < NCC; ++c) {
+      out.line_fire[c] = (in.line[c] != nullptr) && get_bits(t->line_ready, c, 1);
       auto& d = out.dma[c];
       d.fire = get_bits(t->dma_valid, c, 1) && in.dma_ready[c];
       d.addr = uint32_t(get_bits(t->dma_addr, c * 32, 32));
-      for (uint32_t b = 0; b < rows::NBANKS; ++b) {
-        d.word[b] = get_bits(t->dma_data, (c * rows::NBANKS + b) * 64, 64);
-        d.byteen[b] = uint8_t(get_bits(t->dma_byteen, (c * rows::NBANKS + b) * 8, 8));
+      for (uint32_t w = 0; w < rows::WORDS; ++w) {
+        d.word[w] = get_bits(t->dma_data, (c * rows::WORDS + w) * 64, 64);
+        d.byteen[w] = uint8_t(get_bits(t->dma_byteen, (c * rows::WORDS + w) * 8, 8));
       }
       d.slot = uint32_t(get_bits(t->dma_slot, c * 8, 8));
       d.remote = get_bits(t->dma_remote, c, 1);
-      d.last = get_bits(t->dma_last, c, 1);
 
       auto& q = out.lmem[c];
       q.fire = get_bits(t->lmem_req_valid, c, 1) && in.lmem_ready[c];
@@ -306,17 +285,19 @@ private:
       set_bits(t->lsu_req_valid, p, 1, 0);
       set_bits(t->lsu_rsp_ready, p, 1, 1);
       set_bits(t->wt_inc_valid, p, 1, 0);
+      set_bits(t->rel_request, p, 1, 0);
     }
-    for (uint32_t s = 0; s < rows::NUM_SOCKETS; ++s) {
-      const rows::Flit* f = in.row[s];
-      set_bits(t->row_valid, s, 1, f != nullptr);
-      set_bits(t->row_dst, s * 8, 8, f ? f->dst : 0);
-      set_bits(t->row_src, s * 8, 8, f ? f->src : 0);
-      set_bits(t->row_compl, s, 1, f && f->compl_);
-      set_bits(t->row_addr, s * 32, 32, f ? f->addr : 0);
-      set_bits(t->row_byteen, s * 8, 8, f ? f->byteen : 0);
-      set_bits(t->row_data, s * 64, 64, f ? f->data : 0);
-      set_bits(t->row_slot, s * 8, 8, f ? f->slot : 0);
+    for (uint32_t c = 0; c < NCC; ++c) {
+      const rows::Line* f = in.line[c];
+      set_bits(t->line_valid, c, 1, f != nullptr);
+      set_bits(t->line_dst, c * 8, 8, f ? f->dst : 0);
+      set_bits(t->line_slot, c * 8, 8, f ? f->slot : 0);
+      set_bits(t->line_addr, c * 32, 32, f ? f->addr : 0);
+      set_bits(t->line_mbar, c * 32, 32, f ? f->mbar : 0);
+      for (uint32_t w = 0; w < rows::WORDS; ++w) {
+        set_bits(t->line_byteen, (c * rows::WORDS + w) * 8, 8, f ? f->byteen[w] : 0);
+        set_bits(t->line_data, (c * rows::WORDS + w) * 64, 64, f ? f->word[w] : 0);
+      }
     }
     for (uint32_t c = 0; c < NCC; ++c) {
       set_bits(t->slot_valid, c * NW, NW, in.slot_valid[c]);
@@ -334,7 +315,7 @@ private:
 };
 
 int run_rows(const std::string& mode, const std::vector<uint32_t>& seeds, uint32_t copies, const std::string& csv) {
-  for (auto seed : (mode == "rows") ? std::vector<uint32_t>{seeds.front()} : seeds) {
+  for (auto seed : (mode != "rows-random") ? std::vector<uint32_t>{seeds.front()} : seeds) {
     rows::Options opts;
     opts.mode = mode;
     opts.seed = seed;
@@ -347,8 +328,9 @@ int run_rows(const std::string& mode, const std::vector<uint32_t>& seeds, uint32
                 << " [" << failures << " check(s)]" << std::endl;
       return 1;
     }
-    std::cout << "mode " << mode << " seed " << seed << ": cycles=" << bench.cycles() << " flits=" << bench.flits()
-              << " completions=" << bench.compls() << " row_stalls=" << bench.stalls() << std::endl;
+    std::cout << "mode " << mode << " seed " << seed << ": cycles=" << bench.cycles() << " lines=" << bench.lines()
+              << " completions=" << bench.compls() << " stalls=" << bench.stalls()
+              << " overtaken=" << bench.overtaken() << std::endl;
     if (mode == "rows" && !csv.empty()) {
       bench.write_csv(csv);
       std::cout << "wrote " << csv << std::endl;
@@ -359,7 +341,7 @@ int run_rows(const std::string& mode, const std::vector<uint32_t>& seeds, uint32
 #endif
 
 // The same endpoints driven by the st.async/red.async bench: each core's
-// first LSU port carries translated async lanes; the row ports stay idle.
+// first LSU port carries translated async lanes; the line ports stay idle.
 class AsyncRtlDut final : public async::Dut {
 public:
   AsyncRtlDut() {
@@ -421,11 +403,22 @@ public:
       q.hart = uint32_t(get_bits(t->lmem_req_hart_id, c * 32, 32));
       q.tag = uint32_t(get_bits(t->lmem_req_tag, c * 16, 16));
       q.data = get_bits(t->lmem_req_data, c * 64, 64);
-      bool ej = get_bits(t->rsp_ej_fire, c, 1);
-      bool ack = get_bits(t->rsp_ej_ack, c, 1);
-      out.ack_ej[c] = ej && ack;
-      out.data_ej[c] = ej && !ack;
-      out.wt_ack[c] = get_bits(t->ack_valid, c, 1);
+    #ifdef DLMEM_EP_ROWS
+      auto& d = out.dma[c];
+      d.fire = get_bits(t->dma_valid, c, 1) && in.dma_ready[c];
+      d.words = 0;
+      for (uint32_t w = 0; w < async::LINE_WORDS; ++w) {
+        uint32_t be = uint32_t(get_bits(t->dma_byteen, (c * async::LINE_WORDS + w) * 8, 8));
+        if (be != 0) {
+          d.words += d.fire;
+          d.waddr = uint32_t(get_bits(t->dma_addr, c * 32, 32)) * async::LINE_WORDS + w;
+          d.byteen = uint8_t(be);
+          d.data = get_bits(t->dma_data, (c * async::LINE_WORDS + w) * 64, 64);
+        }
+      }
+    #endif
+      out.reply[c] = get_bits(t->rsp_inj_fire, c, 1);
+      out.counted[c] = get_bits(t->sent_valid, c, 1);
     }
 
     tick_ = sim_.step(tick_, 2);
@@ -444,14 +437,15 @@ private:
       uint32_t c = p / NB;
       const async::Req* r = (p % NB == 0) ? in.req[c] : nullptr;
       set_bits(t->lsu_req_valid, p, 1, r != nullptr);
-      set_bits(t->lsu_req_rw, p, 1, r != nullptr);
+      set_bits(t->lsu_req_rw, p, 1, r && !r->lanes[__builtin_ctz(r->mask)]->ld);
       set_bits(t->lsu_req_mask, p * NL, NL, r ? r->mask : 0);
       set_bits(t->lsu_req_tag, p * 16, 16, r ? r->wid : 0);
       for (uint32_t l = 0; l < NL; ++l) {
         uint32_t i = p * NL + l;
         const async::Lane* lv = r ? r->lanes[l] : nullptr;
-        uint64_t addr = lv ? ((1ull << async_bit_) | (uint64_t(lv->mbar) << mb_lsb_)
-                              | (uint64_t(lv->dst) << async::LMEM_AW) | lv->waddr) : 0;
+        uint64_t addr = !lv ? 0 : (uint64_t(lv->dst) << async::LMEM_AW) | lv->waddr
+                                | (lv->ld ? (ep::DLMEM_BASE >> 3)
+                                          : ((1ull << async_bit_) | (uint64_t(lv->mbar) << mb_lsb_)));
         set_bits(t->lsu_req_addr, i * 64, 64, addr);
         set_bits(t->lsu_req_data, i * 64, 64, lv ? lv->data : 0);
         set_bits(t->lsu_req_byteen, i * 8, 8, lv ? lv->byteen : 0);
@@ -463,6 +457,7 @@ private:
       }
       set_bits(t->lsu_rsp_ready, p, 1, 1);
       set_bits(t->wt_inc_valid, p, 1, 0);
+      set_bits(t->rel_request, p, 1, 0);
     }
     for (uint32_t c = 0; c < NCC; ++c) {
       set_bits(t->lmem_req_ready, c, 1, in.lmem_ready[c]);
@@ -470,15 +465,11 @@ private:
       set_bits(t->lmem_rsp_tag, c * 16, 16, in.lrsp_tag[c]);
       set_bits(t->lmem_rsp_data, c * 64, 64, 0);
     #ifdef DLMEM_EP_ROWS
+      set_bits(t->line_valid, c, 1, 0);
       set_bits(t->slot_valid, c * NW, NW, ~0ull);
-      set_bits(t->dma_ready, c, 1, 1);
+      set_bits(t->dma_ready, c, 1, in.dma_ready[c]);
     #endif
     }
-  #ifdef DLMEM_EP_ROWS
-    for (uint32_t s = 0; s < ep::NUM_SOCKETS; ++s) {
-      set_bits(t->row_valid, s, 1, 0);
-    }
-  #endif
   }
 
   vl_simulator<VVX_dlmem_ep_top> sim_;
@@ -491,7 +482,7 @@ private:
 };
 
 int run_async(const std::string& mode, const std::vector<uint32_t>& seeds, uint32_t reqs, const std::string& csv) {
-  for (auto seed : (mode == "async") ? std::vector<uint32_t>{seeds.front()} : seeds) {
+  for (auto seed : (mode == "async" || mode == "async-order") ? std::vector<uint32_t>{seeds.front()} : seeds) {
     async::Options opts;
     opts.mode = mode;
     opts.seed = seed;
@@ -517,9 +508,9 @@ int run_async(const std::string& mode, const std::vector<uint32_t>& seeds, uint3
 void usage(const char* prog) {
   std::cerr << "usage: " << prog << " [--mode=random|hotspot|storeflood|loadflood|backpressure|lrsc|latency|all"
 #ifdef DLMEM_EP_ROWS
-               "|rows|rows-random|rows-retired"
+               "|rows|rows-random|rows-overtake|rows-retired"
 #endif
-               "|async|async-random]\n"
+               "|async|async-random|async-order|async-lines]\n"
                "       [--seed=N] [--reqs=N] [--csv=FILE] [--trace=FILE]" << std::endl;
 }
 
@@ -580,7 +571,7 @@ int main(int argc, char** argv) {
 #ifdef DLMEM_EP_ROWS
   if (!row_mode.empty()) {
     std::cout << "dlmem_ep rows: sockets=" << rows::NUM_SOCKETS << " socket_size=" << rows::SOCKET_SIZE
-              << " banks=" << rows::NBANKS << " warps=" << NW << std::endl;
+              << " warps=" << NW << std::endl;
     if (run_rows(row_mode, seeds, reqs, csv) != 0) {
       return 1;
     }
@@ -624,7 +615,7 @@ int main(int argc, char** argv) {
       std::cout << "mode " << mode << " seed " << seed << ": cycles=" << bench.cycles()
                 << " lane_ops=" << bench.lane_ops() << " lmem_ops=" << bench.lmem_ops()
                 << " max_st=" << bench.max_st() << " max_ld=" << bench.max_ld()
-                << " max_slots=" << bench.max_slot() << " digest=" << std::hex << bench.digest()
+                << " releases=" << bench.releases() << " longest=" << bench.max_release() << " digest=" << std::hex << bench.digest()
                 << std::dec << std::endl;
       if (mode == "latency" && !csv.empty()) {
         ep::Bench::write_csv(csv, bench.latency());

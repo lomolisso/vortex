@@ -80,11 +80,11 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     output wire [`VX_CFG_SOCKET_SIZE-1:0]                       lmem_rsp_ready,
     // Each requesting core's slot stride (cluster multicasts).
     input  wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] slot_stride,
-    // DLMEM row flits (cluster reductions), and bulk-group completion events.
-    output wire                                                 row_out_valid,
-    output wire [VX_dlmem_pkg::DLMEM_REQ_DATAW-1:0]             row_out_data,
-    output wire [DLMEM_CORE_W-1:0]                              row_out_dst,
-    input  wire                                                 row_out_ready,
+    // Packets for other SMs (cluster reductions), and bulk-group completion events.
+    output wire [`VX_CFG_SOCKET_SIZE-1:0]                       row_out_valid,
+    output wire [`VX_CFG_SOCKET_SIZE-1:0][VX_dlmem_pkg::DLMEM_LINE_DATAW-1:0] row_out_data,
+    output wire [`VX_CFG_SOCKET_SIZE-1:0][DLMEM_CORE_W-1:0]     row_out_dst,
+    input  wire [`VX_CFG_SOCKET_SIZE-1:0]                       row_out_ready,
     output wire [`VX_CFG_SOCKET_SIZE-1:0]                       bg_compl_valid,
     output wire [`VX_CFG_SOCKET_SIZE-1:0][$bits(dxa_bg_compl_t)-1:0] bg_compl,
 `endif
@@ -208,14 +208,16 @@ module VX_dxa_core_top import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
     VX_dlmem_bus_if #(
-        .DATAW (VX_dlmem_pkg::DLMEM_REQ_DATAW),
+        .DATAW (VX_dlmem_pkg::DLMEM_LINE_DATAW),
         .DST_W (DLMEM_CORE_W)
-    ) row_out_if[1]();
+    ) row_out_if[`VX_CFG_SOCKET_SIZE]();
 
-    assign row_out_if[0].ready = row_out_ready;
-    assign row_out_valid    = row_out_if[0].valid;
-    assign row_out_data     = row_out_if[0].data;
-    assign row_out_dst      = row_out_if[0].dst;
+    for (genvar i = 0; i < `VX_CFG_SOCKET_SIZE; ++i) begin : g_row_out
+        assign row_out_if[i].ready = row_out_ready[i];
+        assign row_out_valid[i]    = row_out_if[i].valid;
+        assign row_out_data[i]     = row_out_if[i].data;
+        assign row_out_dst[i]      = row_out_if[i].dst;
+    end
 
     dxa_bg_compl_t [`VX_CFG_SOCKET_SIZE-1:0] bg_compl_w;
     assign bg_compl = bg_compl_w;

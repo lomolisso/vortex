@@ -1240,7 +1240,7 @@ void run_fence_hold(MemOp op) {
   if (left[3] != 3) {
     fail(ctx, "the fence of warp 1 left at tick " + std::to_string(left[3]) + ", expected 3");
   }
-  // The egress reports one completion per cycle: a store's ack, a load's or AMO's done.
+  // The egress reports one completion per cycle: a store's departure, a load's or AMO's answer.
   for (uint32_t k = 0; k < 2; ++k) {
     (op == MemOp::ST ? wt->DecIn : wt->DoneIn).send(2, 1);
     step();
@@ -1457,7 +1457,7 @@ void run_fence_hold_local(MemOp op) {
 
 // The release hold, with both trackers as the core has them: a release op
 // (an AMO with .rl, or an mbarrier arrive) right behind its warp's uncommitted
-// local access, then behind its unacknowledged remote store, waits as a fence
+// local access, then behind its unsent remote store, waits as a fence
 // does and holds the load behind it; it leaves in the cycle the registered
 // drain rises. A plain AMO in the same spot leaves right behind the access,
 // and a drained warp's release op on another block is not held.
@@ -1606,9 +1606,109 @@ void run_rl_hold(MemOp first, MemOp rel) {
             << " a plain AMO and a drained warp's release op do not: ok" << std::endl;
 }
 
+// A release that other SMs may see also waits until DlmemRelease grants it, and
+// asks for the grant in every cycle it stands at the head of a drained warp; a
+// CTA fence and an arrive on the block's own mbarrier neither ask nor wait.
+void run_release_grant() {
+  auto& platform = SimPlatform::instance();
+  platform.set_num_workers(1);
+  auto cfg = make_cfg(2, 4, 2, 14);
+  const uint64_t db = cfg.dlmem_base;
+  const uint64_t sram = uint64_t(1) << cfg.lmem_log;
+  const std::string ctx = "release-grant";
+  auto dut = DlmemXlate::Create("release-grant", cfg, 0, 1, true, false);
+  bool granted = false, is_drained = false;
+  dut->set_drained_query([&](uint32_t) { return is_drained; });
+  dut->set_granted_query([&](uint32_t) { return granted; });
+  platform.reset();
+
+  uint32_t asked = 0, left = 0;       // of the request under test
+  bool last_leave = false;
+  auto step = [&]() {
+    platform.tick();
+    asked = left = 0;
+    auto& rel = dut->RelReqOut.at(0);
+    while (!rel.empty()) {
+      last_leave = rel.peek();
+      ++asked;
+      rel.pop();
+    }
+    for (auto* ch : {&dut->WtIncOut.at(0), &dut->LaccIncOut.at(0)}) {
+      while (!ch->empty())
+        ch->pop();
+    }
+    auto& out = dut->ReqOut.at(0);
+    while (!out.empty()) {
+      ++left;
+      out.pop();
+    }
+  };
+
+  // Slot 2: rank 0 is this core (slot 2), rank 1 lives on core 1.
+  dut->PeerWrIn.send({2, dlmem_ref::Row{2, {{0, 2}, {1, 3}}}, 0x1000}, 1);
+  step();
+
+  struct Case {
+    const char* what;
+    MemOp op;
+    uint64_t addr;
+    bool fence, cta, release;
+  };
+  const Case cases[] = {
+    {"fence",                         MemOp::FLUSH,       0,                       true,  false, true},
+    {"CTA fence",                     MemOp::FLUSH,       0,                       true,  true,  false},
+    {"release AMO, remote",           MemOp::AMO_ADD,     db + sram + 0x40,        false, false, true},
+    {"release AMO, shared memory",    MemOp::AMO_ADD,     cfg.lmem_base + 0x2040,  false, false, true},
+    {"release arrive, remote",        MemOp::MBAR_ARRIVE, db + sram + 0x300,       false, false, true},
+    {"release arrive, own window",    MemOp::MBAR_ARRIVE, db + 0x300,              false, false, true},
+    {"release arrive, own mbarrier",  MemOp::MBAR_ARRIVE, cfg.lmem_base + 0x2300,  false, false, false},
+  };
+  uint64_t uuid = 1;
+  for (auto& c : cases) {
+    auto expect = [&](const char* when, bool ask, bool leave) {
+      if (asked != ask || left != leave || (ask && last_leave != leave)) {
+        fail(ctx, std::string(c.what) + ", " + when + ": asked " + std::to_string(asked) + " (leaves "
+                  + std::to_string(last_leave) + "), left " + std::to_string(left) + "; expected "
+                  + std::to_string(ask) + " and " + std::to_string(leave));
+      }
+    };
+    granted = is_drained = false;
+    LsuReq req = window_req(uuid++, 2, c.addr, c.op);
+    req.flags.fence = c.fence;
+    req.flags.fence_cta = c.cta;
+    req.amo_rl = !c.fence;
+    dut->ReqIn.at(0).send(req, 1);
+    step();
+    for (uint32_t k = 0; k < 3; ++k) {
+      step();
+      expect("warp undrained", false, false);
+    }
+    is_drained = true;
+    if (!c.release) {
+      step();
+      expect("no grant needed", false, true);
+      continue;
+    }
+    for (uint32_t k = 0; k < 5; ++k) {
+      step();
+      expect("no grant yet", true, false);
+    }
+    granted = true;
+    step();
+    expect("granted", true, true);
+    step();
+    expect("gone", false, false);
+  }
+  if (!dut->empty()) {
+    fail(ctx, "stage not empty at the end");
+  }
+  platform.finalize();
+  std::cout << ctx << ": releases that leave the CTA wait for their grant, the CTA's own do not ask: ok" << std::endl;
+}
+
 // Arrive and tx ops on rank 1 (core 1): each leaves the next tick as a remote
 // AMO, flagged remote, at core 1's address of the word, op and rl unchanged,
-// counted by the remote tracker only. Behind the warp's unacknowledged remote
+// counted by the remote tracker only. Behind the warp's unsent remote
 // store, a release arrive (or arrive_tx) waits for the drain like a fence; a
 // relaxed one and an expect_tx leave right behind the store.
 void run_mbar_remote() {
@@ -1697,7 +1797,7 @@ void run_mbar_remote() {
     ack_all();
   }
 
-  // Behind an unacknowledged remote store.
+  // Behind an unsent remote store.
   const OpCase behind[] = {
     {MemOp::MBAR_ARRIVE, true}, {MemOp::MBAR_ARRIVE_TX, true},
     {MemOp::MBAR_ARRIVE, false}, {MemOp::MBAR_ARRIVE_TX, false}, {MemOp::MBAR_EXPECT_TX, false},
@@ -1985,6 +2085,7 @@ int main(int argc, char** argv) {
     run_rl_hold(MemOp::AMO_ADD, MemOp::MBAR_ARRIVE_TX);
   }
   if (mode == "all" || mode == "mbar-remote") {
+    run_release_grant();
     run_mbar_remote();
   }
   if (mode == "all" || mode == "random") {

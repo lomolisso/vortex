@@ -15,8 +15,9 @@
 
 // A per-warp count of tracked accesses: increments when they leave
 // translation, decrements when they complete. As the remote-access tracker,
-// drained[w] means every earlier remote store of warp w has committed in its
-// target bank and every earlier remote load or AMO has returned its data; as
+// drained[w] means every earlier remote store of warp w has left the SM, whose
+// order it then keeps (VX_dlmem_release knows when it is performed), and every
+// earlier remote load or AMO has returned its data; as
 // the local-access tracker, every earlier local load, store, AMO, LR/SC and
 // mbarrier op of warp w has been performed in its bank.
 module VX_dlmem_wtrack import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(

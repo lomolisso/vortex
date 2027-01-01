@@ -58,8 +58,9 @@ the programming model is CUDA's: a generic address window,
 | Knob | Default | Meaning |
 |---|---|---|
 | `VX_CFG_DLMEM_MAX_CLUSTER` | `min(8, NUM_CORES)` | largest distributed cluster (CUDA's portable limit is 8) |
-| `VX_CFG_DLMEM_STORE_CREDITS` | 8 | remote stores in flight per core, unacknowledged |
-| `VX_CFG_DLMEM_PENDING_SIZE` | 8 | remote loads and atomics in flight per core |
+| `VX_CFG_DSM_ACK_THRESHOLD` | 16 | remote stores of one core that make the target acknowledge them |
+| `VX_CFG_DSM_ACK_FLUSH` | 64 | cycles of an epoch; one without a further store makes it acknowledge the rest |
+| `VX_CFG_DLMEM_PENDING_SIZE` | 64 | remote loads and atomics in flight per core, a power of two that covers the round trip |
 
 Illegal combinations stop the build in the RTL (`` `error`` or an elaboration
 `$fatal`), in SimX (`static_assert`) and, for XLEN, in `vx_dlmem.h`
@@ -271,13 +272,22 @@ socket and a crossbar across sockets, connect them
   as with two; its response merge takes the three sides with no side starved.
 - **Store acknowledgements.** The local memory answers a store from the
   ingress input the cycle after the bank write, so an acknowledgement means
-  committed and visible to every core. The access tracker counts each warp's
-  remote accesses from the translation stage on until a store's
-  acknowledgement or a load's or atomic's data returns; FENCE, `BAR`,
-  cluster arrive and warp exit wait for the count to be zero.
-- **Credits.** The egress holds `VX_CFG_DLMEM_STORE_CREDITS` stores and
-  `VX_CFG_DLMEM_PENDING_SIZE` loads and atomics in flight; its response sink
-  never refuses.
+  committed and visible to every core. The target counts the stores it has
+  performed per sender and returns the count, once it reaches
+  `VX_CFG_DSM_ACK_THRESHOLD` or after `VX_CFG_DSM_ACK_FLUSH` idle cycles
+  (up to twice that many). The access tracker counts each warp's remote accesses
+  from the translation stage on until a store has left or a load's or atomic's
+  data returns; `BAR` and the CTA fence wait for that count to be zero, which
+  is enough inside the block because requests of one core for one line stay in
+  order.
+- **Releases.** A cluster fence, a global fence, a `.rl` access that other
+  cores can see, a global barrier and a warp's exit also wait until the core's
+  earlier stores are acknowledged. The core counts them under a phase bit,
+  which a release flips, so stores of the new phase cannot prolong the wait.
+  An async access (`st.async`, `red.async`, a bulk copy) is reported to its
+  mbarrier alone; nothing else waits for it.
+- **Entries.** The egress holds `VX_CFG_DLMEM_PENDING_SIZE` loads and atomics
+  in flight; its response sink never refuses.
 - **Atomics** (and the Zacas CAS) execute at the destination bank, carrying
   the issuer's hart id, so a remote store or atomic breaks other harts'
   reservations there. Remote LR/SC is a runtime assertion,

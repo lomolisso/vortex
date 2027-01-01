@@ -13,26 +13,22 @@
 
 `include "VX_define.vh"
 
-// One SM's ports to the GPC, cycle for cycle sm_port_ref::SmEgressRef and
-// SmIngressRef.
+// One SM's port to the L2, cycle for cycle sm_port_ref::SmEgressRef and
+// SmIngressRef. Nothing else uses it: messages between SMs have a port of
+// their own (VX_sm2sm_port).
 //
-// Egress: every request-class packet (the L1TEX sources' line requests and the
-// SM's own SM-to-SM messages) enters one in-order FIFO, one per cycle round
-// robin over the sources; the SM-to-SM replies this SM serves wait in a
-// response queue. The two heads share one link of EGRESS_BYTES / FLIT flits
-// per cycle, round robin per flit. A packet's header rides in the link's side
-// field with its first flit: a write then sends its touched sectors and, when
-// one is partial, the line's byte mask as one more flit; any other packet is
-// one flit (a read's or a fence's header, an atomic's operand sector, an
-// SM-to-SM message). The deserialiser at the far end rebuilds the request;
-// a packet whose last flit is sent leaves once its sink is ready, and a head
-// that cannot leave holds its queue.
+// Egress: the L1TEX sources' line requests enter one in-order FIFO, one per
+// cycle round robin over the sources. Its head has the link of EGRESS_BYTES /
+// FLIT flits per cycle. A packet's header rides in the link's side field with
+// its first flit: a write then sends its touched sectors and, when one is
+// partial, the line's byte mask as one more flit; any other packet is one flit
+// (a read's or a fence's header, an atomic's operand sector). The deserialiser
+// at the far end rebuilds the request; a packet whose last flit is sent leaves
+// once the output register takes it.
 //
-// Ingress: L2 replies pass their input register, then the ingress gate
-// with the SM-to-SM arrivals (VX_sm_ingress) and return to their source.
-module VX_sm_port import VX_gpu_pkg::*;
-    import VX_dlmem_pkg::*;
-#(
+// Ingress: L2 replies pass their input register, then the ingress link's gate
+// (VX_sm_ingress) and return to their source.
+module VX_sm_port import VX_gpu_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     parameter NUM_SRCS      = 1,    // L1TEX sources: 0 the L1, 1 the TMA engine
     parameter SRC_TAG_WIDTH = UUID_WIDTH + 1,
@@ -43,15 +39,6 @@ module VX_sm_port import VX_gpu_pkg::*;
 
     VX_mem_bus_if.slave     src_bus_if [NUM_SRCS],
     VX_mem_bus_if.master    mem_bus_if,
-
-    VX_dlmem_bus_if.slave   dsm_req_in_if,   // this SM's SM-to-SM requests
-    VX_dlmem_bus_if.master  dsm_req_out_if,
-    VX_dlmem_bus_if.slave   dsm_rsp_in_if,   // replies this SM serves
-    VX_dlmem_bus_if.master  dsm_rsp_out_if,
-    VX_dlmem_bus_if.slave   arr_req_in_if,   // requests arriving for this SM
-    VX_dlmem_bus_if.master  arr_req_out_if,
-    VX_dlmem_bus_if.slave   arr_rsp_in_if,   // replies arriving for this SM
-    VX_dlmem_bus_if.master  arr_rsp_out_if,
 
     // Each request of source 1 (the TMA engine) the request FIFO takes.
     output wire                                tma_acc_valid,
@@ -67,7 +54,6 @@ module VX_sm_port import VX_gpu_pkg::*;
     localparam SIDX_W     = `LOG2UP(SECTORS);
     localparam UNITS      = `VX_CFG_SM_EGRESS_BYTES / FLIT;
     localparam ING_UNITS  = `VX_CFG_SM_INGRESS_BYTES / FLIT;
-    localparam EJECT      = `VX_CFG_SM2SM_EJECT_BYTES / FLIT;
     localparam SRC_W      = `LOG2UP(NUM_SRCS);
     localparam LADDR_W    = `VX_CFG_MEM_ADDR_WIDTH - `CLOG2(LINE_SIZE);
     localparam MEM_TAG_W  = SRC_TAG_WIDTH + SECT_W + SRC_W;
@@ -75,41 +61,29 @@ module VX_sm_port import VX_gpu_pkg::*;
     // The serialiser's skid: the packet on the link and the next one, so the
     // link never idles on its own ready loop.
     localparam REQ_DEPTH  = 2;
-    // A reply leaves its ingress slot when it enters this queue, so no more
-    // than the ingress slots can wait.
-    localparam RSP_DEPTH  = DLMEM_INGRESS_SLOTS;
-    // An L2 packet's header: rw, line address, attributes, tag, the sectors it
+    // A packet's header: rw, line address, attributes, tag, the sectors it
     // names, whether a byte-mask flit follows, and an atomic's operand bytes.
-    localparam L2_HDR_W   = 1 + LADDR_W + MEM_ATTR_WIDTH + MEM_TAG_W + SECTORS + 1 + FLIT;
-    localparam L2_PAYLOAD = 1 + LADDR_W + LINE_SIZE * 8 + LINE_SIZE + MEM_ATTR_WIDTH + MEM_TAG_W;
-    localparam DSM_PAYLOAD = DLMEM_CORE_W + DLMEM_REQ_DATAW;
-    localparam RSP_PAYLOAD = DLMEM_CORE_W + DLMEM_RSP_DATAW;
-    localparam NUM_RSRCS   = NUM_SRCS + 1;
-    localparam REQ_PAYLOAD = `MAX(L2_PAYLOAD, DSM_PAYLOAD);
-    // An SM-to-SM message fills one flit and its side field.
-    localparam HDR_W       = `MAX(L2_HDR_W, `MAX(DSM_PAYLOAD, RSP_PAYLOAD) - FLIT_BITS);
-    localparam LINK_W      = HDR_W + FLIT_BITS;
+    localparam HDR_W      = 1 + LADDR_W + MEM_ATTR_WIDTH + MEM_TAG_W + SECTORS + 1 + FLIT;
+    localparam REQ_PAYLOAD = 1 + LADDR_W + LINE_SIZE * 8 + LINE_SIZE + MEM_ATTR_WIDTH + MEM_TAG_W;
+    localparam LINK_W     = HDR_W + FLIT_BITS;
 
 `ifndef DBG_TRACE_MEM
     `UNUSED_SPARAM (INSTANCE_ID)
 `endif
 
     `STATIC_ASSERT (FLIT == `VX_CFG_DCACHE_SECTOR_SIZE, ("sm port: the flit must be the L1 sector"))
-    `STATIC_ASSERT (UNITS >= 1 && `VX_CFG_SM_EGRESS_BYTES % FLIT == 0 && `VX_CFG_SM_INGRESS_BYTES % FLIT == 0
-                 && `VX_CFG_SM2SM_EJECT_BYTES % FLIT == 0,
-        ("sm port: the egress, ejection and ingress must be whole flits"))
+    `STATIC_ASSERT (UNITS >= 1 && `VX_CFG_SM_EGRESS_BYTES % FLIT == 0 && `VX_CFG_SM_INGRESS_BYTES % FLIT == 0,
+        ("sm port: the egress and ingress must be whole flits"))
     `STATIC_ASSERT (LINE_SIZE % FLIT == 0, ("sm port: the line must be whole sectors"))
     `STATIC_ASSERT (LINE_SIZE <= FLIT_BITS, ("sm port: a line's byte mask must fit one flit"))
-    `STATIC_ASSERT (`VX_CFG_SM2SM_EJECT_BYTES <= `VX_CFG_SM_INGRESS_BYTES, ("sm port: ejection above the ingress"))
     `STATIC_ASSERT (NUM_SRCS >= 1 && NUM_SRCS <= 2, ("sm port: one L1 and at most one TMA source"))
 
     ///////////////////////////////////////////////////////////////////////////
     // Request-class sources.
 
-    wire [NUM_RSRCS-1:0]                  rs_valid;
-    wire [NUM_RSRCS-1:0]                  rs_l2;
-    wire [NUM_RSRCS-1:0][REQ_PAYLOAD-1:0] rs_payload;
-    wire [NUM_RSRCS-1:0]                  rs_ready;
+    wire [NUM_SRCS-1:0]                  rs_valid;
+    wire [NUM_SRCS-1:0][REQ_PAYLOAD-1:0] rs_payload;
+    wire [NUM_SRCS-1:0]                  rs_ready;
 
     for (genvar i = 0; i < NUM_SRCS; ++i) begin : g_src
         wire [LINE_SIZE-1:0] be = src_bus_if[i].req_data.byteen;
@@ -134,7 +108,6 @@ module VX_sm_port import VX_gpu_pkg::*;
                                         src_bus_if[i].req_data.tag.value};
 
         assign rs_valid[i]   = src_bus_if[i].req_valid;
-        assign rs_l2[i]      = 1'b1;
         assign rs_payload[i] = REQ_PAYLOAD'({src_bus_if[i].req_data.rw,
                                              src_bus_if[i].req_data.addr,
                                              src_bus_if[i].req_data.data,
@@ -144,33 +117,28 @@ module VX_sm_port import VX_gpu_pkg::*;
         assign src_bus_if[i].req_ready = rs_ready[i];
     end
 
-    assign rs_valid[NUM_SRCS]   = dsm_req_in_if.valid;
-    assign rs_l2[NUM_SRCS]      = 1'b0;
-    assign rs_payload[NUM_SRCS] = REQ_PAYLOAD'({dsm_req_in_if.dst, dsm_req_in_if.data});
-    assign dsm_req_in_if.ready  = rs_ready[NUM_SRCS];
-
     ///////////////////////////////////////////////////////////////////////////
     // Admission: one push per cycle, round robin over the sources.
 
     wire [`CLOG2(REQ_DEPTH+1)-1:0] req_size;
     wire req_room = (32'(req_size) < REQ_DEPTH);
 
-    reg [`LOG2UP(NUM_RSRCS)-1:0] rr_last_r;
-    reg [`LOG2UP(NUM_RSRCS)-1:0] push_idx;
-    reg                          push_valid;
+    reg [`LOG2UP(NUM_SRCS)-1:0] rr_last_r;
+    reg [`LOG2UP(NUM_SRCS)-1:0] push_idx;
+    reg                         push_valid;
     always @(*) begin
         push_valid = 1'b0;
         push_idx   = '0;
-        for (integer k = NUM_RSRCS; k >= 1; --k) begin
-            if (rs_valid[(32'(rr_last_r) + k) % NUM_RSRCS] && req_room) begin
+        for (integer k = NUM_SRCS; k >= 1; --k) begin
+            if (rs_valid[(32'(rr_last_r) + k) % NUM_SRCS] && req_room) begin
                 push_valid = 1'b1;
-                push_idx   = `LOG2UP(NUM_RSRCS)'((32'(rr_last_r) + k) % NUM_RSRCS);
+                push_idx   = `LOG2UP(NUM_SRCS)'((32'(rr_last_r) + k) % NUM_SRCS);
             end
         end
     end
 
-    for (genvar i = 0; i < NUM_RSRCS; ++i) begin : g_ready
-        assign rs_ready[i] = push_valid && (push_idx == `LOG2UP(NUM_RSRCS)'(i));
+    for (genvar i = 0; i < NUM_SRCS; ++i) begin : g_ready
+        assign rs_ready[i] = push_valid && (push_idx == `LOG2UP(NUM_SRCS)'(i));
     end
 
     if (NUM_SRCS > 1) begin : g_tma_acc
@@ -187,52 +155,27 @@ module VX_sm_port import VX_gpu_pkg::*;
     end
 
     ///////////////////////////////////////////////////////////////////////////
-    // Request FIFO and response queue.
+    // Request FIFO.
 
-    wire req_pop, rsp_pop;
-    wire req_empty, rsp_empty;
+    wire                   req_pop;
+    wire                   req_empty;
     wire [REQ_PAYLOAD-1:0] req_head;
-    wire                   req_head_l2;
 
     VX_fifo_queue #(
-        .DATAW (1 + REQ_PAYLOAD),
+        .DATAW (REQ_PAYLOAD),
         .DEPTH (REQ_DEPTH)
     ) req_fifo (
         .clk      (clk),
         .reset    (reset),
         .push     (push_valid),
         .pop      (req_pop),
-        .data_in  ({rs_l2[push_idx], rs_payload[push_idx]}),
-        .data_out ({req_head_l2, req_head}),
+        .data_in  (rs_payload[push_idx]),
+        .data_out (req_head),
         .empty    (req_empty),
         `UNUSED_PIN (alm_empty),
         `UNUSED_PIN (full),
         `UNUSED_PIN (alm_full),
         .size     (req_size)
-    );
-
-    wire                   rsp_push;
-    wire [RSP_PAYLOAD-1:0] rsp_head;
-
-    wire [`CLOG2(RSP_DEPTH+1)-1:0] rsp_size;
-    assign rsp_push = dsm_rsp_in_if.valid && (32'(rsp_size) < RSP_DEPTH);
-    assign dsm_rsp_in_if.ready = rsp_push;
-
-    VX_fifo_queue #(
-        .DATAW (RSP_PAYLOAD),
-        .DEPTH (RSP_DEPTH)
-    ) rsp_fifo (
-        .clk      (clk),
-        .reset    (reset),
-        .push     (rsp_push),
-        .pop      (rsp_pop),
-        .data_in  ({dsm_rsp_in_if.dst, dsm_rsp_in_if.data}),
-        .data_out (rsp_head),
-        .empty    (rsp_empty),
-        `UNUSED_PIN (alm_empty),
-        `UNUSED_PIN (full),
-        `UNUSED_PIN (alm_full),
-        .size     (rsp_size)
     );
 
     ///////////////////////////////////////////////////////////////////////////
@@ -244,7 +187,7 @@ module VX_sm_port import VX_gpu_pkg::*;
     wire [LINE_SIZE-1:0]  h_be;
     wire [MEM_ATTR_WIDTH-1:0] h_attr_bits;
     wire [MEM_TAG_W-1:0]  h_tag;
-    assign {h_rw, h_addr, h_data, h_be, h_attr_bits, h_tag} = req_head[L2_PAYLOAD-1:0];
+    assign {h_rw, h_addr, h_data, h_be, h_attr_bits, h_tag} = req_head;
     mem_bus_attr_t h_attr;
     assign h_attr = mem_bus_attr_t'(h_attr_bits);
     `UNUSED_VAR (h_attr)
@@ -268,10 +211,9 @@ module VX_sm_port import VX_gpu_pkg::*;
         end
     end
 
-    wire [CNT_W-1:0] req_head_flits = ~req_head_l2 ? CNT_W'(1)
-                                    : (h_wr ? `MAX(CNT_W'(h_nt) + CNT_W'(h_partial), CNT_W'(1)) : CNT_W'(1));
-    wire [L2_HDR_W-1:0] h_hdr = {h_rw, h_addr, h_attr_bits, h_tag, h_touched, h_partial,
-                                 h_be[h_amo_sect * FLIT +: FLIT]};
+    wire [CNT_W-1:0] req_head_flits = h_wr ? `MAX(CNT_W'(h_nt) + CNT_W'(h_partial), CNT_W'(1)) : CNT_W'(1);
+    wire [HDR_W-1:0] h_hdr = {h_rw, h_addr, h_attr_bits, h_tag, h_touched, h_partial,
+                              h_be[h_amo_sect * FLIT +: FLIT]};
 
     // The sector the k-th data flit of a sector set carries.
     function automatic [SIDX_W-1:0] kth_sector(input [SECTORS-1:0] m, input [CNT_W-1:0] k);
@@ -287,53 +229,31 @@ module VX_sm_port import VX_gpu_pkg::*;
     endfunction
 
     // Every flit of the head packet: data flits of the touched sectors, then
-    // the byte mask; an atomic's operand sector; an SM-to-SM message whole.
+    // the byte mask; an atomic's operand sector.
     wire [SECTORS:0][LINK_W-1:0] req_flit;
     for (genvar k = 0; k <= SECTORS; ++k) begin : g_flit
         wire [FLIT_BITS-1:0] d = h_wr ? ((k < 32'(h_nt)) ? h_data[kth_sector(h_touched, CNT_W'(k)) * FLIT_BITS +: FLIT_BITS]
                                                          : FLIT_BITS'(h_be))
                                : (h_amo ? h_data[h_amo_sect * FLIT_BITS +: FLIT_BITS] : '0);
-        assign req_flit[k] = req_head_l2 ? {HDR_W'(h_hdr), d} : LINK_W'(req_head[DSM_PAYLOAD-1:0]);
+        assign req_flit[k] = {h_hdr, d};
     end
 
-    reg [CNT_W-1:0] sent_q_r, sent_p_r;
-    reg             turn_r;   // 0: request FIFO next, 1: response queue next
-
-    reg [CNT_W-1:0] sent_q_n, sent_p_n;
-    reg             turn_n;
+    reg [CNT_W-1:0] sent_r, sent_n;
     reg [UNITS-1:0] lk_valid;
-    reg [UNITS-1:0] lk_rsp;
     reg [UNITS-1:0][CNT_W-1:0] lk_idx;
     reg [UNITS-1:0][LINK_W-1:0] lk_data;
 
     always @(*) begin
-        reg cq, cp, g;
-        cq       = 1'b0;
-        cp       = 1'b0;
-        g        = 1'b0;
-        sent_q_n = sent_q_r;
-        sent_p_n = sent_p_r;
-        turn_n   = turn_r;
+        sent_n   = sent_r;
         lk_valid = '0;
-        lk_rsp   = '0;
         lk_idx   = '0;
         lk_data  = '0;
         for (integer u = 0; u < UNITS; ++u) begin
-            cq = ~req_empty && (sent_q_n < req_head_flits);
-            cp = ~rsp_empty && (sent_p_n == '0);
-            if (cq || cp) begin
-                g = (cq && cp) ? turn_n : cp;
+            if (~req_empty && (sent_n < req_head_flits)) begin
                 lk_valid[u] = 1'b1;
-                lk_rsp[u]   = g;
-                if (g) begin
-                    lk_data[u] = LINK_W'(rsp_head);
-                    sent_p_n   = sent_p_n + CNT_W'(1);
-                end else begin
-                    lk_idx[u]  = sent_q_n;
-                    lk_data[u] = req_flit[sent_q_n];
-                    sent_q_n   = sent_q_n + CNT_W'(1);
-                end
-                turn_n = ~g;
+                lk_idx[u]   = sent_n;
+                lk_data[u]  = req_flit[sent_n];
+                sent_n      = sent_n + CNT_W'(1);
             end
         end
     end
@@ -341,15 +261,14 @@ module VX_sm_port import VX_gpu_pkg::*;
     ///////////////////////////////////////////////////////////////////////////
     // Deserialiser: the far end of the link rebuilds each packet.
 
-    reg [LINK_W-1:0]      rx_q0_r, rx_p_r;
+    reg [HDR_W-1:0]       rx_hdr_r;
     reg [LINE_SIZE*8-1:0] rx_data_r;
     reg [LINE_SIZE-1:0]   rx_be_r;
 
-    reg [LINK_W-1:0]      rx_q0_n, rx_p_n;
+    reg [HDR_W-1:0]       rx_hdr_n;
     reg [LINE_SIZE*8-1:0] rx_data_n;
     reg [LINE_SIZE-1:0]   rx_be_n;
 
-    wire [L2_HDR_W-1:0] rx_hdr = rx_q0_n[FLIT_BITS +: L2_HDR_W];
     wire                  rx_rw;
     wire [LADDR_W-1:0]    rx_addr;
     wire [MEM_ATTR_WIDTH-1:0] rx_attr_bits;
@@ -357,41 +276,35 @@ module VX_sm_port import VX_gpu_pkg::*;
     wire [SECTORS-1:0]    rx_smask;
     wire                  rx_partial;
     wire [FLIT-1:0]       rx_sbe;
-    assign {rx_rw, rx_addr, rx_attr_bits, rx_tag, rx_smask, rx_partial, rx_sbe} = rx_hdr;
+    assign {rx_rw, rx_addr, rx_attr_bits, rx_tag, rx_smask, rx_partial, rx_sbe} = rx_hdr_n;
     mem_bus_attr_t rx_attr;
     assign rx_attr = mem_bus_attr_t'(rx_attr_bits);
     `UNUSED_VAR (rx_attr)
 
     always @(*) begin
-        reg [L2_HDR_W-1:0] hdr;
         reg [SECTORS-1:0] sm;
         reg [CNT_W-1:0] nt;
         reg wr, amo;
         `IGNORE_UNUSED_BEGIN
         mem_bus_attr_t at;
         `IGNORE_UNUSED_END
-        hdr       = '0;
         sm        = '0;
         nt        = '0;
         wr        = 1'b0;
         amo       = 1'b0;
         at        = '0;
-        rx_q0_n   = rx_q0_r;
-        rx_p_n    = rx_p_r;
+        rx_hdr_n  = rx_hdr_r;
         rx_data_n = rx_data_r;
         rx_be_n   = rx_be_r;
         for (integer u = 0; u < UNITS; ++u) begin
-            if (lk_valid[u] && lk_rsp[u]) begin
-                rx_p_n = lk_data[u];
-            end else if (lk_valid[u]) begin
+            if (lk_valid[u]) begin
                 if (lk_idx[u] == '0) begin
-                    rx_q0_n = lk_data[u];
+                    rx_hdr_n = lk_data[u][FLIT_BITS +: HDR_W];
                 end
-                hdr = rx_q0_n[FLIT_BITS +: L2_HDR_W];
-                sm  = hdr[FLIT + 1 +: SECTORS];
-                at  = mem_bus_attr_t'(hdr[MEM_TAG_W + SECTORS + 1 + FLIT +: MEM_ATTR_WIDTH]);
+                sm  = rx_hdr_n[FLIT + 1 +: SECTORS];
+                at  = mem_bus_attr_t'(rx_hdr_n[MEM_TAG_W + SECTORS + 1 + FLIT +: MEM_ATTR_WIDTH]);
                 amo = at.amo.amo_valid;
-                wr  = hdr[L2_HDR_W-1] && ~amo;
+                wr  = rx_hdr_n[HDR_W-1] && ~amo;
                 nt  = '0;
                 for (integer s = 0; s < SECTORS; ++s) begin
                     nt = nt + CNT_W'(sm[s]);
@@ -421,31 +334,23 @@ module VX_sm_port import VX_gpu_pkg::*;
             end
         end
     end
-    wire [L2_PAYLOAD-1:0] rx_l2_req = {rx_rw, rx_addr, rx_data_n, rx_byteen, rx_attr_bits, rx_tag};
+    wire [REQ_PAYLOAD-1:0] rx_l2_req = {rx_rw, rx_addr, rx_data_n, rx_byteen, rx_attr_bits, rx_tag};
 
-    // Sinks: the output register (L2 packets) and the network buffers.
-    wire l2_sink_ready, dsm_sink_ready, rsp_sink_ready;
+    wire out_buf_ready;
 
-    assign req_pop = ~req_empty && (sent_q_n >= req_head_flits)
-                  && (req_head_l2 ? l2_sink_ready : dsm_sink_ready);
-    assign rsp_pop = ~rsp_empty && (sent_p_n != '0) && rsp_sink_ready;
+    assign req_pop = ~req_empty && (sent_n >= req_head_flits) && out_buf_ready;
 
     always @(posedge clk) begin
         if (reset) begin
-            sent_q_r  <= '0;
-            sent_p_r  <= '0;
-            turn_r    <= 1'b0;
+            sent_r    <= '0;
             rr_last_r <= '0;
         end else begin
-            sent_q_r  <= req_pop ? '0 : sent_q_n;
-            sent_p_r  <= rsp_pop ? '0 : sent_p_n;
-            turn_r    <= turn_n;
+            sent_r    <= req_pop ? '0 : sent_n;
             if (push_valid) begin
                 rr_last_r <= push_idx;
             end
         end
-        rx_q0_r   <= rx_q0_n;
-        rx_p_r    <= rx_p_n;
+        rx_hdr_r  <= rx_hdr_n;
         rx_data_r <= rx_data_n;
         rx_be_r   <= rx_be_n;
     end
@@ -454,18 +359,18 @@ module VX_sm_port import VX_gpu_pkg::*;
     // Output register toward the L2.
 
     wire                 l2_out_valid;
-    wire [L2_PAYLOAD-1:0] l2_out_data;
+    wire [REQ_PAYLOAD-1:0] l2_out_data;
     wire                 l2_out_ready;
     wire                 eg_empty;
 
     VX_elastic_buffer #(
-        .DATAW (L2_PAYLOAD),
+        .DATAW (REQ_PAYLOAD),
         .SIZE  (2)
     ) out_buf (
         .clk       (clk),
         .reset     (reset),
-        .valid_in  (req_pop && req_head_l2),
-        .ready_in  (l2_sink_ready),
+        .valid_in  (req_pop),
+        .ready_in  (out_buf_ready),
         .data_in   (rx_l2_req),
         .data_out  (l2_out_data),
         .ready_out (l2_out_ready),
@@ -482,36 +387,8 @@ module VX_sm_port import VX_gpu_pkg::*;
             mem_bus_if.req_data.tag} = l2_out_data;
     assign l2_out_ready = mem_bus_if.req_ready;
 
-    VX_elastic_buffer #(
-        .DATAW (DSM_PAYLOAD),
-        .SIZE  (2)
-    ) dsm_out_buf (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (req_pop && ~req_head_l2),
-        .ready_in  (dsm_sink_ready),
-        .data_in   (rx_q0_n[DSM_PAYLOAD-1:0]),
-        .data_out  ({dsm_req_out_if.dst, dsm_req_out_if.data}),
-        .ready_out (dsm_req_out_if.ready),
-        .valid_out (dsm_req_out_if.valid)
-    );
-
-    VX_elastic_buffer #(
-        .DATAW (RSP_PAYLOAD),
-        .SIZE  (2)
-    ) rsp_out_buf (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (rsp_pop),
-        .ready_in  (rsp_sink_ready),
-        .data_in   (rx_p_n[RSP_PAYLOAD-1:0]),
-        .data_out  ({dsm_rsp_out_if.dst, dsm_rsp_out_if.data}),
-        .ready_out (dsm_rsp_out_if.ready),
-        .valid_out (dsm_rsp_out_if.valid)
-    );
-
     ///////////////////////////////////////////////////////////////////////////
-    // Ingress: L2 replies after their input register, the SM-to-SM arrivals.
+    // Ingress: L2 replies after their input register.
 
     wire                     fill_valid;
     wire [LINE_SIZE*8-1:0]   fill_data;
@@ -560,76 +437,24 @@ module VX_sm_port import VX_gpu_pkg::*;
     end
     wire fill_ready = src_buf_ready[fill_src];
 
-    wire dreq_valid, drsp_valid, dreq_pass, drsp_pass;
-    wire [SECT_W-1:0] dreq_sect, drsp_sect;
-    wire dreq_ready, drsp_ready;
-
-    assign dreq_valid = arr_req_in_if.valid;
-    assign drsp_valid = arr_rsp_in_if.valid;
-    assign dreq_sect  = SECT_W'(1);
-    assign drsp_sect  = SECT_W'(1);
-
-    VX_elastic_buffer #(
-        .DATAW (DLMEM_CORE_W + DLMEM_REQ_DATAW),
-        .SIZE  (2)
-    ) arr_req_buf (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (dreq_pass),
-        .ready_in  (dreq_ready),
-        .data_in   ({arr_req_in_if.dst, arr_req_in_if.data}),
-        .data_out  ({arr_req_out_if.dst, arr_req_out_if.data}),
-        .ready_out (arr_req_out_if.ready),
-        .valid_out (arr_req_out_if.valid)
-    );
-    assign arr_req_in_if.ready = dreq_pass;
-
-    VX_elastic_buffer #(
-        .DATAW (DLMEM_CORE_W + DLMEM_RSP_DATAW),
-        .SIZE  (2)
-    ) arr_rsp_buf (
-        .clk       (clk),
-        .reset     (reset),
-        .valid_in  (drsp_pass),
-        .ready_in  (drsp_ready),
-        .data_in   ({arr_rsp_in_if.dst, arr_rsp_in_if.data}),
-        .data_out  ({arr_rsp_out_if.dst, arr_rsp_out_if.data}),
-        .ready_out (arr_rsp_out_if.ready),
-        .valid_out (arr_rsp_out_if.valid)
-    );
-    assign arr_rsp_in_if.ready = drsp_pass;
-
     VX_sm_ingress #(
-        .SECT_W  (SECT_W),
-        .UNITS   (ING_UNITS),
-        .EJECT   (EJECT),
-        .W_FILL  (`VX_CFG_SM_INGRESS_FILL_WEIGHT),
-        .W_DSMEM (`VX_CFG_SM_INGRESS_DSMEM_WEIGHT)
+        .SECT_W (SECT_W),
+        .UNITS  (ING_UNITS)
     ) ingress (
-        .clk          (clk),
-        .reset        (reset),
-        .fill_valid   (fill_valid),
-        .fill_sectors (fill_sect),
-        .fill_pass    (fill_pass),
-        .fill_ready   (fill_ready),
-        .dreq_valid   (dreq_valid),
-        .dreq_sectors (dreq_sect),
-        .dreq_pass    (dreq_pass),
-        .dreq_ready   (dreq_ready),
-        .drsp_valid   (drsp_valid),
-        .drsp_sectors (drsp_sect),
-        .drsp_pass    (drsp_pass),
-        .drsp_ready   (drsp_ready)
+        .clk     (clk),
+        .reset   (reset),
+        .valid   (fill_valid),
+        .sectors (fill_sect),
+        .pass    (fill_pass),
+        .ready   (fill_ready)
     );
 
-    assign empty = req_empty && rsp_empty && eg_empty && ig_empty && ~(| src_buf_valid)
-                && ~dsm_req_out_if.valid && ~dsm_rsp_out_if.valid
-                && ~arr_req_out_if.valid && ~arr_rsp_out_if.valid;
+    assign empty = req_empty && eg_empty && ig_empty && ~(| src_buf_valid);
 
 `ifdef DBG_TRACE_MEM
     always @(posedge clk) begin
         if (~reset && push_valid) begin
-            `TRACE(3, ("%t: %s push: src=%0d, l2=%0d\n", $time, INSTANCE_ID, push_idx, rs_l2[push_idx]))
+            `TRACE(3, ("%t: %s push: src=%0d\n", $time, INSTANCE_ID, push_idx))
         end
     end
 `endif

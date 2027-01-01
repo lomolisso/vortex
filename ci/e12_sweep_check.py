@@ -73,8 +73,6 @@ def invariants(k):
          k["SMEM_PER_CTA_MAX"] <= lmem <= k["LMEM_DESC_REACH_BYTES"],
          "{} <= {} <= {}".format(k["SMEM_PER_CTA_MAX"], lmem, k["LMEM_DESC_REACH_BYTES"])),
         ("write-through L1", k["DCACHE_WRITEBACK"] == 0, "DCACHE_WRITEBACK {}".format(k["DCACHE_WRITEBACK"])),
-        ("store window holds whole lines", k["DLMEM_STORE_WINDOW_BYTES"] % line == 0,
-         "window {} line {}".format(k["DLMEM_STORE_WINDOW_BYTES"], line)),
     ]
 
 

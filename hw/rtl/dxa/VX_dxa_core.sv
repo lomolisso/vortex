@@ -28,7 +28,7 @@ module VX_dxa_core import VX_gpu_pkg::*, VX_dxa_pkg::*; #(
     // the cluster's network; the engines share only the request lookup.
     VX_mem_bus_if.master gmem_bus_if[`VX_CFG_SOCKET_SIZE],
     VX_mem_bus_if.master smem_bus_if[`VX_CFG_SOCKET_SIZE],
-    // Rows of copies into another core's block, as DLMEM request flits.
+    // Copies into other SMs of the GPC, a line per packet.
     VX_dlmem_bus_if.master row_out_if[`VX_CFG_SOCKET_SIZE],
     // Each requesting core's slot stride, a launch constant.
     input wire [`VX_CFG_SOCKET_SIZE-1:0][`VX_CFG_LMEM_LOG_SIZE:0] slot_stride,

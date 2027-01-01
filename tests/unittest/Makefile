@@ -3,7 +3,7 @@ include $(ROOT_DIR)/config.mk
 
 # Distributed local memory units: the feature is RV64 only. A unit is listed
 # once its directory exists, so its test can land without touching the list.
-DLMEM_UNIT_DIRS := dlmem_noc cta_gang cluster_dispatch dlmem_xlate dlmem_ep lmem_switch mbar_waiters dxa_compl dxa_bulk cpa_unit bg_unit dxa_tmap dxa_tmap_core
+DLMEM_UNIT_DIRS := cta_gang cluster_dispatch dlmem_xlate dlmem_ep lmem_switch mbar_waiters dxa_compl dxa_bulk cpa_unit bg_unit dxa_tmap dxa_tmap_core
 DLMEM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(addsuffix /Makefile,$(DLMEM_UNIT_DIRS)))))
 # The H100 SM path's SimX twins (RV64), listed once their directory exists.
 H100_SM_UNIT_DIRS := smem_bank l1_sector sm_port tcu_fetch issue_order
@@ -13,7 +13,7 @@ H100_SM_UNITS := $(if $(filter 64,$(XLEN)),$(patsubst %/Makefile,%,$(wildcard $(
 DRAM_UNITS := dram_map $(if $(filter 64,$(XLEN)),dram_sim)
 
 PROJECTS := vx_malloc dxa_ooo rvc_decompress gfx_binsort gfx_tex_sw gfx_rast_sw gfx_msaa gfx_om_mrt launch_tree amo_ref mbar_ref dxa_ref cuda_fp tcu_desc $(DRAM_UNITS) $(DLMEM_UNITS) $(H100_SM_UNITS)
-PROJECTS += sram_port_ref smem_carveout l1_victim noc_link noc_adapter noc_xbar
+PROJECTS += sram_port_ref smem_carveout l1_victim noc_link noc_adapter noc_xbar sm2sm
 PROJECTS += $(if $(filter 64,$(XLEN)),l2_slice part_link join_check)
 
 all:

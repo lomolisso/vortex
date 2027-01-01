@@ -515,6 +515,7 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
 
     wire [`VX_CFG_NUM_WARPS-1:0] dlmem_drained;
     wire [`VX_CFG_NUM_WARPS-1:0] lmem_acc_drained;
+    wire [`VX_CFG_NUM_LSU_BLOCKS-1:0] rel_request, rel_leave, rel_granted;
 
     VX_dlmem_lsu_xlate #(
         .INSTANCE_ID   (`SFORMATF(("%s-dlmem-xlate", INSTANCE_ID))),
@@ -530,6 +531,9 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .peer_wr_stride (peer_wr_stride),
         .drained        (dlmem_drained),
         .lmem_acc_drained (lmem_acc_drained),
+        .rel_request    (rel_request),
+        .rel_leave      (rel_leave),
+        .rel_granted    (rel_granted),
         .in_if          (lsu_client_if),
         .out_if         (xlate_out_if),
         .out_remote     (xlate_remote),
@@ -685,13 +689,18 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .dcache_bus_if (mmu_dcache_if)
     );
 
+    wire                dlmem_phase;
+    wire                dlmem_sent_valid;
+    wire [NW_WIDTH-1:0] dlmem_sent_wid;
     wire                dlmem_ack_valid;
-    wire [NW_WIDTH-1:0] dlmem_ack_wid;
+    wire                dlmem_ack_phase;
+    wire [VX_dlmem_pkg::DLMEM_ACK_W-1:0] dlmem_ack_count;
     wire                dlmem_done_valid;
     wire [NW_WIDTH-1:0] dlmem_done_wid;
     wire                dlmem_egress_empty;
     wire                dlmem_ingress_empty;
     wire                dlmem_wtrack_empty;
+    wire                dlmem_release_empty;
     wire                lmem_acc_track_empty;
 
     VX_dlmem_egress #(
@@ -704,8 +713,12 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .lsu_in_if  (dlmem_remote_if),
         .req_out_if (dlmem_req_out_if),
         .rsp_in_if  (dlmem_rsp_in_if),
+        .phase      (dlmem_phase),
+        .sent_valid (dlmem_sent_valid),
+        .sent_wid   (dlmem_sent_wid),
         .ack_valid  (dlmem_ack_valid),
-        .ack_wid    (dlmem_ack_wid),
+        .ack_phase  (dlmem_ack_phase),
+        .ack_count  (dlmem_ack_count),
         .done_valid (dlmem_done_valid),
         .done_wid   (dlmem_done_wid),
         .empty      (dlmem_egress_empty)
@@ -726,18 +739,38 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .empty       (dlmem_ingress_empty)
     );
 
-    VX_dlmem_wtrack dlmem_wtrack (
+    VX_dlmem_wtrack #(
+        .NUM_DEC (2)
+    ) dlmem_wtrack (
         .clk       (clk),
         .reset     (reset),
         .inc_valid (xlate_wt_inc_valid),
         .inc_wid   (xlate_wt_inc_wid),
         .inc_cnt   (xlate_wt_inc_cnt),
-        // The egress never raises ack and done in one cycle.
-        .dec_valid (dlmem_ack_valid || dlmem_done_valid),
-        .dec_wid   (dlmem_ack_valid ? dlmem_ack_wid : dlmem_done_wid),
-        .dec_cnt   (`CLOG2(`VX_CFG_NUM_LSU_LANES+1)'(1)),
+        .dec_valid ({dlmem_done_valid, dlmem_sent_valid}),
+        .dec_wid   ({dlmem_done_wid, dlmem_sent_wid}),
+        .dec_cnt   ({2{`CLOG2(`VX_CFG_NUM_LSU_LANES+1)'(1)}}),
         .drained   (dlmem_drained),
         .empty     (dlmem_wtrack_empty)
+    );
+
+    VX_dlmem_release #(
+        .INSTANCE_ID (`SFORMATF(("%s-dlmem-release", INSTANCE_ID)))
+    ) dlmem_release (
+        .clk        (clk),
+        .reset      (reset),
+        .request    (rel_request),
+        .leave      (rel_leave),
+        .granted    (rel_granted),
+        .exiting    (warp_ctl_if.stores_wait),
+        .warp_clean (warp_ctl_if.stores_done),
+        .phase      (dlmem_phase),
+        .sent_valid (dlmem_sent_valid),
+        .sent_wid   (dlmem_sent_wid),
+        .ack_valid  (dlmem_ack_valid),
+        .ack_phase  (dlmem_ack_phase),
+        .ack_count  (dlmem_ack_count),
+        .empty      (dlmem_release_empty)
     );
 
     // Local accesses between translation and their bank commit.
@@ -760,7 +793,8 @@ module VX_core import VX_gpu_pkg::*, VX_tlb_pkg::*; #(
         .empty     (lmem_acc_track_empty)
     );
 
-    wire dlmem_empty = dlmem_egress_empty && dlmem_ingress_empty && dlmem_wtrack_empty && lmem_acc_track_empty;
+    wire dlmem_empty = dlmem_egress_empty && dlmem_ingress_empty && dlmem_wtrack_empty
+                    && dlmem_release_empty && lmem_acc_track_empty;
 
     // Address translation is relocated to the socket (one MMU per L1 cache).
     // The core's dcache/icache buses carry the addresses the mem_unit and fetch

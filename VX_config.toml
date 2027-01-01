@@ -39,6 +39,7 @@ VX_CFG_HASH_SLICE = 0
 VX_CFG_HASH_L2_SET = 1
 VX_CFG_HASH_L1_SET = 1
 VX_CFG_HASH_DRAM_BANK = 2                        # SimX and the DRAM model only
+VX_CFG_HASH_SM2SM_PATH = 1                       # uplink of an SM-to-SM packet; 1 folds its line and target, no value 2
 VX_CFG_HASH_GRANULE = 4096                       # bytes that share a home partition in value 1
 VX_CFG_HASH_SEED = 499                           # draws the functions of value 1
 
@@ -63,6 +64,7 @@ HASH_SLICE_KNOWN = ["expr: $VX_CFG_HASH_SLICE >= 0 and $VX_CFG_HASH_SLICE <= 2",
 HASH_L2_SET_KNOWN = ["expr: $VX_CFG_HASH_L2_SET >= 0 and $VX_CFG_HASH_L2_SET <= 2", "unknown VX_CFG_HASH_L2_SET (0 to 2)"]
 HASH_L1_SET_KNOWN = ["expr: $VX_CFG_HASH_L1_SET >= 0 and $VX_CFG_HASH_L1_SET <= 2", "unknown VX_CFG_HASH_L1_SET (0 to 2)"]
 HASH_DRAM_BANK_KNOWN = ["expr: $VX_CFG_HASH_DRAM_BANK >= 0 and $VX_CFG_HASH_DRAM_BANK <= 2", "unknown VX_CFG_HASH_DRAM_BANK (0 to 2)"]
+HASH_SM2SM_PATH_KNOWN = ["expr: $VX_CFG_HASH_SM2SM_PATH >= 0 and $VX_CFG_HASH_SM2SM_PATH <= 1", "unknown VX_CFG_HASH_SM2SM_PATH (0 or 1)"]
 HASH_GRANULE_OK = ["expr: is_pow2($VX_CFG_HASH_GRANULE) and $VX_CFG_HASH_GRANULE >= 128 and $VX_CFG_HASH_GRANULE <= 1073741824", "VX_CFG_HASH_GRANULE must be a power of two from one 128-B line to 1 GB"]
 HASH_SHAPE = ["expr: $VX_CFG_HASH_HOME + $VX_CFG_HASH_SLICE == 0 or ($VX_CFG_NUM_PARTITIONS <= 8 and $VX_CFG_MPS_PER_PARTITION <= 8 and $VX_CFG_LTCS_PER_MP * $VX_CFG_SLICES_PER_LTC <= 8)", "VX_CFG_HASH_HOME and VX_CFG_HASH_SLICE take up to 8 partitions, 8 MPs per partition and 8 slices per MP"]
 E12_SM_XLEN64 = ["expr: $VX_CFG_XLEN == 64", "the SM memory path requires XLEN 64"]
@@ -81,13 +83,14 @@ L1_PROTECT_LT_WAYS = ["expr: $VX_CFG_L1_REPL_PROTECT_PCT >= 0 and $VX_CFG_L1_REP
 L1_WRITE_THROUGH = ["expr: $VX_CFG_DCACHE_WRITEBACK == 0", "the H100 L1 is write-through"]
 SM_READ_LINES_POW2 = ["expr: is_pow2($VX_CFG_SM_MAX_READ_LINES)", "VX_CFG_SM_MAX_READ_LINES must be a power of two"]
 SM_EGRESS_BEATS = ["expr: $VX_CFG_SM_EGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_EGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0", "VX_CFG_SM_EGRESS_BYTES must be a multiple of the beat"]
-SM_INGRESS_BEATS = ["expr: $VX_CFG_SM_INGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_INGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0 and $VX_CFG_SM_INGRESS_FILL_WEIGHT >= 1 and $VX_CFG_SM_INGRESS_DSMEM_WEIGHT >= 1", "the ingress must be whole beats and both weights >= 1"]
+SM_INGRESS_BEATS = ["expr: $VX_CFG_SM_INGRESS_BYTES >= $VX_CFG_SM_EGRESS_BEAT and $VX_CFG_SM_INGRESS_BYTES % $VX_CFG_SM_EGRESS_BEAT == 0", "VX_CFG_SM_INGRESS_BYTES must be a multiple of the beat"]
 SM_MASK_FLIT = ["expr: $VX_CFG_DCACHE_LINE_SIZE <= 8 * $VX_CFG_SM_EGRESS_BEAT", "a line's byte mask must fit one SM egress flit"]
-SM2SM_EJECT_OK = ["expr: $VX_CFG_SM2SM_EJECT_BYTES <= $VX_CFG_SM_INGRESS_BYTES and $VX_CFG_SM2SM_EJECT_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "VX_CFG_SM2SM_EJECT_BYTES must be whole slots within the ingress"]
 N5_SLOT_DIVIDES_LINE = ["expr: $VX_CFG_N5_LINE_BYTES % $VX_CFG_N5_SLOT_BYTES == 0", "the SM-to-SM slot must divide the line"]
 DLMEM_INGRESS_SLOTS_POW2 = ["expr: is_pow2($VX_CFG_DLMEM_INGRESS_SLOTS)", "VX_CFG_DLMEM_INGRESS_SLOTS must be a power of two"]
 L2_SLICE_PLACES = ["expr: not $VX_CFG_L2_SLICE_RATED or $VX_CFG_L2_SLICE_SLOTS >= $VX_CFG_L2_SLICE_HOLD", "an L2 slice needs a reply place for every cycle that a hit holds one, or it cannot answer once per cycle"]
-DLMEM_STORE_WINDOW_LINE = ["expr: $VX_CFG_DLMEM_STORE_WINDOW_BYTES >= $VX_CFG_DCACHE_LINE_SIZE", "the remote-store window must hold a line"]
+DLMEM_PENDING_SIZE_POW2 = ["expr: is_pow2($VX_CFG_DLMEM_PENDING_SIZE)", "VX_CFG_DLMEM_PENDING_SIZE must be a power of two"]
+DSM_ACK_THRESHOLD_OK = ["expr: $VX_CFG_DSM_ACK_THRESHOLD >= 1 and $VX_CFG_DSM_ACK_THRESHOLD <= 128", "VX_CFG_DSM_ACK_THRESHOLD must be from 1 to 128, half of what the 8-bit counters hold"]
+DSM_ACK_FLUSH_POW2 = ["expr: is_pow2($VX_CFG_DSM_ACK_FLUSH) and $VX_CFG_DSM_ACK_FLUSH >= 2", "VX_CFG_DSM_ACK_FLUSH must be a power of two of at least 2"]
 DXA_ONE_PER_SM = ["expr: not $VX_CFG_EXT_DXA_ENABLE or $VX_CFG_NUM_DXA_CORES == $VX_CFG_SOCKET_SIZE", "there is one DXA engine per SM"]
 
 [h100_ref]
@@ -144,14 +147,12 @@ VX_CFG_SM_DATAPATH_BYTES = 128                   # 05/spec.md §3.4, §4.4, §9.
 VX_CFG_L1_REPL_PROTECT_PCT = 25                  # 05/spec.md §4.6
 VX_CFG_L1_REPL_PROTECTED = "expr: max(1, $VX_CFG_DCACHE_NUM_WAYS * $VX_CFG_L1_REPL_PROTECT_PCT / 100)"
 VX_CFG_SM_MAX_READ_LINES = 128                   # 18/spec.md §0.6 R2, §1.6
+# The SM's port to the L2. Messages between SMs have a port of their own ([sm2sm]).
 # Egress: a link of SM_EGRESS_BYTES per cycle in flits of one beat (a sector); a request is a packet of flits.
 VX_CFG_SM_EGRESS_BYTES = 32                      # 05/spec.md §9.1
 VX_CFG_SM_EGRESS_BEAT = "expr: $VX_CFG_DCACHE_SECTOR_SIZE"   # 05/spec.md §9.2
-# Ingress: fills and DSMEM arrivals share one gate, weighted round robin.
+# Ingress: the L2's replies, SM_INGRESS_BYTES per cycle.
 VX_CFG_SM_INGRESS_BYTES = "expr: $VX_CFG_SM_DATAPATH_BYTES"  # 05/spec.md §9.1
-VX_CFG_SM_INGRESS_FILL_WEIGHT = 5                # 05/spec.md §9.3
-VX_CFG_SM_INGRESS_DSMEM_WEIGHT = 1               # 05/spec.md §9.3
-VX_CFG_SM2SM_EJECT_BYTES = 32                    # 05/spec.md §9.1
 
 [sm_sram]
 # One SRAM array per SM: shared memory from row 0 up, L1 data slots from the top row down.
@@ -713,12 +714,13 @@ TMA_STORE_QUEUE_MIN = ["expr: $VX_CFG_TMA_STORE_QUEUE_OPS >= 1", "VX_CFG_TMA_STO
 VX_CFG_DLMEM_MAX_CLUSTER = "expr: min($VX_CFG_CLUSTER_MAX_NONPORTABLE, $VX_CFG_NUM_CORES)"
 # Gang-table entries of one GPC: its most co-resident clusters of K >= 2 (a K = 1 cluster takes none).
 VX_CFG_DLMEM_NUM_GANGS = "expr: max(2, $VX_CFG_NUM_CORES * $VX_CFG_MAX_CTAS_PER_SM_CLUSTER // 2)"
-# Remote stores a core may have unacknowledged; bounds the per-warp store counters.
-VX_CFG_DLMEM_STORE_CREDITS = "expr: $VX_CFG_DLMEM_STORE_WINDOW_BYTES / $VX_CFG_DCACHE_LINE_SIZE"
-# Remote loads and AMOs a core may have outstanding; sizes the egress response table.
-VX_CFG_DLMEM_PENDING_SIZE = 8
-# Remote-store window per SM, in bytes.
-VX_CFG_DLMEM_STORE_WINDOW_BYTES = 8192           # 05/spec.md §9.5
+# Loads and atomics of an SM on their way to other SMs, one word each: a power of two of at least the cycles from a request
+# to its answer (45 through the switches of the GPC, nothing else moving), so that one can leave every cycle.
+VX_CFG_DLMEM_PENDING_SIZE = 64
+# An SM acknowledges another SM's stores in one packet once it has performed this many of them, or, if fewer, after a
+# whole epoch of that many cycles without a further one (up to two epochs).
+VX_CFG_DSM_ACK_THRESHOLD = 16
+VX_CFG_DSM_ACK_FLUSH     = 64
 # DLMEM ingress slots: today's depth (no H100 basis).
 VX_CFG_DLMEM_INGRESS_SLOTS = 4
 # SM-to-SM packets: 32-B slots per 128-B line.
@@ -793,6 +795,33 @@ NOC_XBAR_EGRESS = ["expr: is_pow2($VX_CFG_NOC_EGRESS_BLOCKS) and $VX_CFG_NOC_EGR
 NOC_XBAR_STAGES = ["expr: $VX_CFG_NOC_STAGES_LANE % $VX_CFG_NOC_LINK_CLK_MUL == 0", "the flops of a lane (VX_CFG_NOC_STAGES_LANE) must take whole core cycles: a multiple of VX_CFG_NOC_LINK_CLK_MUL"]
 NOC_HUB_ROOM = ["expr: is_pow2($VX_CFG_NOC_HUB_ROOM) and $VX_CFG_NOC_HUB_ROOM * $VX_CFG_L2_SLICE_MEM_BYTES >= 128", "VX_CFG_NOC_HUB_ROOM must be a power of two and hold the answers for one line"]
 NOC_XBAR_FENCES = ["expr: $VX_CFG_NOC_FENCES >= 2 and is_pow2($VX_CFG_NOC_FENCES)", "VX_CFG_NOC_FENCES must be a power of two >= 2"]
+
+[sm2sm]
+# The network between the SMs of a GPC (hw/rtl/noc/VX_sm2sm_pkg.sv, sw/common/sm2sm_ref.h). Changing the topology is this one line.
+# PLANES: the H100's; a CPC's uplinks lead to switch planes of the GPC, LINKS_PER_CPC / SMS_PER_TPC of them.
+# FLAT: one crossbar for all SMs of the GPC.
+VX_CFG_SM2SM_TOPOLOGY = "PLANES"
+# Links up and as many down, of a TPC to its CPC and of a CPC to its GPC. The H100 has 4 per CPC of 6 SMs.
+# The planes take a power of two of uplinks per CPC: the largest one its SMs can fill (a product, as #if has no clog2).
+VX_CFG_SM2SM_LINKS_PER_TPC = "expr: $VX_CFG_SOCKET_SIZE"
+VX_CFG_SM2SM_LINKS_PER_CPC = "expr: (1 + ($VX_CFG_SMS_PER_CPC >= 2)) * (1 + ($VX_CFG_SMS_PER_CPC >= 4)) * (1 + ($VX_CFG_SMS_PER_CPC >= 8)) * (1 + ($VX_CFG_SMS_PER_CPC >= 16)) * (1 + ($VX_CFG_SMS_PER_CPC >= 32)) if $VX_CFG_SM2SM_TOPOLOGY_PLANES else $VX_CFG_SMS_PER_CPC"
+# Data bytes per flit, one flit per clock and direction: 32, 64 or 128. It has nothing to do with the links to the L2.
+VX_CFG_SM2SM_FLIT_BYTES = 32
+# The same of the links above a TPC and above a CPC. The modules' ports have a type for each; a slot that joins two widths does not exist yet.
+VX_CFG_SM2SM_FLIT_BYTES_TPC = "expr: $VX_CFG_SM2SM_FLIT_BYTES"
+VX_CFG_SM2SM_FLIT_BYTES_CPC = "expr: $VX_CFG_SM2SM_FLIT_BYTES"
+# Flits per input and class at every switch and at the SM.
+VX_CFG_SM2SM_DEPTH = 16
+# Flops each way between SM and CPC, and between CPC and GPC.
+VX_CFG_SM2SM_STAGES_SM = 1
+VX_CFG_SM2SM_STAGES_CPC = 1
+[[check]]
+# A GPC that is not made of whole TPCs is stopped by the models themselves, with a message that names that mistake.
+SM2SM_PLANES_LINKS = ["expr: not $VX_CFG_SM2SM_TOPOLOGY_PLANES or $VX_CFG_NUM_CORES % $VX_CFG_SOCKET_SIZE != 0 or ($VX_CFG_SM2SM_LINKS_PER_TPC == $VX_CFG_SOCKET_SIZE and $VX_CFG_SM2SM_LINKS_PER_CPC >= $VX_CFG_SOCKET_SIZE and $VX_CFG_SM2SM_LINKS_PER_CPC % $VX_CFG_SOCKET_SIZE == 0 and is_pow2($VX_CFG_SM2SM_LINKS_PER_CPC))", "VX_CFG_SM2SM_TOPOLOGY PLANES takes one link per SM of a TPC and a power of two of uplinks per CPC, at least one per SM of a TPC"]
+SM2SM_FLAT_LINKS = ["expr: not $VX_CFG_SM2SM_TOPOLOGY_FLAT or ($VX_CFG_SM2SM_LINKS_PER_TPC == $VX_CFG_SOCKET_SIZE and $VX_CFG_SM2SM_LINKS_PER_CPC == $VX_CFG_SMS_PER_CPC)", "VX_CFG_SM2SM_TOPOLOGY FLAT takes one link per SM (leave VX_CFG_SM2SM_LINKS_PER_TPC and VX_CFG_SM2SM_LINKS_PER_CPC at their defaults)"]
+SM2SM_FLIT_BYTES_KNOWN = ["expr: $VX_CFG_SM2SM_FLIT_BYTES == 32 or $VX_CFG_SM2SM_FLIT_BYTES == 64 or $VX_CFG_SM2SM_FLIT_BYTES == 128", "VX_CFG_SM2SM_FLIT_BYTES must be 32, 64 or 128"]
+SM2SM_FLIT_BYTES_EQUAL = ["expr: $VX_CFG_SM2SM_FLIT_BYTES_TPC == $VX_CFG_SM2SM_FLIT_BYTES and $VX_CFG_SM2SM_FLIT_BYTES_CPC == $VX_CFG_SM2SM_FLIT_BYTES", "VX_CFG_SM2SM_FLIT_BYTES_TPC and _CPC must equal VX_CFG_SM2SM_FLIT_BYTES: no SM-to-SM slot joins links of different widths yet"]
+SM2SM_DEPTH_OK = ["expr: is_pow2($VX_CFG_SM2SM_DEPTH) and $VX_CFG_SM2SM_DEPTH >= 8", "VX_CFG_SM2SM_DEPTH must be a power of two that holds a packet of 5 flits"]
 
 [partlink]
 # The links between GPU partitions, one per slice and pair of partitions: hw/rtl/noc/VX_part_port.sv, sim/simx/mem/part_link.h.
@@ -1017,6 +1046,7 @@ VX_CFG_DRAM_PAGE_POLICY = ["SHARED", "CAP", "OPEN"]
 VX_CFG_DRAM_RW_POLICY = ["AGE", "WATERMARK"]
 VX_CFG_DRAM_SCHED = ["FRFCFS", "ROWHIT"]
 VX_CFG_DRAM_REFRESH = ["PERBANK", "ALLBANK", "OFF"]
+VX_CFG_SM2SM_TOPOLOGY = ["PLANES", "FLAT"]
 
 [[param]]
 VX_CFG_DCACHE_NUM_REQS = "int"

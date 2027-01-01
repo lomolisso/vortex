@@ -32,6 +32,10 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
 
     // Valid with bar_addr: the phase read targets the slot's cluster barrier.
     wire bar_cluster;
+    // Per warp: the stores it sent into other SMs are performed. Asked for with
+    // stores_wait, by an exit or a barrier across SMs.
+    wire [`VX_CFG_NUM_WARPS-1:0] stores_done;
+    wire stores_wait;
 
     // Return IPDOM stack address
     wire [NW_WIDTH-1:0] dvstack_wid;
@@ -61,6 +65,8 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
         input  bar_phase,
 
         output bar_cluster,
+        input  stores_done,
+        output stores_wait,
 
         output dvstack_wid,
         input  dvstack_ptr
@@ -86,6 +92,8 @@ interface VX_warp_ctl_if import VX_gpu_pkg::*; ();
         output bar_phase,
 
         input  bar_cluster,
+        output stores_done,
+        input  stores_wait,
 
         input dvstack_wid,
         output dvstack_ptr

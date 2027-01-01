@@ -31,7 +31,8 @@ defaults:
             tests/regression/dlmem_local, tests/regression/dlmem_store,
             tests/regression/dlmem_load, tests/regression/dlmem_atomic,
             tests/regression/dlmem_stress, tests/regression/lmem_bar_order,
-            tests/regression/dlmem_amo_order, tests/regression/release_order, sw/common/mbar_ref.h,
+            tests/regression/dlmem_amo_order, tests/regression/release_order,
+            tests/regression/dlmem_publish, sw/common/mbar_ref.h,
             hw/rtl/cache/VX_amo_alu.sv, hw/rtl/cache/VX_amo_unit.sv, sim/simx/amo,
             sim/simx/types.h, VX_config.toml, VX_types.toml,
             hw/rtl/core/VX_uop_sequencer.sv, hw/rtl/dlmem/VX_uop_release.sv, sim/simx/sequencer,
@@ -550,12 +551,12 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-p -s -k 4"
-  # One store credit and one pending entry: the egress holds the LSU back, and
-  # a fence waits at the translation stage for acks its warp's stores still owe.
-  - id: dlmem_local-spread-p-credit1
+  # One pending entry: the egress holds the LSU back. An acknowledgement per
+  # store instead of one per 16.
+  - id: dlmem_local-spread-p-pending1
     app: dlmem_local
     drivers: [simx, rtlsim]
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_DLMEM_STORE_CREDITS=1 -DVX_CFG_DLMEM_PENDING_SIZE=1"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_DSM_ACK_THRESHOLD=1 -DVX_CFG_DLMEM_PENDING_SIZE=1"
     shape: {cores: 4, l2cache: true}
     args: "-p -s -k 4"
 
@@ -684,11 +685,11 @@ tests:
     drivers: [simx, rtlsim]
     shape: {cores: 4, warps: 8, l2cache: true}
     args: "-k 4 -w 2 -l 1024 -n 2"
-  # One store credit and one pending entry, as dlmem_local-spread-p-credit1.
-  - id: dlmem_store-credit1
+  # One pending entry and one acknowledgement per store, as dlmem_local-spread-p-pending1.
+  - id: dlmem_store-pending1
     app: dlmem_store
     drivers: [simx]
-    configs+: "-DVX_CFG_DLMEM_STORE_CREDITS=1 -DVX_CFG_DLMEM_PENDING_SIZE=1"
+    configs+: "-DVX_CFG_DSM_ACK_THRESHOLD=1 -DVX_CFG_DLMEM_PENDING_SIZE=1"
     shape: {cores: 2, l2cache: true}
     args: "-k 2 -l 64 -l 1024 -n 3"
   # A cluster of 16 across 16 cores, with VX_CLUSTER_FLAG_NON_PORTABLE.
@@ -1824,6 +1825,116 @@ tests:
     configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
     shape: {cores: 4, l2cache: true}
     args: "-m mpaq -n 1000"
+  # A second warp of the producer's SM stores remotely until the consumer has
+  # seen the last flag: a release that waited for stores issued after it would
+  # never end.
+  - id: dlmem_amo_order-busy
+    app: dlmem_amo_order
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 4, l2cache: true}
+    args: "-m mp -n 500 -B"
+  - id: dlmem_amo_order-busy-fence
+    app: dlmem_amo_order
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 4, l2cache: true}
+    args: "-m mp -n 500 -B -f"
+  # Global memory written by one SM and announced to another over the SM-to-SM
+  # network: no old word behind a cluster release, and old words without it,
+  # which shows that the signal came first. One L2 slice is slowed and a third SM
+  # fills the queues between the writer's CPC and the L2.
+  # Four rounds: the fourth SM only waits, and the RTL stops a warp that waits 200,000 cycles.
+  - id: dlmem_publish-stores
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DNOC_TEST_SLOW_SLICE=256"
+    shape: {l2cache: true}
+    args: "-w stores -s mbar -n 4"
+  - id: dlmem_publish-bulk
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DNOC_TEST_SLOW_SLICE=256"
+    shape: {l2cache: true}
+    args: "-w bulk -s mbar -n 4"
+  - id: dlmem_publish-stores-copy
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DNOC_TEST_SLOW_SLICE=256"
+    shape: {l2cache: true}
+    args: "-w stores -s copy -n 4"
+  - id: dlmem_publish-bulk-copy
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_LTCS_PER_MP=2 -DVX_CFG_SLICES_PER_LTC=2 -DVX_CFG_NOC_XBAR_ENABLE -DNOC_TEST_SLOW_SLICE=256"
+    shape: {l2cache: true}
+    args: "-w bulk -s copy -n 4"
+  - id: dlmem_publish-exit
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, l2cache: true}
+    args: "-m exit"
+  - id: dlmem_publish-cost
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, l2cache: true}
+    args: "-m cost"
+  - id: dlmem_publish-hold
+    app: dlmem_publish
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, l2cache: true}
+    args: "-m hold"
+  # The other settings of the network between the SMs, on four SMs in two CPCs:
+  # every link 64 bytes wide, twice the uplinks per CPC, and one flat crossbar.
+  - id: sm2sm-w64-stress
+    app: dlmem_stress
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_FLIT_BYTES=64"
+    touches: *dlmem_dxa_touches
+    shape: {l2cache: true}
+    args: "-k 4 -n 2 -i 6 -s 16 -d -r 5"
+  - id: sm2sm-w64-mcast
+    app: dxa_copy_mcast
+    drivers: [simx, rtlsim]
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_FLIT_BYTES=64"
+    touches: *dlmem_dxa_touches
+    shape: {l2cache: true}
+    args: "-M 0xF -s 4 -g 2 -d 5"
+  - id: sm2sm-links4-stress
+    app: dlmem_stress
+    drivers: [simx, rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_LINKS_PER_CPC=4"
+    touches: *dlmem_dxa_touches
+    shape: {l2cache: true}
+    args: "-k 4 -n 2 -i 6 -s 16 -d -r 5"
+  - id: sm2sm-links4-mcast
+    app: dxa_copy_mcast
+    drivers: [simx, rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_LINKS_PER_CPC=4"
+    touches: *dlmem_dxa_touches
+    shape: {l2cache: true}
+    args: "-M 0xF -s 4 -g 2 -d 5"
+  - id: sm2sm-flat-stress
+    app: dlmem_stress
+    drivers: [simx, rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_TOPOLOGY=FLAT"
+    touches: *dlmem_dxa_touches
+    shape: {l2cache: true}
+    args: "-k 4 -n 2 -i 6 -s 16 -d -r 5"
+  - id: sm2sm-flat-mcast
+    app: dxa_copy_mcast
+    drivers: [simx, rtlsim]
+    tier: nightly
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_TOPOLOGY=FLAT"
+    touches: *dlmem_dxa_touches
+    shape: {l2cache: true}
+    args: "-M 0xF -s 4 -g 2 -d 5"
   # A release (.rl AMO, mbarrier arrive) must not pass its own warp's one older
   # access (store, atomic without a result, load, bulk store) to its own shared,
   # peer shared or global memory, at every gap from 0 to 8 instructions (63
@@ -2162,8 +2273,9 @@ tests:
       "$vl/bin/verilator" --lint-only -Wno-lint -Wno-style -Wno-REDEFMACRO \
         -DVX_CFG_XLEN="$xl" -DVX_CFG_XLEN_"$xl" -DSIMULATION ${CONFIGS:-} \
         -Isw -Ihw -I"$r" -I"$r/libs" -I"$r/interfaces" -I"$r/core" -I"$r/mem" \
-        -I"$r/vm" -I"$r/cache" -I"$r/fpu" -I"$r/dlmem" \
+        -I"$r/vm" -I"$r/cache" -I"$r/fpu" -I"$r/dlmem" -I"$r/noc" \
         "$r/VX_gpu_pkg.sv" "$r/fpu/VX_fpu_pkg.sv" "$r/dlmem/VX_dlmem_pkg.sv" \
+        "$r/noc/VX_noc_pkg.sv" "$r/noc/VX_sm2sm_pkg.sv" \
         "$r/VX_trace_pkg.sv" "$r/Vortex.sv" \
         --top-module Vortex > "$tmp/rtl.log" 2>&1; rtl_rc=$?
       fail=0
@@ -2254,17 +2366,32 @@ tests:
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
     args: "-m 8"
-  - id: sm_port-mix
+  # One SM sends to another SM and to the L2 at once: each stream keeps the rate it
+  # has alone (separate ports), and together they pass one 32-B link's rate.
+  - id: sm_port-both
     via: blackbox
-    drivers: [simx]
+    drivers: [simx, rtlsim]
     app: sm_port
-    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
-    shape: {cores: 2, warps: 32, threads: 32}
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE"
+    shape: {cores: 2, warps: 4, threads: 32}
     touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
-            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
     args: "-m 9"
+  # Remote loads and atomics of three SMs mixed in the target, whose own LSU's
+  # atomics hold the remote ones back at the banks.
+  - id: sm_port-mix
+    via: blackbox
+    drivers: [simx, rtlsim]
+    app: sm_port
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
+    shape: {cores: 4, warps: 4, threads: 32}
+    touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
+            tests/regression/sm_port]
+    args: "-m 12"
   - id: model_parity-sm-egress
     check: model_parity
     app: sm_port
@@ -2275,7 +2402,8 @@ tests:
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
     args: "-m 0,1,4"
-  - id: model_parity-sm-ld-atom
+  # Apart: a gap of the loads and one of the atomics can have opposite signs.
+  - id: model_parity-sm-ld
     check: model_parity
     app: sm_port
     configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
@@ -2284,16 +2412,26 @@ tests:
             hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h, sw/common/sm_sram_sub.h,
             sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
             tests/regression/sm_port]
-    args: "-m 7,8"
-  # The serialiser's mask flit and SM-to-SM messages beside global lines on one link.
+    args: "-m 7"
+  - id: model_parity-sm-atom
+    check: model_parity
+    app: sm_port
+    configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
+    shape: {cores: 2, warps: 4, threads: 32}
+    touches: [VX_config.toml, hw/rtl/VX_gpu_pkg.sv, hw/rtl/VX_socket.sv, hw/rtl/mem, hw/rtl/cache, hw/rtl/core,
+            hw/rtl/dlmem, hw/rtl/dxa, hw/rtl/libs/VX_mem_coalescer.sv, sim/simx, sw/common/smem_bank_ref.h,
+            sw/common/l1_ref.h, sw/common/sm_port_ref.h, tests/regression/smem_bank, tests/regression/l1_sector,
+            tests/regression/sm_port]
+    args: "-m 8"
+  # The serialiser's mask flit.
   - id: model_parity-sm-flit
     check: model_parity
     app: sm_port
     configs: "-DVX_CFG_L2_ENABLE -DVX_CFG_SOCKET_SIZE=2 -DVX_CFG_EXT_A_ENABLE"
     shape: {cores: 2, warps: 4, threads: 32}
-    touches: [VX_config.toml, hw/rtl/mem/VX_sm_port.sv, hw/rtl/mem/VX_sm_ingress.sv, hw/rtl/dlmem, sim/simx/mem/sm_port.h,
-            sim/simx/dlmem, sw/common/sm_port_ref.h, tests/regression/sm_port]
-    args: "-m 2,9"
+    touches: [VX_config.toml, hw/rtl/mem/VX_sm_port.sv, hw/rtl/mem/VX_sm_ingress.sv, sim/simx/mem/sm_port.h,
+            sw/common/sm_port_ref.h, tests/regression/sm_port]
+    args: "-m 2"
   # A store burst of one warp, then a DSMEM load and a shared load issued behind
   # it in the same LSU block: cycles printed for comparison across builds.
   - id: sm_hol

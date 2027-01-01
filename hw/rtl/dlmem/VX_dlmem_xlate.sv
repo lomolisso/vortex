@@ -21,10 +21,11 @@
 // field. Out-of-bounds lanes go to the issuer's own slot base, keeping their
 // 64-byte line offset like every other lane. A fence, and every packet of an
 // AMO with .rl (a release mbarrier arrive included), waits at the stage output
-// until its warp's remote accesses are performed (stores acknowledged, loads and
-// AMOs answered) and its local accesses (loads, stores, AMOs, LR/SC, mbarrier
-// ops) have committed in their banks, so it orders them before every later
-// access of the warp. Earlier global accesses need a fence.
+// until its warp's remote stores were sent, its remote loads and AMOs answered,
+// and its local accesses (loads, stores, AMOs, LR/SC, mbarrier ops) committed in
+// their banks. That is enough inside a CTA. One that other SMs may see also
+// waits until every store the SM sent before is performed (VX_dlmem_release).
+// Earlier global accesses need a fence.
 module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     parameter `STRING INSTANCE_ID = "",
     // Global core id (hart id core field); the core's index in its cluster is CORE_ID % DLMEM_NCC.
@@ -52,10 +53,15 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     input  wire [NW-1:0][LMEM_LOG-1:0]      slot_base,
     input  wire [LMEM_LOG:0]                stride,
 
-    // Per warp, every remote access counted on wt_inc has been performed.
+    // Per warp, of the remote accesses counted on wt_inc every store was sent and every other answered.
     input  wire [NW-1:0]                    drained,
     // Per warp, every local access counted on lacc_inc has committed.
     input  wire [NW-1:0]                    lmem_acc_drained,
+
+    // A release that other SMs may see waits here; it goes on when granted.
+    output wire                             rel_request,
+    output wire                             rel_leave,
+    input  wire                             rel_granted,
 
     // Per-lane flags, qualified by out_if.req_valid.
     output wire [NUM_LANES-1:0]             out_remote,
@@ -142,6 +148,7 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     wire [NUM_LANES-1:0][DLMEM_CORE_W-1:0]   lane_core;
     wire [NUM_LANES-1:0]                     lane_lacc;
     wire [NUM_LANES-1:0]                     lane_mbar_global, lane_mbar_rwait;
+    wire [NUM_LANES-1:0]                     lane_mbar, lane_win;
     // st.async/red.async lanes: every one leaves through the egress, its own core's included.
     wire [NUM_LANES-1:0]                     lane_async, async_nowin, async_mbad, async_self;
     // waits on the window address of another block of this core
@@ -246,6 +253,9 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
                                   && ~oob && ~mbad && is_self && (peer.slot != my_slot);
     `endif
 
+        assign lane_mbar[i]  = act && is_mbar;
+        assign lane_win[i]   = win;
+
         assign out_remote[i] = rem;
         assign out_oob[i]    = oob;
         assign lane_core[i]  = peer.core;
@@ -253,7 +263,16 @@ module VX_dlmem_xlate import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
 
     // drained is registered after the count, so an access leaving in the cycle
     // before its fence is already visible to it.
-    wire order_hold = (is_fence_r || is_rl_r) && ~(drained[hdr_r.wid] && lmem_acc_drained[hdr_r.wid]);
+    wire drain_hold = (is_fence_r || is_rl_r) && ~(drained[hdr_r.wid] && lmem_acc_drained[hdr_r.wid]);
+
+    // An mbarrier named by its shared address, not through the window, is the
+    // CTA's own, and so is what a CTA fence orders.
+    wire leaves_cta = is_fence_r ? (tag_r.op_type != INST_LSU_CFENCE)
+                                 : (~(| lane_mbar) || (| lane_win));
+    assign rel_request = req_valid_r && (is_fence_r || is_rl_r) && ~drain_hold && leaves_cta;
+    assign rel_leave   = rel_request && req_ready_r;
+
+    wire order_hold = drain_hold || (rel_request && ~rel_granted);
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
     // A proxy fence sends nothing on: released by the hold above, it is

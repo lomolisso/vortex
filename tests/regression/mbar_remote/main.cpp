@@ -20,7 +20,7 @@
 //   -m self    -m all in single-core clusters: every peer is on the caller's core
 //   -k K       blocks per cluster (default 2)
 //   -n G       clusters (default 2)
-//   -w W       warps per block (default 2)
+//   -w W       warps per block (default 2; tx at most 8)
 //   -r R       phases (default 16, at most 64)
 //   -d D       idle iterations of the phase's late rank (default 8; global 256;
 //              parity 4)
@@ -166,6 +166,7 @@ void parse_args(int argc, char** argv) {
   if (optind < argc || req_k < 2 || req_k > MAX_CLUSTER || req_g == 0 || req_w == 0 || rounds == 0 || rounds > MAX_ROUNDS
       || elems == 0 || burst == 0 || iters == 0 || iters > (uint32_t)(mr::COUNT_MAX / 2)
       || stores > MAX_STORES
+      || (mode == MODE_TX && req_w > sizeof(uint64_t))   // a byte per warp in LM_FLAG
       || (relaxed && mode != MODE_ALL && mode != MODE_SELF && !parity)
       || (unfenced && mode != MODE_GLOBAL)
       || (parity && (mode != MODE_DATA || rounds < req_k))

@@ -18,10 +18,9 @@
 //   steady-state rate of each scenario must equal its structural formula
 //   (sm_port_cases.h: one flit per cycle per FLIT bytes of link, a packet's
 //   flits by the port's format);
-// - the ingress: the gate's sectors and arrivals per cycle against SmIngressRef
-//   on the same offered load, arrivals within the ejection link;
-// - back-pressure: a blocked SM-to-SM sink holds the L2 request behind it; a
-//   blocked L2 sink stops admission once the FIFO and the output register are
+// - the ingress: the sectors per cycle against SmIngressRef on the same offered
+//   load;
+// - back-pressure: a blocked L2 sink stops admission once the FIFO and the output register are
 //   full, and every packet leaves in order once it is released.
 // --csv=<file> writes each item's leave cycle per scenario.
 
@@ -37,8 +36,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <functional>
-#include <map>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -46,7 +43,6 @@
 using namespace sm_port_cases;
 
 constexpr uint32_t NSRC    = 2;
-constexpr bool DLMEM = true;
 
 template <typename T>
 static void set_bits(T& sig, uint32_t lsb, uint32_t width, uint64_t value) {
@@ -96,18 +92,14 @@ public:
   Bench(FILE* csv) : cfg_(knob_cfg()), csv_(csv) {}
 
   int run() {
-    std::printf("sm_port: egress %u B/cycle, flit %u B, line %u B, ingress %u, ejection %u, weights %u:%u%s\n",
-                cfg_.egress_bytes, cfg_.flit_bytes, LINE, cfg_.ingress_bytes, cfg_.eject_bytes, cfg_.w_fill,
-                cfg_.w_dsmem, DLMEM ? ", DLMEM" : "");
-    for (const auto& s : scenarios(DLMEM)) {
+    std::printf("sm_port: egress %u B/cycle, flit %u B, line %u B, ingress %u\n",
+                cfg_.egress_bytes, cfg_.flit_bytes, LINE, cfg_.ingress_bytes);
+    for (const auto& s : scenarios()) {
       auto r = this->scenario(s);
       for (const auto& e : expectations(s, r, cfg_, 0))
         this->expect(e.what, e.got, e.exp, e.tol_rel, e.tol_abs);
     }
     this->l2_back_pressure();
-    if (DLMEM) {
-      this->head_of_line();
-    }
     std::printf("sm_port: %u checks, %u errors\n", checks_, errors_);
     return errors_ ? 1 : 0;
   }
@@ -147,8 +139,7 @@ private:
     size_t i1 = 0, i2 = 0;
     uint32_t tag = 0;
     std::deque<std::pair<uint64_t, uint64_t>> mem_rsp;  // (due, tag)
-    std::deque<uint64_t> gold_req, gold_rsp;             // golden pop cycles
-    std::vector<uint64_t> rtl_req, rtl_rsp;               // RTL leave cycles
+    std::vector<uint64_t> gold, rtl;                      // leave cycles
     for (uint64_t c = 0; c < WARM + WINDOW; ++c) {
       const LineReq l1 = s.l1.empty() ? LineReq{} : s.l1[i1 % s.l1.size()];
       const LineReq tm = s.tma.empty() ? LineReq{} : s.tma[i2 % s.tma.size()];
@@ -169,16 +160,6 @@ private:
       const bool mv = !mem_rsp.empty() && mem_rsp.front().first <= c;
       t->mem_rsp_valid = mv;
       set_bits(t->mem_rsp_tag, 0, 64, mv ? mem_rsp.front().second : 0);
-      t->dsm_req_in_valid = s.dsm_req;
-      t->dsm_req_in_tag = tag & 0xff;
-      t->dsm_req_out_ready = s.dsm_out_ready(c);
-      t->dsm_rsp_in_valid = s.dsm_rsp;
-      t->dsm_rsp_in_tag = tag & 0xff;
-      t->dsm_rsp_out_ready = 1;
-      t->arr_req_in_valid = s.arr_req;
-      t->arr_req_out_ready = 1;
-      t->arr_rsp_in_valid = 0;
-      t->arr_rsp_out_ready = 1;
       t->eval();
 
       // Admissions this cycle, fed to the golden.
@@ -187,28 +168,19 @@ private:
         if (get_bits(t->src_valid, i, 1) && get_bits(t->src_ready, i, 1)) {
           this->check(admitted < 0, s.name + ": two admissions in one cycle");
           SmEgressItem it = egress_item(i == 0 ? l1 : tm, cfg_);
-          this->check(eg.req_can_push(), s.name + ": the port admitted an item the golden refuses at cycle " + std::to_string(c));
-          eg.req_push(it);
+          this->check(eg.can_push(), s.name + ": the port admitted an item the golden refuses at cycle " + std::to_string(c));
+          eg.push(it);
           admitted = (int)i;
           if (i == 0) ++i1; else ++i2;
         }
       }
-      if (t->dsm_req_in_valid && t->dsm_req_in_ready) {
-        this->check(admitted < 0, s.name + ": two admissions in one cycle");
-        SmEgressItem it = dsm_item();
-        this->check(eg.req_can_push(), s.name + ": the port admitted a packet the golden refuses at cycle " + std::to_string(c));
-        eg.req_push(it);
-      }
-      if (t->dsm_rsp_in_valid && t->dsm_rsp_in_ready)
-        eg.rsp_push(dsm_item());
-      auto p = eg.tick(true, s.dsm_out_ready(c), true);
-      if (p.req) gold_req.push_back(c);
-      if (p.rsp) gold_rsp.push_back(c);
+      SmEgressItem out;
+      if (eg.tick(true, &out)) gold.push_back(c);
 
       // Leaves and sinks.
       const bool win = (c >= WARM);
       if (t->mem_req_valid) {
-        rtl_req.push_back(c);
+        rtl.push_back(c);
         this->check(t->mem_req_ok, s.name + ": an L2 request left with a wrong address or data byte at cycle " + std::to_string(c));
         uint32_t bytes = 0;
         for (uint32_t b = 0; b < LINE; ++b) bytes += (uint32_t)get_bits(t->mem_req_byteen, b, 1);
@@ -222,43 +194,28 @@ private:
       }
       if (mv && t->mem_rsp_ready)
         mem_rsp.pop_front();
-      if (t->dsm_req_out_valid && t->dsm_req_out_ready) {
-        rtl_req.push_back(c);
-        this->check(t->dsm_req_out_ok, s.name + ": an SM-to-SM request left with wrong bits at cycle " + std::to_string(c));
-        if (win) r.dsm_req += 1;
-      }
-      if (t->dsm_rsp_out_valid) {
-        rtl_rsp.push_back(c);
-        this->check(t->dsm_rsp_out_ok, s.name + ": an SM-to-SM reply left with wrong bits at cycle " + std::to_string(c));
-        if (win) r.dsm_rsp += 1;
-      }
       for (uint32_t i = 0; i < NSRC; ++i)
         if (get_bits(t->src_rsp_valid, i, 1) && win) r.fill_sectors += SECTORS;
-      if (t->arr_req_out_valid && win)
-        r.arr_msgs += 1;
       tick_ = sim_.step(tick_, 2);
       ++tag;
     }
-    for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.dsm_req, &r.dsm_rsp, &r.fill_sectors, &r.arr_msgs})
+    for (double* v : {&r.l2_bytes, &r.l2_lines, &r.l2_reqs, &r.fill_sectors})
       *v /= WINDOW;
 
     // Cycle for cycle: every leave a constant offset after its golden pop.
-    for (int k = 0; k < 2; ++k) {
-      const auto& g = k ? gold_rsp : gold_req;
-      const auto& o = k ? rtl_rsp : rtl_req;
-      size_t n = std::min(g.size(), o.size());
-      if (n == 0)
-        continue;
-      this->check(std::max(g.size(), o.size()) - n <= 4, s.name + ": the port and the golden left different numbers of items");
-      int64_t off = (int64_t)o[0] - (int64_t)g[0];
-      uint32_t bad = 0;
+    size_t n = std::min(gold.size(), rtl.size());
+    this->check(n != 0, s.name + ": no item left");
+    if (n == 0)
+      return r;
+    this->check(std::max(gold.size(), rtl.size()) - n <= 4, s.name + ": the port and the golden left different numbers of items");
+    int64_t off = (int64_t)rtl[0] - (int64_t)gold[0];
+    uint32_t bad = 0;
+    for (size_t i = 0; i < n; ++i)
+      bad += ((int64_t)rtl[i] - (int64_t)gold[i]) != off;
+    this->check(bad == 0, s.name + ": requests leave off the golden's cycles (" + std::to_string(bad) + " of " + std::to_string(n) + ")");
+    if (csv_)
       for (size_t i = 0; i < n; ++i)
-        bad += ((int64_t)o[i] - (int64_t)g[i]) != off;
-      this->check(bad == 0, s.name + (k ? ": replies" : ": requests") + " leave off the golden's cycles (" + std::to_string(bad) + " of " + std::to_string(n) + ")");
-      if (csv_)
-        for (size_t i = 0; i < n; ++i)
-          std::fprintf(csv_, "%s,%d,%zu,%lld\n", s.name.c_str(), k, i, (long long)(g[i] - g[0]));
-    }
+        std::fprintf(csv_, "%s,%zu,%lld\n", s.name.c_str(), i, (long long)(gold[i] - gold[0]));
     return r;
   }
 
@@ -282,14 +239,6 @@ private:
       set_bits(t->src_rsp_ready, 0, NSRC, 3);
       t->mem_req_ready = (c >= BLOCK);
       t->mem_rsp_valid = 0;
-      t->dsm_req_in_valid = 0;
-      t->dsm_rsp_in_valid = 0;
-      t->arr_req_in_valid = 0;
-      t->arr_rsp_in_valid = 0;
-      t->dsm_req_out_ready = 1;
-      t->dsm_rsp_out_ready = 1;
-      t->arr_req_out_ready = 1;
-      t->arr_rsp_out_ready = 1;
       t->eval();
       if (get_bits(t->src_ready, 0, 1)) {
         ++admitted;
@@ -311,53 +260,6 @@ private:
     double rate = double(left) * SECTORS / double(END - BLOCK);
     std::printf("  admitted while blocked %u (bound %u), left after release %u of %u, %.3f flits/cycle\n", admitted_blocked, cap,
                 left, admitted, rate);
-  }
-
-  // An SM-to-SM head that cannot leave holds the L2 read queued behind it.
-  void head_of_line() {
-    auto* t = sim_.operator->();
-    this->reset(t);
-    std::printf("head of line\n");
-    const uint64_t BLOCK = 200;
-    // Enough packets ahead of the read that one stays at the FIFO head
-    // after the port's two output buffers fill.
-    const uint32_t NDSM = 4;
-    uint64_t read_at = 0, dsm_at = 0;
-    uint32_t dsm_sent = 0;
-    bool rd_sent = false;
-    for (uint64_t c = 0; c < BLOCK + 100; ++c) {
-      t->src_valid = 0;
-      t->dsm_req_in_valid = 0;
-      if (dsm_sent < NDSM) {
-        t->dsm_req_in_valid = 1;
-        t->dsm_req_in_tag = 1;
-      } else if (!rd_sent) {
-        set_bits(t->src_valid, 0, 1, 1);
-        set_bits(t->src_rw, 0, 1, 0);
-        set_bits(t->src_amo, 0, 1, 0);
-        for (uint32_t b = 0; b < LINE; ++b) set_bits(t->src_byteen, b, 1, 1);
-        set_bits(t->src_tag, 0, 8, 2);
-      }
-      t->mem_req_ready = 1;
-      t->mem_rsp_valid = 0;
-      t->dsm_req_out_ready = (c >= BLOCK);
-      t->dsm_rsp_in_valid = 0;
-      t->arr_req_in_valid = 0;
-      t->arr_rsp_in_valid = 0;
-      t->dsm_rsp_out_ready = 1;
-      t->arr_req_out_ready = 1;
-      t->arr_rsp_out_ready = 1;
-      set_bits(t->src_rsp_ready, 0, NSRC, 3);
-      t->eval();
-      if (t->dsm_req_in_valid && t->dsm_req_in_ready) ++dsm_sent;
-      if (get_bits(t->src_valid, 0, 1) && get_bits(t->src_ready, 0, 1)) rd_sent = true;
-      if (t->mem_req_valid && !read_at) read_at = c;
-      if (t->dsm_req_out_valid && t->dsm_req_out_ready && !dsm_at) dsm_at = c;
-      tick_ = sim_.step(tick_, 2);
-    }
-    this->check(dsm_at >= BLOCK, "head of line: the DSMEM packet left while its sink was blocked");
-    this->check(read_at != 0 && read_at >= dsm_at, "head of line: the L2 read left before the DSMEM head ahead of it (read "
-                + std::to_string(read_at) + ", DSMEM " + std::to_string(dsm_at) + ")");
   }
 
   SmPortCfg cfg_;

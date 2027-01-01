@@ -40,6 +40,9 @@ public:
 
   const Socket::Ptr& socket(uint32_t tpc_slot) const { return sockets_.at(tpc_slot); }
 
+  // The CPC's part of the network between the SMs of the GPC.
+  const Sm2SmCpc::Ptr& sm2sm() const { return sm2sm_; }
+
   uint32_t num_sockets() const { return uint32_t(sockets_.size()); }
 
 #ifdef VX_CFG_NOC_XBAR_ENABLE
@@ -56,6 +59,7 @@ public:
 private:
   uint32_t cpc_id_;
   std::vector<Socket::Ptr> sockets_;
+  Sm2SmCpc::Ptr sm2sm_;
 #ifdef VX_CFG_NOC_XBAR_ENABLE
   std::vector<std::shared_ptr<NocSmPort>> ports_;   // by TPC slot, then place in the TPC
   std::shared_ptr<NocSwitch<NocReqPkt>>   requests_;

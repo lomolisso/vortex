@@ -37,6 +37,7 @@ DlmemXlate::DlmemXlate(const SimContext& ctx,
 #ifdef VX_CFG_EXT_DXA_ENABLE
   , PfRspOut(num_blocks, SimChannel<LsuRsp>(this))
 #endif
+  , RelReqOut(num_blocks, SimChannel<bool>(this))
   , cfg_(cfg)
   , my_core_(0)
   , num_blocks_(num_blocks)
@@ -113,12 +114,18 @@ void DlmemXlate::on_tick() {
     auto& in = ReqIn.at(b);
     auto& out = ReqOut.at(b);
     // A fence or release AMO waits at the stage output, so the requests behind it wait too.
-    bool hold = !in.empty() && (in.peek().flags.fence || in.peek().amo_rl)
-             && drained_ && !drained_(in.peek().wid);
+    const bool ordered = !in.empty() && (in.peek().flags.fence || in.peek().amo_rl);
+    bool hold = ordered && drained_ && !drained_(in.peek().wid);
+    const bool release = ordered && !hold && granted_
+                      && this->leaves_cta(in.peek(), *entry_rows_.at(b).front());
+    hold = hold || (release && !granted_(b));
 #ifdef VX_CFG_EXT_DXA_ENABLE
     if (!in.empty() && in.peek().flags.fence_proxy) {
       auto& pf_out = PfRspOut.at(b);
-      if (!hold && pf_out.size() == 0) {
+      const bool leave = !hold && pf_out.size() == 0;
+      if (release)
+        RelReqOut.at(b).send(leave, 0);
+      if (leave) {
         const LsuReq& req = in.peek();
         LsuRsp rsp(req.mask.size());
         rsp.mask = req.mask;
@@ -134,7 +141,10 @@ void DlmemXlate::on_tick() {
       continue;
     }
 #endif
-    if (!in.empty() && !out.full() && !hold) {
+    const bool leave = !in.empty() && !out.full() && !hold;
+    if (release)
+      RelReqOut.at(b).send(leave, 0);
+    if (leave) {
       auto& entry_rows = entry_rows_.at(b);
       __assert(!entry_rows.empty(), "block " << b << " request without its entry row");
       LsuReq req = in.peek();
@@ -163,6 +173,21 @@ void DlmemXlate::on_tick() {
   if (!busy) {
     this->tick_sleep();
   }
+}
+
+// Whether an ordering request can be seen from outside its CTA. An mbarrier
+// named by its shared address, not through the window, is the CTA's own.
+bool DlmemXlate::leaves_cta(const LsuReq& req, const dlmem_ref::Row& row) const {
+  if (req.flags.fence)
+    return !req.flags.fence_cta;
+  if (!memop_is_mbar(req.op))
+    return true;
+  for (uint32_t i = 0; i < req.mask.size(); ++i) {
+    if (req.mask.test(i)
+     && dlmem_ref::translate(cfg_, req.addrs.at(i), row, my_core_, req.cta_id, stride_).kind != dlmem_ref::NONE)
+      return true;
+  }
+  return false;
 }
 
 // The switch's local leg, whatever the op; a fence token's lanes access nothing.

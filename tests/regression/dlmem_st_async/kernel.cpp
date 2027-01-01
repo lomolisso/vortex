@@ -290,3 +290,65 @@ __kernel void neg_k(sa_arg_t* __UNIFORM__ arg) {
   auto out = reinterpret_cast<uint32_t*>(arg->err_addr) + (blockIdx.x * blockDim.x + tid) * ERR_WORDS;
   out[ERR_DONE] = 1;
 }
+
+// Two accesses of one thread to one word of the other block, issued back to
+// back: the network keeps the order of one SM's requests to one line of another
+// SM, so the second is performed last whatever its kind. A full warp of stores
+// in front makes the pair leave the SM in consecutive cycles.
+__kernel void order_k(sa_arg_t* __UNIFORM__ arg) {
+  const uint32_t tid = threadIdx.x;
+  const vortex::cluster_group cl = vortex::this_cluster();
+  const uint32_t r = cl.block_rank();
+  auto lm    = reinterpret_cast<uint8_t*>(__local_mem());
+  auto mbar  = reinterpret_cast<uint64_t*>(lm);
+  auto cells = reinterpret_cast<volatile uint32_t*>(lm + ORD_CELLS);
+  auto peer  = reinterpret_cast<uint8_t*>(cl.map_shared_rank(lm, 1 - r));
+  auto pmbar = reinterpret_cast<uint64_t*>(peer);
+  auto fill  = reinterpret_cast<volatile uint32_t*>(peer + ORD_FILL) + tid * ORD_LINE;
+  auto out   = reinterpret_cast<uint32_t*>(arg->err_addr) + r * ORD_WORDS;
+  uint32_t bad[ORD_WORDS] = {};
+
+  if (tid == 0) {
+    record(arg, blockIdx.x, r);
+    vx_mbar_init(mbar, 1);
+  }
+  uint32_t tries = 0;
+  for (uint32_t p = 0; p < arg->rounds; ++p) {
+    if (r == 1 && tid == 0) {
+      for (uint32_t c = 0; c < NUM_ORD; ++c)
+        cells[c * ORD_LINE] = 0;
+      vx_mbar_arrive_tx(mbar, ORD_BYTES);
+    }
+    cl.sync();
+    if (r == 0) {
+      auto one = [&](uint32_t c, auto&& pair) {
+        *fill = p;
+        if (tid == 0)
+          pair(reinterpret_cast<volatile uint32_t*>(peer + ORD_CELLS) + c * ORD_LINE);
+      };
+      one(ORD_ST_STA,   [&](volatile uint32_t* x) { *x = 1; vx_st_async_u32((void*)x, 2, pmbar); });
+      one(ORD_AMO_STA,  [&](volatile uint32_t* x) {
+        (void)__atomic_fetch_add(x, 5u, __ATOMIC_RELAXED); vx_st_async_u32((void*)x, 2, pmbar); });
+      one(ORD_RED_STA,  [&](volatile uint32_t* x) {
+        vx_red_async_add_u32((void*)x, 5, pmbar); vx_st_async_u32((void*)x, 2, pmbar); });
+      one(ORD_LD_STA,   [&](volatile uint32_t* x) {
+        const uint32_t v = *x; vx_st_async_u32((void*)x, 2, pmbar); bad[ORD_LD_OLD] += (v != 0); });
+      one(ORD_STA_ST,   [&](volatile uint32_t* x) { vx_st_async_u32((void*)x, 1, pmbar); *x = 2; });
+      one(ORD_STA_RED,  [&](volatile uint32_t* x) {
+        vx_st_async_u32((void*)x, 1, pmbar); vx_red_async_add_u32((void*)x, 1, pmbar); });
+      vx_fence_cluster();
+    } else {
+      bad[ORD_WAIT] += wait_phase(mbar, p, tries);
+    }
+    cl.sync();
+    if (r == 1 && tid == 0) {
+      for (uint32_t c = 0; c < NUM_ORD; ++c)
+        bad[c] += (cells[c * ORD_LINE] != 2);
+    }
+  }
+  if (tid == 0) {
+    for (uint32_t i = 0; i < ORD_WORDS - 1; ++i)
+      out[i] = bad[i];
+    out[ORD_DONE] = 1;
+  }
+}

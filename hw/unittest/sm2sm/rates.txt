@@ -1,0 +1,105 @@
+up=4 planes=2 to=one op=copy len=1
+up=4 planes=2 to=one op=copy len=4
+up=4 planes=2 to=perm op=copy seed=1
+up=4 planes=2 to=perm op=copy seed=2
+up=4 planes=2 to=perm op=copy seed=3
+up=4 planes=2 to=perm op=copy len=1 seed=1
+up=4 planes=2 to=perm op=copy len=1 seed=2
+up=4 planes=2 to=perm op=copy len=1 seed=3
+up=4 planes=2 to=perm op=copy len=mix seed=1
+up=4 planes=2 to=perm op=copy len=mix seed=2
+up=4 planes=2 to=perm op=copy len=mix seed=3
+up=4 planes=2 to=perm op=copy lines=next seed=1
+up=4 planes=2 to=perm op=copy lines=next seed=2
+up=4 planes=2 to=perm op=copy lines=next seed=3
+up=4 planes=2 to=perm op=store coalesce=16 seed=1
+up=4 planes=2 to=perm op=store coalesce=16 seed=2
+up=4 planes=2 to=perm op=store coalesce=16 seed=3
+up=4 planes=2 to=perm op=store coalesce=1 seed=1
+up=4 planes=2 to=perm op=store coalesce=1 seed=2
+up=4 planes=2 to=perm op=store coalesce=1 seed=3
+up=4 planes=2 to=perm op=read seed=1
+up=4 planes=2 to=perm op=read seed=2
+up=4 planes=2 to=perm op=read seed=3
+up=4 planes=2 to=random op=copy seed=1
+up=4 planes=2 to=random op=copy seed=2
+up=4 planes=2 to=random op=copy seed=3
+up=4 planes=2 to=random op=read seed=1
+up=4 planes=2 to=random op=read seed=2
+up=4 planes=2 to=random op=read seed=3
+up=4 planes=2 to=shift op=copy seed=1
+up=4 planes=2 to=shift op=copy seed=2
+up=4 planes=2 to=shift op=copy seed=3
+up=4 planes=2 to=hot op=copy seed=1
+up=4 planes=2 to=hot op=copy seed=2
+up=4 planes=2 to=hot op=copy seed=3
+up=8 planes=4 to=one op=copy len=1
+up=8 planes=4 to=one op=copy len=4
+up=8 planes=4 to=perm op=copy seed=1
+up=8 planes=4 to=perm op=copy seed=2
+up=8 planes=4 to=perm op=copy seed=3
+up=8 planes=4 to=perm op=copy len=1 seed=1
+up=8 planes=4 to=perm op=copy len=1 seed=2
+up=8 planes=4 to=perm op=copy len=1 seed=3
+up=8 planes=4 to=perm op=copy len=mix seed=1
+up=8 planes=4 to=perm op=copy len=mix seed=2
+up=8 planes=4 to=perm op=copy len=mix seed=3
+up=8 planes=4 to=perm op=copy lines=next seed=1
+up=8 planes=4 to=perm op=copy lines=next seed=2
+up=8 planes=4 to=perm op=copy lines=next seed=3
+up=8 planes=4 to=perm op=store coalesce=16 seed=1
+up=8 planes=4 to=perm op=store coalesce=16 seed=2
+up=8 planes=4 to=perm op=store coalesce=16 seed=3
+up=8 planes=4 to=perm op=store coalesce=1 seed=1
+up=8 planes=4 to=perm op=store coalesce=1 seed=2
+up=8 planes=4 to=perm op=store coalesce=1 seed=3
+up=8 planes=4 to=perm op=read seed=1
+up=8 planes=4 to=perm op=read seed=2
+up=8 planes=4 to=perm op=read seed=3
+up=8 planes=4 to=random op=copy seed=1
+up=8 planes=4 to=random op=copy seed=2
+up=8 planes=4 to=random op=copy seed=3
+up=8 planes=4 to=random op=read seed=1
+up=8 planes=4 to=random op=read seed=2
+up=8 planes=4 to=random op=read seed=3
+up=8 planes=4 to=shift op=copy seed=1
+up=8 planes=4 to=shift op=copy seed=2
+up=8 planes=4 to=shift op=copy seed=3
+up=8 planes=4 to=hot op=copy seed=1
+up=8 planes=4 to=hot op=copy seed=2
+up=8 planes=4 to=hot op=copy seed=3
+topology=flat to=one op=copy len=1
+topology=flat to=one op=copy len=4
+topology=flat to=perm op=copy seed=1
+topology=flat to=perm op=copy seed=2
+topology=flat to=perm op=copy seed=3
+topology=flat to=perm op=copy len=1 seed=1
+topology=flat to=perm op=copy len=1 seed=2
+topology=flat to=perm op=copy len=1 seed=3
+topology=flat to=perm op=copy len=mix seed=1
+topology=flat to=perm op=copy len=mix seed=2
+topology=flat to=perm op=copy len=mix seed=3
+topology=flat to=perm op=copy lines=next seed=1
+topology=flat to=perm op=copy lines=next seed=2
+topology=flat to=perm op=copy lines=next seed=3
+topology=flat to=perm op=store coalesce=16 seed=1
+topology=flat to=perm op=store coalesce=16 seed=2
+topology=flat to=perm op=store coalesce=16 seed=3
+topology=flat to=perm op=store coalesce=1 seed=1
+topology=flat to=perm op=store coalesce=1 seed=2
+topology=flat to=perm op=store coalesce=1 seed=3
+topology=flat to=perm op=read seed=1
+topology=flat to=perm op=read seed=2
+topology=flat to=perm op=read seed=3
+topology=flat to=random op=copy seed=1
+topology=flat to=random op=copy seed=2
+topology=flat to=random op=copy seed=3
+topology=flat to=random op=read seed=1
+topology=flat to=random op=read seed=2
+topology=flat to=random op=read seed=3
+topology=flat to=shift op=copy seed=1
+topology=flat to=shift op=copy seed=2
+topology=flat to=shift op=copy seed=3
+topology=flat to=hot op=copy seed=1
+topology=flat to=hot op=copy seed=2
+topology=flat to=hot op=copy seed=3

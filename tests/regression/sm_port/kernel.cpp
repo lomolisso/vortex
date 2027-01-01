@@ -291,6 +291,110 @@ INL void fill_write(const kernel_arg_t* arg, char* own, uint32_t rank, uint32_t 
     out[arg->extra + 0] = (uint64_t)*sent * 16 * vx_num_threads() * 8;
 }
 
+#ifdef SP_HAS_TMA
+// The copies' last byte is seen at rank 1 (its warp 0 waits on the mbarrier that
+// counts all of them); the stores end with a fence, so a time includes the drain.
+INL void both_ports(const kernel_arg_t* arg, char* own, uint32_t rank, uint32_t lane, uint32_t wid) {
+  uint64_t* mbar = reinterpret_cast<uint64_t*>(own);
+  // Read before the streams start: a load of it between two copies would wait behind the global stores.
+  const uint32_t copies = arg->copies;
+  if (wid == 0 && lane == 0) {
+    vx_mbar_init(mbar, 1);
+    if (rank == 1 && (arg->n & SP_TO_SM_COPY))
+      vx_mbar_arrive_tx(mbar, arg->copies * SP_COPY_BYTES);
+  }
+  vx_fence_cluster();
+  vx_cluster_sync();
+  const uint64_t t0 = vx_rdcycle();
+  if (rank == 1) {
+    if (wid == 0 && (arg->n & SP_TO_SM_COPY)) {
+      while (!vx_mbar_try_wait_parity(mbar, 0)) {
+      }
+      record(arg, t0, vx_rdcycle());
+    }
+  } else if (wid == 0) {
+    if (arg->n & SP_TO_SM_COPY) {
+      char* peer = reinterpret_cast<char*>(vx_cluster_map_shared_rank(own, 1));
+      for (uint32_t c = 0; c < copies; ++c) {
+        const uint32_t at = SP_COPY_OFF + (c % SP_COPY_SLOTS) * SP_COPY_BYTES;
+        vx_dxa_bulk_copy(peer + at, own + at, SP_COPY_BYTES, reinterpret_cast<uint64_t*>(peer));
+      }
+    }
+    record(arg, t0, vx_rdcycle());
+  } else if (wid & 1) {
+    if (arg->n & SP_TO_L2)
+      store_loop<false>(arg->gmem_addr, lane * 4, arg->iters, 128, arg->span);
+    vx_fence_cluster();
+    record(arg, t0, vx_rdcycle());
+  } else {
+    if (arg->n & SP_TO_SM_SD) {
+      const uint64_t win = reinterpret_cast<uint64_t>(vx_cluster_map_shared_rank(own, 1)) + SP_SD_OFF;
+      store_loop<true>(win, lane * 8, arg->recv, 256, SP_SD_SPAN);
+    }
+    vx_fence_cluster();
+    record(arg, t0, vx_rdcycle());
+  }
+  vx_fence_cluster();
+  vx_cluster_sync();
+}
+#endif
+
+// Every counter word ends at the number of adds sent to it, every load returns
+// its word's constant. Rank 1 copies its counters out.
+INL void mixed(const kernel_arg_t* arg, char* own, uint32_t rank, uint32_t lane, uint32_t wid) {
+  const uint32_t lanes = vx_num_threads(), warps = vx_num_warps();
+  auto cnt = reinterpret_cast<volatile uint32_t*>(own);
+  auto con = reinterpret_cast<volatile uint32_t*>(own + SP_MIX_CONST);
+  auto err = reinterpret_cast<uint32_t*>(own + SP_MIX_ERRS);
+  for (uint32_t i = wid * lanes + lane; i < SP_MIX_WORDS; i += warps * lanes) {
+    cnt[i] = 0;
+    con[i] = SP_MIX_VALUE(i);
+  }
+  if (wid == 0 && lane == 0)
+    *err = 0;
+  vx_fence_cluster();
+  vx_cluster_sync();
+  const uint64_t t0 = vx_rdcycle();
+  char* peer = reinterpret_cast<char*>(vx_cluster_map_shared_rank(own, 1));
+  uint32_t bad = 0;
+  const uint32_t iters = (rank == 1) ? arg->n : arg->iters;
+  if (rank == 1 || !((wid + rank) & 1)) {
+    const uint64_t base = reinterpret_cast<uint64_t>(rank == 1 ? own : peer);
+    const uint64_t one = opaque(1);
+    for (uint32_t i = 0; i < iters; i += 4) {
+      const uint64_t a = base + ((i * lanes) % SP_MIX_WORDS + lane) * 4;
+      uint64_t r0, r1, r2, r3;
+      __asm__ volatile ("amoadd.w %0, %4, (%5)\n amoadd.w %1, %4, (%6)\n amoadd.w %2, %4, (%7)\n amoadd.w %3, %4, (%8)\n"
+                        : "=&r"(r0), "=&r"(r1), "=&r"(r2), "=&r"(r3)
+                        : "r"(one), "r"(a), "r"(a + lanes * 4), "r"(a + lanes * 8), "r"(a + lanes * 12) : "memory");
+      __asm__ volatile ("" :: "r"(r0), "r"(r1), "r"(r2), "r"(r3));
+    }
+  } else {
+    for (uint32_t i = 0; i < iters; i += 4) {
+      const uint32_t w = (i * lanes) % SP_MIX_WORDS + lane;
+      const uint64_t a = reinterpret_cast<uint64_t>(peer) + SP_MIX_CONST + w * 4;
+      uint32_t r0, r1, r2, r3;
+      __asm__ volatile ("lw %0, 0(%4)\n lw %1, 0(%5)\n lw %2, 0(%6)\n lw %3, 0(%7)\n"
+                        : "=&r"(r0), "=&r"(r1), "=&r"(r2), "=&r"(r3)
+                        : "r"(a), "r"(a + lanes * 4), "r"(a + lanes * 8), "r"(a + lanes * 12) : "memory");
+      bad += (r0 != SP_MIX_VALUE(w)) + (r1 != SP_MIX_VALUE(w + lanes)) + (r2 != SP_MIX_VALUE(w + 2 * lanes))
+           + (r3 != SP_MIX_VALUE(w + 3 * lanes));
+    }
+  }
+  __atomic_fetch_add(err, bad, __ATOMIC_RELAXED);
+  vx_fence_cluster();
+  record(arg, t0, vx_rdcycle());
+  vx_cluster_sync();
+  auto res = reinterpret_cast<volatile uint32_t*>(arg->gmem_addr);
+  if (rank == 1) {
+    for (uint32_t i = wid * lanes + lane; i < SP_MIX_WORDS; i += warps * lanes)
+      res[i] = cnt[i];
+  } else if (wid == 0 && lane == 0) {
+    res[SP_MIX_WORDS + rank] = *err;
+  }
+  vx_fence();
+}
+
 __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
   const uint32_t lane = vx_thread_id();
   const uint32_t wid  = vx_warp_id();
@@ -402,16 +506,6 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
       __asm__ volatile ("" :: "r"(sink));
     }
     break;
-  case SP_MIX:
-    if (rank == 0 && active) {
-      if ((wid & 1) == 0) {
-        uint64_t win = reinterpret_cast<uint64_t>(vx_cluster_map_shared_rank(own, 1));
-        store_loop<true>(win, off, iters, step, span);
-      } else {
-        store_loop<true>(arg->gmem_addr, off, iters, step, span);
-      }
-    }
-    break;
 #ifdef SP_HAS_TMA
   case SP_TMA: {
     auto out = reinterpret_cast<uint64_t*>(arg->out_addr);
@@ -427,6 +521,14 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
     return;
   }
 #endif
+#ifdef SP_HAS_TMA
+  case SP_BOTH:
+    both_ports(arg, own, rank, lane, wid);
+    return;
+#endif
+  case SP_MIX:
+    mixed(arg, own, rank, lane, wid);
+    return;
   case SP_FILLWR:
     fill_write(arg, own, rank, lane, wid);
     return;

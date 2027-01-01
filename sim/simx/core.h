@@ -31,6 +31,7 @@
 
 namespace vortex {
 
+class DlmemRelease;
 class Socket;
 class ProcessorImpl;
 class Scheduler;
@@ -154,8 +155,8 @@ public:
   static constexpr uint32_t LMEM_INGRESS_PORT = LSU_NUM_REQS;
   static constexpr uint32_t LMEM_DXA_COMPL_PORT = LSU_NUM_REQS + 1;
   static constexpr uint32_t LMEM_DXA_PORT = LSU_NUM_REQS + 2;
-  // A peer's DXA words over the DLMEM network: the last DMA port, after the
-  // DXA's row ports.
+  // A peer's bulk line over the SM-to-SM network, one port per block: the last
+  // DMA ports, after the DXA's row ports.
   static constexpr uint32_t LMEM_DXA_ROW_PORT = LMEM_DXA_PORT
       + ((VX_CFG_LMEM_PORT_BYTES > VX_CFG_MEM_BLOCK_SIZE)
          ? (VX_CFG_LMEM_PORT_BYTES / VX_CFG_MEM_BLOCK_SIZE) : 1);
@@ -197,8 +198,14 @@ public:
   // Used by LsuUnit to drive the per-block load/store switch.
   const std::shared_ptr<LocalMemSwitch>& lmem_switch(uint32_t idx) const;
 
-  // Store acks and load/AMO/SC answers from the socket's DLMEM egress, as warp ids.
-  SimChannel<uint32_t>& dlmem_ack_in();
+  // The stores that the warp sent into other SMs are performed; if not, asks for it.
+  bool dlmem_stores_done(uint32_t wid);
+
+  // Counts the SM's stores into other SMs until they are acknowledged.
+  const std::shared_ptr<DlmemRelease>& dlmem_release() const;
+
+  // Stores sent and loads, AMOs and SCs answered by the socket's DLMEM egress, as warp ids.
+  SimChannel<uint32_t>& dlmem_sent_in();
   SimChannel<uint32_t>& dlmem_done_in();
 
   // No cp.async copy or arrive of the warp left in its block's unit.

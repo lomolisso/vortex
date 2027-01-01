@@ -16,6 +16,8 @@ typedef struct {
   uint32_t flood;        // rank 3 floods rank 1 with window stores, rank 1 hammers its banks
   uint32_t dxa;          // rank 1 streams DXA copies into its own local memory
   uint32_t tile_elems;   // 32-bit elements per DXA tile
+  uint32_t busy;         // rank 0's second warp stores into rank 3 until the consumer is done
+  uint32_t lanes;        // lanes of one warp
 } amo_arg_t;
 
 #define OUT_RAN       0
@@ -26,7 +28,8 @@ typedef struct {
 #define OUT_WORK      5   // flood stores, hammer atomics or DXA copies issued
 #define OUT_FIRST_F   6   // flag value at the first violation
 #define OUT_FIRST_D   7   // DATA read at the first violation (low word)
-#define OUT_WORDS     8
+#define OUT_SLOWEST   8   // producer: cycles of its slowest round
+#define OUT_WORDS     9
 
 // Doubleword indexes in each block's local memory. In mp the producer stores
 // DATA into rank 1 and swaps FLAG into rank 2; in mpaq DATA is in rank 2 and

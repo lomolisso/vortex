@@ -18,7 +18,9 @@ Both files come from the fixed latency schedule of the shared bench
 (tests/unittest/dlmem_ep/dlmem_ep_bench.h), run by the RTL testbench
 (hw/unittest/dlmem_ep, --mode=latency) and by the SimX unit test. A row is one
 remote lane: issue_cycle is the first cycle its LSU request is offered,
-done_cycle its LSU response (LD, AMO, LR, SC) or the store ack of its warp (ST).
+done_cycle its LSU response (LD, AMO, LR, SC) or its arrival at the local memory
+it writes (ST). The line and st.async schedules have two rows per access, the
+second for the complete_tx that counts it.
 Rows are matched on (src, seq); the models agree when every lane exists on both
 sides with the same dst, op, issue and done cycle.
 

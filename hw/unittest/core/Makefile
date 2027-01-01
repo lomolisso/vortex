@@ -31,7 +31,7 @@ RTL_INCLUDE += -I$(RTL_DIR)/interfaces -I$(RTL_DIR)/hash -I$(RTL_DIR)/mem -I$(RT
 
 # DLMEM builds compile the hw/rtl/dlmem units and their package.
 RTL_PKGS += $(RTL_DIR)/dlmem/VX_dlmem_pkg.sv
-RTL_INCLUDE += -I$(RTL_DIR)/dlmem
+RTL_INCLUDE += -I$(RTL_DIR)/dlmem -I$(RTL_DIR)/noc -I$(RTL_DIR)/hash
 
 # DXA builds import the bulk-copy package.
 ifneq (,$(filter -DVX_CFG_EXT_DXA_ENABLE,$(CONFIGS)))

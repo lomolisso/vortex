@@ -13,13 +13,14 @@
 
 `include "VX_define.vh"
 
-// One cluster's DLMEM endpoints: per core an egress, an ingress and a store
-// tracker, joined by a request network and a separate response network.
+// The SM-to-SM path of one GPC: per core an egress, an ingress, an access
+// tracker, the release of its stores and the port that makes packets of it all,
+// joined by the network between the SMs. Cores have their global index.
 // Ports are flat; an LSU port index is p = core * NB + block. Field containers
 // are fixed (64-bit word addresses, 32-bit hart ids, 8-bit tags/wids/counts) so
 // the testbench needs only NCC, NB, NL and NW from VX_config.h; the top checks
 // that every real width fits its container.
-module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
+module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_noc_pkg::*, VX_sm2sm_pkg::*, VX_dlmem_pkg::*; #(
     parameter LRSC_ASSERT = 0,
     parameter OUT_BUF     = 3,
 
@@ -30,7 +31,6 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     localparam NP  = NCC * NB,
     localparam WS  = LSU_WORD_SIZE,
     localparam XW  = `VX_CFG_XLEN,
-    localparam NS  = NUM_SOCKETS,
     localparam DMA_DW = LMEM_DMA_DATA_SIZE * 8,
     localparam DMA_BW = LMEM_DMA_DATA_SIZE,
     localparam AOW = $bits(amo_op_e)
@@ -87,48 +87,53 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     input  wire [NP-1:0][7:0]               wt_inc_cnt,
     output wire [NCC-1:0][NW-1:0]           drained,
 
+    // A release per LSU block, held until granted and gone in that cycle.
+    input  wire [NP-1:0]                    rel_request,
+    output wire [NP-1:0]                    rel_granted,
+    // Per warp, no store it sent waits for its acknowledgement.
+    output wire [NCC-1:0][NW-1:0]           warp_clean,
+    output wire [NCC-1:0]                   release_empty,
+
     output wire [NCC-1:0]                   egress_empty,
     output wire [NCC-1:0]                   ingress_empty,
     output wire [NCC-1:0]                   wtrack_empty,
+    output wire [NCC-1:0]                   port_empty,
 
     // Observation of the endpoint/network handshakes. An ingress slot frees
     // when its response enters the ingress output buffer, so req_ej - rsp_inj
     // can exceed the slot count by that buffer's two entries.
-    output wire [NCC-1:0]                   ack_valid,      // egress -> tracker decrement
-    output wire [NCC-1:0][7:0]              ack_wid,
-    output wire [NCC-1:0]                   req_inj_fire,   // egress -> request network
+    output wire [NCC-1:0]                   sent_valid,     // a counted store leaves the egress
+    output wire [NCC-1:0][7:0]              sent_wid,
+    output wire [NCC-1:0]                   req_inj_fire,   // egress -> port
     output wire [NCC-1:0][1:0]              req_inj_op,
     output wire [NCC-1:0][7:0]              req_inj_dst,
-    output wire [NCC-1:0]                   req_ej_fire,    // request network -> ingress
-    output wire [NCC-1:0]                   rsp_inj_fire,   // ingress -> response network
+    output wire [NCC-1:0]                   req_ej_fire,    // port -> ingress
+    output wire [NCC-1:0]                   rsp_inj_fire,   // ingress -> port
     output wire [NCC-1:0]                   rsp_inj_ack,
-    output wire [NCC-1:0]                   rsp_ej_fire,    // response network -> egress
+    output wire [NCC-1:0]                   rsp_ej_fire,    // port -> egress
     output wire [NCC-1:0]                   rsp_ej_ack,
     output wire [NCC-1:0]                   rsp_ej_ready
 
 `ifdef VX_CFG_EXT_DXA_ENABLE
     ,
-    // Posted row flits of each socket's DXA egress, as packet fields: a data
-    // word, or with row_compl the copy's complete_tx.
-    input  wire [NS-1:0]                    row_valid,
-    input  wire [NS-1:0][7:0]               row_dst,
-    input  wire [NS-1:0][7:0]               row_src,
-    input  wire [NS-1:0]                    row_compl,
-    input  wire [NS-1:0][31:0]              row_addr,
-    input  wire [NS-1:0][WS-1:0]            row_byteen,
-    input  wire [NS-1:0][XW-1:0]            row_data,
-    input  wire [NS-1:0][7:0]               row_slot,
-    output wire [NS-1:0]                    row_ready,
+    // Lines of remote copies from the TMA engine.
+    input  wire [NCC-1:0]                   line_valid,
+    input  wire [NCC-1:0][7:0]              line_dst,
+    input  wire [NCC-1:0][7:0]              line_slot,
+    input  wire [NCC-1:0][31:0]             line_addr,      // in lines
+    input  wire [NCC-1:0][DMA_BW-1:0]       line_byteen,
+    input  wire [NCC-1:0][DMA_DW-1:0]       line_data,
+    input  wire [NCC-1:0][31:0]             line_mbar,      // word address
+    output wire [NCC-1:0]                   line_ready,
 
     // Each core's occupied CTA slots, and its local memory's DMA port.
     input  wire [NCC-1:0][NW-1:0]           slot_valid,
     output wire [NCC-1:0]                   dma_valid,
-    output wire [NCC-1:0][31:0]             dma_addr,
+    output wire [NCC-1:0][31:0]             dma_addr,       // in lines
     output wire [NCC-1:0][DMA_DW-1:0]       dma_data,
     output wire [NCC-1:0][DMA_BW-1:0]       dma_byteen,
     output wire [NCC-1:0][7:0]              dma_slot,
     output wire [NCC-1:0]                   dma_remote,
-    output wire [NCC-1:0]                   dma_last,
     input  wire [NCC-1:0]                   dma_ready
 `endif
     ,
@@ -148,7 +153,6 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     output wire [31:0]                      cfg_amo_complete_tx
 );
 `ifndef VX_CFG_EXT_DXA_ENABLE
-    `UNUSED_PARAM (NS)
     `UNUSED_PARAM (DMA_DW)
     `UNUSED_PARAM (DMA_BW)
 `endif
@@ -179,91 +183,64 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
     `STATIC_ASSERT (DLMEM_LMEM_AW <= 32, ("dlmem_ep_top: local address container too small"))
     `STATIC_ASSERT (DLMEM_CORE_W <= 8, ("dlmem_ep_top: dst container too small"))
 
-    // Request network
-    wire [NCC-1:0]                       reqn_in_valid,  reqn_in_ready;
-    wire [NCC-1:0][DLMEM_REQ_DATAW-1:0]  reqn_in_data;
-    wire [NCC-1:0][DLMEM_CORE_W-1:0]     reqn_in_dst;
-    wire [NCC-1:0]                       reqn_out_valid, reqn_out_ready;
-    wire [NCC-1:0][DLMEM_REQ_DATAW-1:0]  reqn_out_data;
-    wire [NCC-1:0][DLMEM_CORE_W-1:0]     reqn_out_dst;
-
-    // Response network
-    wire [NCC-1:0]                       rspn_in_valid,  rspn_in_ready;
-    wire [NCC-1:0][DLMEM_RSP_DATAW-1:0]  rspn_in_data;
-    wire [NCC-1:0][DLMEM_CORE_W-1:0]     rspn_in_dst;
-    wire [NCC-1:0]                       rspn_out_valid, rspn_out_ready;
-    wire [NCC-1:0][DLMEM_RSP_DATAW-1:0]  rspn_out_data;
-    wire [NCC-1:0][DLMEM_CORE_W-1:0]     rspn_out_dst;
-
 `ifdef VX_CFG_EXT_DXA_ENABLE
-    `STATIC_ASSERT (DXA_CTA_GEN_W <= 8 && NW_WIDTH <= 8, ("dlmem_ep_top: slot container too small"))
-
-    wire [NS-1:0][DLMEM_REQ_DATAW-1:0] row_pkt_data;
-    wire [NS-1:0][DLMEM_CORE_W-1:0]    row_pkt_dst;
-    for (genvar s = 0; s < NS; ++s) begin : g_row_pkts
-        dlmem_req_pkt_t pkt;
-        always @(*) begin
-            pkt              = '0;
-            pkt.src          = DLMEM_CORE_W'(row_src[s]);
-            pkt.op           = DLMEM_OP_DXA;
-            pkt.addr         = DLMEM_LMEM_AW'(row_addr[s]);
-            pkt.byteen       = row_byteen[s];
-            pkt.data         = row_data[s];
-            pkt.amo_op       = row_compl[s] ? AMO_OP_MBAR_COMPLETE_TX : amo_op_e'(0);
-            pkt.amo_unsigned = row_compl[s];
-            pkt.tag          = DLMEM_TAG_W'(row_slot[s]);
-        end
-        assign row_pkt_data[s] = pkt;
-        assign row_pkt_dst[s]  = DLMEM_CORE_W'(row_dst[s]);
-        `UNUSED_VAR (row_src[s])
-        `UNUSED_VAR (row_dst[s])
-        `UNUSED_VAR (row_addr[s])
-        `UNUSED_VAR (row_slot[s])
-    end
+    `STATIC_ASSERT (DMA_BW == DLMEM_LINE_SIZE, ("dlmem_ep_top: the DMA port takes a line"))
 `endif
 
-    VX_dlmem_noc_top #(
-        .DATAW   (DLMEM_REQ_DATAW),
-        .OUT_BUF (OUT_BUF)
-    ) req_net (
-        .clk       (clk),
-        .reset     (reset),
-        .in_valid  (reqn_in_valid),
-        .in_data   (reqn_in_data),
-        .in_dst    (reqn_in_dst),
-        .in_ready  (reqn_in_ready),
-    `ifdef VX_CFG_EXT_DXA_ENABLE
-        .row_valid (row_valid),
-        .row_data  (row_pkt_data),
-        .row_dst   (row_pkt_dst),
-        .row_ready (row_ready),
-    `endif
-        .out_valid (reqn_out_valid),
-        .out_data  (reqn_out_data),
-        .out_dst   (reqn_out_dst),
-        .out_ready (reqn_out_ready)
-    );
+    // The network; its ports are numbered {CPC, TPC, SM in TPC}.
 
-    VX_dlmem_noc_top #(
-        .DATAW   (DLMEM_RSP_DATAW),
-        .OUT_BUF (OUT_BUF)
-    ) rsp_net (
-        .clk       (clk),
-        .reset     (reset),
-        .in_valid  (rspn_in_valid),
-        .in_data   (rspn_in_data),
-        .in_dst    (rspn_in_dst),
-        .in_ready  (rspn_in_ready),
-    `ifdef VX_CFG_EXT_DXA_ENABLE
-        .row_valid ('0),
-        .row_data  ('0),
-        .row_dst   ('0),
-        `UNUSED_PIN (row_ready),
-    `endif
-        .out_valid (rspn_out_valid),
-        .out_data  (rspn_out_data),
-        .out_dst   (rspn_out_dst),
-        .out_ready (rspn_out_ready)
+    sm2sm_flit_t [NCC-1:0]   sm_up_flit, sm_dn_flit;
+    sm2sm_credit_t [NCC-1:0] sm_up_credit, sm_dn_credit;
+    sm2sm_tpc_flit_t [CPCS_PER_GPC-1:0][SM2SM_CPC_LINKS-1:0]       tpc_up_flit, tpc_dn_flit;
+    sm2sm_credit_t [CPCS_PER_GPC-1:0][SM2SM_CPC_LINKS-1:0]     tpc_up_credit, tpc_dn_credit;
+    sm2sm_cpc_flit_t [CPCS_PER_GPC-1:0][SM2SM_LINKS_PER_CPC-1:0]   cpc_up_flit, cpc_dn_flit;
+    sm2sm_credit_t [CPCS_PER_GPC-1:0][SM2SM_LINKS_PER_CPC-1:0] cpc_up_credit, cpc_dn_credit;
+
+    for (genvar i = 0; i < CPCS_PER_GPC; ++i) begin : g_cpc
+        for (genvar t = 0; t < TPCS_PER_CPC; ++t) begin : g_tpc
+            localparam FIRST_SM   = (i * TPCS_PER_CPC + t) * SMS_PER_TPC;
+            localparam FIRST_LINK = t * SM2SM_LINKS_PER_TPC;
+            VX_sm2sm_tpc #(
+                .INSTANCE_ID ($sformatf("cpc%0d-tpc%0d", i, t))
+            ) tpc (
+                .clk          (clk),
+                .reset        (reset),
+                .dn_up_flit   (sm_up_flit[FIRST_SM +: SMS_PER_TPC]),
+                .dn_up_credit (sm_up_credit[FIRST_SM +: SMS_PER_TPC]),
+                .dn_dn_flit   (sm_dn_flit[FIRST_SM +: SMS_PER_TPC]),
+                .dn_dn_credit (sm_dn_credit[FIRST_SM +: SMS_PER_TPC]),
+                .up_up_flit   (tpc_up_flit[i][FIRST_LINK +: SM2SM_LINKS_PER_TPC]),
+                .up_up_credit (tpc_up_credit[i][FIRST_LINK +: SM2SM_LINKS_PER_TPC]),
+                .up_dn_flit   (tpc_dn_flit[i][FIRST_LINK +: SM2SM_LINKS_PER_TPC]),
+                .up_dn_credit (tpc_dn_credit[i][FIRST_LINK +: SM2SM_LINKS_PER_TPC])
+            );
+        end
+
+        VX_sm2sm_cpc #(
+            .INSTANCE_ID ($sformatf("cpc%0d", i))
+        ) cpc (
+            .clk          (clk),
+            .reset        (reset),
+            .dn_up_flit   (tpc_up_flit[i]),
+            .dn_up_credit (tpc_up_credit[i]),
+            .dn_dn_flit   (tpc_dn_flit[i]),
+            .dn_dn_credit (tpc_dn_credit[i]),
+            .up_up_flit   (cpc_up_flit[i]),
+            .up_up_credit (cpc_up_credit[i]),
+            .up_dn_flit   (cpc_dn_flit[i]),
+            .up_dn_credit (cpc_dn_credit[i])
+        );
+    end
+
+    VX_sm2sm_gpc #(
+        .INSTANCE_ID ("gpc")
+    ) gpc (
+        .clk          (clk),
+        .reset        (reset),
+        .dn_up_flit   (cpc_up_flit),
+        .dn_up_credit (cpc_up_credit),
+        .dn_dn_flit   (cpc_dn_flit),
+        .dn_dn_credit (cpc_dn_credit)
     );
 
     for (genvar c = 0; c < NCC; ++c) begin : g_cores
@@ -325,7 +302,7 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         ) req_out_if();
 
         VX_dlmem_bus_if #(
-            .DATAW (DLMEM_REQ_DATAW),
+            .DATAW (DLMEM_ARR_DATAW),
             .DST_W (DLMEM_CORE_W)
         ) req_in_if();
 
@@ -339,30 +316,61 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .DST_W (DLMEM_CORE_W)
         ) rsp_in_if();
 
-        assign reqn_in_valid[c]   = req_out_if.valid;
-        assign reqn_in_data[c]    = req_out_if.data;
-        assign reqn_in_dst[c]     = req_out_if.dst;
-        assign req_out_if.ready   = reqn_in_ready[c];
+    `ifdef VX_CFG_EXT_DXA_ENABLE
+        VX_dlmem_bus_if #(
+            .DATAW (DLMEM_LINE_DATAW),
+            .DST_W (DLMEM_CORE_W)
+        ) line_if();
 
-        assign req_in_if.valid    = reqn_out_valid[c];
-        assign req_in_if.data     = reqn_out_data[c];
-        assign req_in_if.dst      = reqn_out_dst[c];
-        assign reqn_out_ready[c]  = req_in_if.ready;
+        dlmem_line_pkt_t line_pkt;
+        always @(*) begin
+            line_pkt           = '0;
+            line_pkt.src       = DLMEM_CORE_W'(c);
+            line_pkt.slot      = DLMEM_TAG_W'(line_slot[c]);
+            line_pkt.line      = DLMEM_LINE_AW'(line_addr[c]);
+            line_pkt.byteen    = line_byteen[c];
+            line_pkt.data      = line_data[c];
+            line_pkt.mbar_addr = DLMEM_LMEM_AW'(line_mbar[c]);
+        end
+        assign line_if.valid = line_valid[c];
+        assign line_if.data  = line_pkt;
+        assign line_if.dst   = DLMEM_CORE_W'(line_dst[c]);
+        assign line_ready[c] = line_if.ready;
+        `UNUSED_VAR (line_slot[c])
+        `UNUSED_VAR (line_addr[c])
+        `UNUSED_VAR (line_mbar[c])
+        `UNUSED_VAR (line_dst[c])
+    `endif
 
-        assign rspn_in_valid[c]   = rsp_out_if.valid;
-        assign rspn_in_data[c]    = rsp_out_if.data;
-        assign rspn_in_dst[c]     = rsp_out_if.dst;
-        assign rsp_out_if.ready   = rspn_in_ready[c];
+        localparam PORT = 32'(sm2sm_port(c));
 
-        assign rsp_in_if.valid    = rspn_out_valid[c];
-        assign rsp_in_if.data     = rspn_out_data[c];
-        assign rsp_in_if.dst      = rspn_out_dst[c];
-        assign rspn_out_ready[c]  = rsp_in_if.ready;
+        VX_sm2sm_port #(
+            .INSTANCE_ID ($sformatf("sm2sm-port%0d", c)),
+            .CORE_ID     (c)
+        ) port (
+            .clk        (clk),
+            .reset      (reset),
+            .req_in_if  (req_out_if),
+        `ifdef VX_CFG_EXT_DXA_ENABLE
+            .line_in_if (line_if),
+        `endif
+            .rsp_in_if  (rsp_out_if),
+            .req_out_if (req_in_if),
+            .rsp_out_if (rsp_in_if),
+            .up_flit    (sm_up_flit[PORT]),
+            .up_credit  (sm_up_credit[PORT]),
+            .dn_flit    (sm_dn_flit[PORT]),
+            .dn_credit  (sm_dn_credit[PORT]),
+            .empty      (port_empty[c])
+        );
 
         // Endpoints
 
-        wire                ack_valid_w;
-        wire [NW_WIDTH-1:0] ack_wid_w;
+        wire                   phase;
+        wire                   sent_valid_w;
+        wire [NW_WIDTH-1:0]    sent_wid_w;
+        wire                   ack_valid, ack_phase;
+        wire [DLMEM_ACK_W-1:0] ack_count;
 
         VX_dlmem_egress #(
             .INSTANCE_ID   ($sformatf("dlmem-egress%0d", c)),
@@ -377,9 +385,13 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .lsu_in_if  (lsu_if),
             .req_out_if (req_out_if),
             .rsp_in_if  (rsp_in_if),
-            .ack_valid  (ack_valid_w),
-            .ack_wid    (ack_wid_w),
-            // The bench counts stores only, so the tracker takes acks alone.
+            .phase      (phase),
+            .sent_valid (sent_valid_w),
+            .sent_wid   (sent_wid_w),
+            .ack_valid  (ack_valid),
+            .ack_phase  (ack_phase),
+            .ack_count  (ack_count),
+            // The bench's tracker counts stores only, which are done as they leave.
             `UNUSED_PIN (done_valid),
             `UNUSED_PIN (done_wid),
             .empty      (egress_empty[c])
@@ -408,7 +420,6 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
         assign dma_byteen[c]   = dma_if.req_data.byteen;
         assign dma_slot[c]     = 8'(dma_attr.slot);
         assign dma_remote[c]   = dma_attr.remote && dma_if.req_data.rw;
-        assign dma_last[c]     = dma_attr.last;
         assign dma_if.req_ready = dma_ready[c];
         assign dma_if.rsp_valid = 1'b0;
         assign dma_if.rsp_data  = '0;
@@ -512,35 +523,57 @@ module VX_dlmem_ep_top import VX_gpu_pkg::*, VX_dlmem_pkg::*; #(
             .inc_valid (inc_valid_w),
             .inc_wid   (inc_wid_w),
             .inc_cnt   (inc_cnt_w),
-            .dec_valid (ack_valid_w),
-            .dec_wid   (ack_wid_w),
+            .dec_valid (sent_valid_w),
+            .dec_wid   (sent_wid_w),
             .dec_cnt   (CNT_W'(1)),
             .drained   (drained[c]),
             .empty     (wtrack_empty[c])
+        );
+
+        wire [NB-1:0] rel_grant = rel_granted[c * NB +: NB];
+
+        VX_dlmem_release #(
+            .INSTANCE_ID ($sformatf("dlmem-release%0d", c)),
+            .NUM_REQS    (NB)
+        ) release_unit (
+            .clk        (clk),
+            .reset      (reset),
+            .request    (rel_request[c * NB +: NB]),
+            .leave      (rel_request[c * NB +: NB] & rel_grant),
+            .granted    (rel_granted[c * NB +: NB]),
+            .exiting    (1'b0),
+            .warp_clean (warp_clean[c]),
+            .phase      (phase),
+            .sent_valid (sent_valid_w),
+            .sent_wid   (sent_wid_w),
+            .ack_valid  (ack_valid),
+            .ack_phase  (ack_phase),
+            .ack_count  (ack_count),
+            .empty      (release_empty[c])
         );
 
         // Observation
 
         dlmem_req_pkt_t req_inj_pkt;
         dlmem_rsp_pkt_t rsp_inj_pkt, rsp_ej_pkt;
-        assign req_inj_pkt = dlmem_req_pkt_t'(reqn_in_data[c]);
-        assign rsp_inj_pkt = dlmem_rsp_pkt_t'(rspn_in_data[c]);
-        assign rsp_ej_pkt  = dlmem_rsp_pkt_t'(rspn_out_data[c]);
+        assign req_inj_pkt = dlmem_req_pkt_t'(req_out_if.data);
+        assign rsp_inj_pkt = dlmem_rsp_pkt_t'(rsp_out_if.data);
+        assign rsp_ej_pkt  = dlmem_rsp_pkt_t'(rsp_in_if.data);
         `UNUSED_VAR (req_inj_pkt)
         `UNUSED_VAR (rsp_inj_pkt)
         `UNUSED_VAR (rsp_ej_pkt)
 
-        assign ack_valid[c]    = ack_valid_w;
-        assign ack_wid[c]      = 8'(ack_wid_w);
-        assign req_inj_fire[c] = reqn_in_valid[c] && reqn_in_ready[c];
+        assign sent_valid[c]   = sent_valid_w;
+        assign sent_wid[c]     = 8'(sent_wid_w);
+        assign req_inj_fire[c] = req_out_if.valid && req_out_if.ready;
         assign req_inj_op[c]   = req_inj_pkt.op;
-        assign req_inj_dst[c]  = 8'(reqn_in_dst[c]);
-        assign req_ej_fire[c]  = reqn_out_valid[c] && reqn_out_ready[c];
-        assign rsp_inj_fire[c] = rspn_in_valid[c] && rspn_in_ready[c];
+        assign req_inj_dst[c]  = 8'(req_out_if.dst);
+        assign req_ej_fire[c]  = req_in_if.valid && req_in_if.ready;
+        assign rsp_inj_fire[c] = rsp_out_if.valid && rsp_out_if.ready;
         assign rsp_inj_ack[c]  = rsp_inj_pkt.ack;
-        assign rsp_ej_fire[c]  = rspn_out_valid[c] && rspn_out_ready[c];
+        assign rsp_ej_fire[c]  = rsp_in_if.valid && rsp_in_if.ready;
         assign rsp_ej_ack[c]   = rsp_ej_pkt.ack;
-        assign rsp_ej_ready[c] = rspn_out_ready[c];
+        assign rsp_ej_ready[c] = rsp_in_if.ready;
     end
 
 endmodule

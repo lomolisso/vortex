@@ -1404,6 +1404,7 @@ public:
     finals_ = 0;
     finals_done_ = 0;
     ds_q_.clear();
+    ds_rows_ = 0;
     ds_busy_ = false;
     perf_stats_ = PerfStats();
   }
@@ -1412,6 +1413,7 @@ public:
     auto& ap = simobject_->ArrayPorts;
     finals_ -= finals_done_;
     finals_done_ = 0;
+    const bool ds_row_waits = (ds_rows_ != 0);
 
     for (uint32_t c = 0; c < 3; ++c) {
       auto& in = ap.RowRspIn.at(c);
@@ -1432,12 +1434,13 @@ public:
       ap.DsmemBusyIn.pop();
     }
 
-    // The array took the row write of the last cycle: a peer's flit leaves
-    // its port, a local copy's writes reach the completion unit.
+    // The array took the row write of the last cycle: a peer's line leaves
+    // its ports, a local copy's writes reach the completion unit.
     if (!dxa_wr_.empty() && ap.WrOut.at(0).size() == 0) {
 #ifdef VX_CFG_EXT_DXA_ENABLE
       if (dxa_wr_peer_) {
-        simobject_->Inputs.at(config_.dxa_row_port).pop();
+        for (const auto& m : dxa_wr_)
+          simobject_->Inputs.at(m.port).pop();
       } else
 #endif
       {
@@ -1450,11 +1453,23 @@ public:
     this->issue_dxa();
     this->issue_dsmem();
     this->issue_dxa_compl();
+    if (ds_row_waits)
+      this->queue_dsmem_row();
     this->send_dsmem_reply();
   }
 
   void dxa_free(uint32_t free) {
     dxa_free_ = free;
+  }
+
+  // The array computes an atomic after this object's tick, and its result enters
+  // the reply queue in that same cycle: the next tick would be a cycle late.
+  void dsmem_atomic(const MemRsp& r) {
+    if (ds_q_.empty() || ds_q_.front().kind != DsKind::AMO)
+      throw std::runtime_error("LocalMem: DSMEM atomic reply out of order");
+    MemRsp rsp = ds_q_.front().rsp;
+    rsp.data = r.data;
+    simobject_->Outputs.at(config_.commit_ports).send(rsp, 1);
   }
 
   // Nothing queued or on its way here: the next tick changes no state.
@@ -1561,13 +1576,13 @@ private:
 #ifdef VX_CFG_EXT_DXA_ENABLE
     auto& ap = simobject_->ArrayPorts;
     const bool wr_free = dxa_wr_.empty() && ap.WrOut.at(0).size() == 0;
-    // A peer's copy rows go first; the ingress sends its next flit once this
+    // A peer's copy rows go first; the ingress sends its next line once this
     // one is in the array.
     {
-      const auto& ch = simobject_->Inputs.at(config_.dxa_row_port);
-      if (!ch.empty()) {
+      bool peer_wr = false;
+      auto g = this->gather(config_.dxa_row_port, config_.num_reqs, &peer_wr);
+      if (!g.empty()) {
         if (wr_free) {
-          Group g{{config_.dxa_row_port, boff_of(ch.peek().addr), ch.peek()}};
           ap.WrOut.at(0).send(fill_of(g, SmSramSrc::TMA), 0);
           dxa_wr_ = std::move(g);
           dxa_wr_peer_ = true;
@@ -1633,20 +1648,23 @@ private:
     bool amo = memop_is_atomic(rq.op);
     amo |= memop_is_mbar(rq.op);
     // Reads and atomics wait until the slots written before them are in the
-    // array; a write or an atomic waits for the earlier replies.
+    // array, and replies leave in order: a write, answered at once, waits for
+    // the replies of reads and atomics, an atomic for those of the slower reads.
     const bool wr_busy = ds_busy_ || ap.WrOut.at(1).size() != 0;
-    bool rsp_busy = false;
-    for (const auto& e : ds_q_)
-      rsp_busy |= (e.kind != DsKind::WRITE) && !e.ready;
+    bool rd_busy = false, amo_busy = false;
+    for (const auto& e : ds_q_) {
+      rd_busy  |= (e.kind == DsKind::READ) && !e.ready;
+      amo_busy |= (e.kind == DsKind::AMO) && !e.ready;
+    }
     MemRsp rsp(rq.tag, rq.hart_id, rq.uuid);
     if (amo) {
-      if (wr_busy || rsp_busy || ap.AmoOut.at(1).size() != 0)
+      if (wr_busy || rd_busy || ap.AmoOut.at(1).size() != 0)
         return;
       ap.AmoOut.at(1).send(rq, 0);
       ds_q_.push_back({DsKind::AMO, false, rsp, 0});
       ch.pop();
     } else if (rq.is_write()) {
-      if (rsp_busy || ap.WrOut.at(1).size() != 0)
+      if (rd_busy || amo_busy || ap.WrOut.at(1).size() != 0)
         return;
       Group g{{config_.commit_ports, boff_of(rq.addr), rq}};
       ap.WrOut.at(1).send(fill_of(g, SmSramSrc::DSMEM), 0);
@@ -1662,10 +1680,26 @@ private:
     }
   }
 
+  // A row read's reply passes the row reads' queue, then the reply queue it
+  // shares with the write acks and the atomics. Until it is in the second one,
+  // writes and atomics wait for it.
+  void queue_dsmem_row() {
+    for (auto& e : ds_q_) {
+      if (e.kind == DsKind::READ && !e.ready) {
+        e.ready = true;
+        --ds_rows_;
+        return;
+      }
+    }
+    throw std::runtime_error("LocalMem: DSMEM row reply without a request");
+  }
+
   void send_dsmem_reply() {
     if (ds_q_.empty() || !ds_q_.front().ready)
       return;
-    simobject_->Outputs.at(config_.commit_ports).send(ds_q_.front().rsp, 1);
+    const auto& e = ds_q_.front();
+    if (e.kind != DsKind::AMO)  // an atomic's left when the array gave it
+      simobject_->Outputs.at(config_.commit_ports).send(e.rsp, 1);
     ds_q_.pop_front();
   }
 
@@ -1679,9 +1713,9 @@ private:
       std::memcpy(rsp.data->data(), &r.data[m.boff], BLK);
       if (c == 2) {
         for (auto& e : ds_q_) {
-          if (e.kind == DsKind::READ && !e.ready) {
+          if (e.kind == DsKind::READ && !e.rsp.data) {
             e.rsp.data = rsp.data;
-            e.ready = true;
+            ++ds_rows_;
             break;
           }
         }
@@ -1692,7 +1726,7 @@ private:
     q.pop_front();
   }
 
-  void amo_reply(uint32_t a, const MemRsp& r) {
+  void amo_reply(uint32_t a, [[maybe_unused]] const MemRsp& r) {
     if (a == 0) {
 #ifdef VX_CFG_EXT_DXA_ENABLE
       simobject_->Outputs.at(config_.dxa_compl_port).send(r, 0);
@@ -1701,7 +1735,6 @@ private:
     }
     for (auto& e : ds_q_) {
       if (e.kind == DsKind::AMO && !e.ready) {
-        e.rsp.data = r.data;
         e.ready = true;
         return;
       }
@@ -1719,6 +1752,7 @@ private:
   uint32_t  finals_ = 0;      // final writes sent whose commits the free count may not show yet
   uint32_t  finals_done_ = 0;
   std::deque<DsEntry> ds_q_;
+  uint32_t  ds_rows_ = 0;     // DSMEM row replies not yet in the reply queue
   bool      ds_busy_ = false;
   PerfStats perf_stats_;
 };
@@ -1735,6 +1769,9 @@ LocalMem::LocalMem(const SimContext& ctx, const char* name, const Config& config
 #endif
   , impl_(new Impl(this, config))
 {
+  ArrayPorts.AmoRspIn.at(1).tx_callback([this](const MemRsp& rsp, uint64_t /*cycle*/) {
+    impl_->dsmem_atomic(rsp);
+  });
 #ifdef VX_CFG_EXT_DXA_ENABLE
   DxaFreeIn.bind(this, &LocalMem::on_dxa_free);
 #endif

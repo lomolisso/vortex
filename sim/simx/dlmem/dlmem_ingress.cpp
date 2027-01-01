@@ -19,16 +19,17 @@ using namespace vortex;
 
 DlmemIngress::DlmemIngress(const SimContext& ctx, const char* name, const Config& config)
   : SimObject<DlmemIngress>(ctx, name)
-  , NetReqIn(this)
+  , NetReqIn(this, 1)
   , LmemReqOut(this)
   , LmemRspIn(this)
   , NetRspOut(this)
 #ifdef VX_CFG_EXT_DXA_ENABLE
-  , LmemDmaOut(this)
+  , LmemDmaOut(DMA_BLOCKS, this)
   , SlotIn(this, 4 * VX_CFG_NUM_WARPS + 8)
 #endif
   , config_(config)
   , slots_(config.num_slots)
+  , acks_({config.num_sms, VX_CFG_DSM_ACK_THRESHOLD, VX_CFG_DSM_ACK_FLUSH})
 #ifdef VX_CFG_EXT_DXA_ENABLE
   , slot_valid_(VX_CFG_NUM_WARPS, false)
 #endif
@@ -41,8 +42,11 @@ void DlmemIngress::on_reset() {
     s = Slot();
   }
   done_.clear();
+  acks_.reset();
 #ifdef VX_CFG_EXT_DXA_ENABLE
   std::fill(slot_valid_.begin(), slot_valid_.end(), false);
+  line_cx_ = Complete();
+  done_cx_ = Complete();
 #endif
 }
 
@@ -55,10 +59,10 @@ uint32_t DlmemIngress::busy_slots() const {
 }
 
 bool DlmemIngress::empty() const {
-  return this->busy_slots() == 0
+  return this->busy_slots() == 0 && acks_.empty()
       && LmemReqOut.size() == 0
 #ifdef VX_CFG_EXT_DXA_ENABLE
-      && LmemDmaOut.size() == 0
+      && this->dma_empty() && line_cx_.bytes == 0 && done_cx_.bytes == 0
 #endif
       && NetRspOut.size() == 0;
 }
@@ -72,50 +76,64 @@ void DlmemIngress::check_slot(const DlmemReqPkt& pkt) const {
   std::abort();
 }
 
-// The RTL ingress hands a DATA word straight to the local memory's DMA port,
-// whose acceptance is the bank commit, and takes nothing behind it until then.
-// Here the word leaves in the cycle it is taken, and the next flit waits until
-// the local memory's DMA port has taken it; the port holds the word's bank
-// ahead of every queued access, waits there only for an atomic in flight,
-// and the crossbar holds the COMPL's complete_tx until the words are written.
-bool DlmemIngress::accept_dxa(const DlmemReqPkt& pkt) {
-  const bool compl_flit = pkt.flags.amo_unsigned;
-  if (LmemDmaOut.size() != 0)
+bool DlmemIngress::dma_empty() const {
+  for (auto& ch : LmemDmaOut) {
+    if (ch.size() != 0)
+      return false;
+  }
+  return true;
+}
+
+bool DlmemIngress::accept_line(const DlmemReqPkt& pkt) {
+  // One mbarrier's bytes are added up at a time.
+  if (line_cx_.bytes != 0 || (done_cx_.bytes != 0 && done_cx_.addr != pkt.mbar_addr))
     return false;
-  if (!compl_flit) {
+  // Nor does a line overtake an older request to its own line.
+  for (auto& s : slots_) {
+    if (s.busy && !s.done && s.line == pkt.lmem_addr / packet_ref::LINE_SIZE)
+      return false;
+  }
+  if (pkt.dxa)
     this->check_slot(pkt);
-    MemReq req(MemOp::ST, config_.lmem_base + pkt.lmem_addr, pkt.data, pkt.byteen, 0, 0, pkt.uuid);
-    req.flags.dma = 1;
+  uint32_t bytes = 0;
+  for (uint32_t i = 0; i < DMA_BLOCKS; ++i) {
+    const uint32_t base = i * VX_CFG_MEM_BLOCK_SIZE;
+    uint64_t byteen = 0;
+    std::shared_ptr<mem_block_t> blk;
+    if (pkt.line) {
+      blk = make_mem_block();
+      for (uint32_t b = 0; b < VX_CFG_MEM_BLOCK_SIZE; ++b) {
+        byteen |= uint64_t(pkt.line->mask[base + b]) << b;
+        blk->at(b) = pkt.line->data[base + b];
+      }
+    } else if ((pkt.lmem_addr % packet_ref::LINE_SIZE) / VX_CFG_MEM_BLOCK_SIZE == i) {
+      byteen = pkt.byteen;
+      blk = pkt.data;
+    }
+    if (byteen == 0)
+      continue;
+    bytes += __builtin_popcountll(byteen);
+    const uint64_t line = pkt.lmem_addr & ~uint64_t(packet_ref::LINE_SIZE - 1);
+    MemReq req(MemOp::ST, config_.lmem_base + line + base, blk, byteen, 0, 0, pkt.uuid);
+    req.flags.dma  = 1;
     req.dxa.remote = true;
     req.dxa.slot   = pkt.tag;
-    LmemDmaOut.send(req, 0);
-    DT(3, this->name() << " dxa data in: " << pkt);
-    return true;
+    LmemDmaOut.at(i).send(req, 0);
   }
-  if (LmemReqOut.full() || this->cx_valid())
-    return false;
-  int32_t s = -1;
-  for (uint32_t i = 0; i < slots_.size(); ++i) {
-    if (!slots_[i].busy) {
-      s = i;
-      break;
-    }
-  }
-  if (s < 0)
-    return false;
-  this->check_slot(pkt);
-  auto& slot = slots_[s];
-  slot = Slot();
-  slot.busy   = true;
-  slot.posted = true;
-  slot.uuid   = pkt.uuid;
-  MemReq req(MemOp::MBAR_COMPLETE_TX, config_.lmem_base + pkt.lmem_addr, pkt.data, pkt.byteen,
-             uint32_t(s), 0, pkt.uuid);
-  req.flags.local = 1;
-  req.dxa.remote  = true;
-  LmemReqOut.send(req, 1);
-  DT(3, this->name() << " dxa compl in, slot" << s << ": " << pkt);
+  line_cx_ = {pkt.mbar_addr, bytes, pkt.uuid};
+  DT(3, this->name() << " line in: " << pkt);
   return true;
+}
+
+// A line completes its bytes once the array has it. While the atomic path is
+// busy the bytes of further lines for the same mbarrier are added up.
+void DlmemIngress::complete_lines() {
+  if (line_cx_.bytes != 0 && this->dma_empty()
+   && (done_cx_.bytes == 0 || done_cx_.addr == line_cx_.addr)) {
+    line_cx_.bytes += done_cx_.bytes;
+    done_cx_ = line_cx_;
+    line_cx_ = Complete();
+  }
 }
 #endif
 
@@ -124,6 +142,7 @@ void DlmemIngress::on_tick() {
   // slot freed by the injection is reusable next cycle, and a completion
   // pushed by the local-memory response is injected next cycle.
 #ifdef VX_CFG_EXT_DXA_ENABLE
+  bool lmem_req_taken = false;
   while (!SlotIn.empty()) {
     const auto& e = SlotIn.peek();
     if (e.kind == CtaSlotEvt::ADMIT) {
@@ -133,10 +152,21 @@ void DlmemIngress::on_tick() {
     }
     SlotIn.pop();
   }
-  if (!NetReqIn.empty() && NetReqIn.peek().dxa) {
-    if (NetReqIn.peek().mbar_valid ? this->accept_dxa_red(NetReqIn.peek()) : this->accept_dxa(NetReqIn.peek())) {
+  this->complete_lines();
+  if (done_cx_.bytes != 0 && !this->cx_valid() && !LmemReqOut.full()) {
+    LmemReqOut.send(this->complete_tx(done_cx_.addr, done_cx_.bytes, slots_.size(), done_cx_.uuid), 1);
+    done_cx_ = Complete();
+    lmem_req_taken = true;
+  }
+  // Later requests wait until the local memory has taken the line before them.
+  const bool line_waits = (line_cx_.bytes != 0);
+  if (line_waits) {
+    // no request can start
+  } else if (!NetReqIn.empty() && NetReqIn.peek().op == MemOp::ST && NetReqIn.peek().mbar_valid) {
+    if (this->accept_line(NetReqIn.peek()))
       NetReqIn.pop();
-    }
+  } else if (lmem_req_taken) {
+    // a new request waits
   } else
 #endif
   // The head completion's complete_tx takes the request buffer first.
@@ -158,7 +188,8 @@ void DlmemIngress::on_tick() {
       slot.busy = true;
       slot.src  = pkt.src;
       slot.tag  = pkt.tag;
-      slot.ack  = (pkt.op == MemOp::ST);
+      slot.ack  = (pkt.op == MemOp::ST) && !pkt.mbar_valid;
+      slot.line = pkt.lmem_addr / packet_ref::LINE_SIZE;
       slot.data = nullptr;
       slot.uuid = pkt.uuid;
       MemReq req(pkt.op, config_.lmem_base + pkt.lmem_addr, pkt.data, pkt.byteen,
@@ -167,14 +198,15 @@ void DlmemIngress::on_tick() {
       req.flags = pkt.flags;
       req.flags.local = 1;
       // The store's response is its bank-commit ack.
-      req.flags.strsp = slot.ack;
+      req.flags.strsp = (pkt.op == MemOp::ST);
       if (pkt.mbar_valid) {
+      #ifdef VX_CFG_EXT_DXA_ENABLE
+        if (pkt.dxa)
+          this->check_slot(pkt);
+      #endif
         slot.mbar      = true;
         slot.mbar_addr = pkt.mbar_addr;
         slot.bytes     = __builtin_popcountll(pkt.byteen);
-        // A red.async is acked as a store: it returns nothing.
-        slot.ack       = true;
-        req.flags.strsp = (pkt.op == MemOp::ST);
       }
       LmemReqOut.send(req, 1);
       DT(4, this->name() << " accept slot" << s << ": " << pkt);
@@ -182,50 +214,62 @@ void DlmemIngress::on_tick() {
     }
   }
 
-  // Inject the oldest completion; its slot frees with the push.
-  // An async slot sends its complete_tx, then its ack, which may leave in
-  // the same cycle.
+  // Retire the oldest completion. An access with an mbarrier is done with its
+  // complete_tx.
   bool cx_ok = true;
   if (this->cx_valid()) {
     cx_ok = false;
     if (!LmemReqOut.full()) {
       const uint32_t s = done_.front();
-      auto req = this->complete_tx(s);
+      auto& slot = slots_.at(s);
+      auto req = this->complete_tx(slot.mbar_addr, slot.bytes, slots_.size() + s, slot.uuid);
       LmemReqOut.send(req, 1);
       DT(4, this->name() << " complete_tx slot" << s << ": " << req);
       slots_.at(s).cx_sent = true;
       cx_ok = true;
     }
   }
-#ifdef VX_CFG_EXT_DXA_ENABLE
-  // A COMPL's complete_tx sends nothing: its slot frees in turn.
-  if (!done_.empty() && slots_.at(done_.front()).posted && (!slots_.at(done_.front()).mbar || cx_ok)) {
-    DT(4, this->name() << " retire posted slot" << done_.front());
-    slots_.at(done_.front()) = Slot();
-    done_.pop_front();
-  } else
-#endif
-  if (cx_ok && !done_.empty() && !NetRspOut.full()) {
-    uint32_t s = done_.front();
-    auto& slot = slots_.at(s);
-    DlmemRspPkt rsp;
-    rsp.dst  = slot.src;
-    rsp.ack  = slot.ack;
-    rsp.tag  = slot.tag;
-    rsp.data = slot.ack ? nullptr : slot.data;
-    rsp.uuid = slot.uuid;
-    rsp.mbar = slot.mbar;
-    NetRspOut.send(rsp, 1);
-    DT(4, this->name() << " inject slot" << s << ": " << rsp);
-    slot = Slot();
-    done_.pop_front();
+  // A due count takes the reply output before new data does, so a full counter
+  // does not wait behind a stream of loads.
+  const int32_t due = acks_.due();
+  const bool send_ack = (due >= 0) && !NetRspOut.full();
+  bool count_store = false;
+  Slot head;
+  if (cx_ok && !done_.empty()) {
+    const uint32_t s = done_.front();
+    head = slots_.at(s);
+    count_store = head.ack && acks_.room(head.src, head.tag);
+    const bool send_data = !head.ack && !head.mbar && (due < 0) && !NetRspOut.full();
+    if (send_data) {
+      DlmemRspPkt rsp;
+      rsp.dst  = head.src;
+      rsp.tag  = head.tag;
+      rsp.data = head.data;
+      rsp.uuid = head.uuid;
+      NetRspOut.send(rsp, 1);
+      DT(4, this->name() << " inject slot" << s << ": " << rsp);
+    }
+    if (count_store || head.mbar || send_data) {
+      slots_.at(s) = Slot();
+      done_.pop_front();
+    }
   }
+  if (send_ack) {
+    DlmemRspPkt rsp;
+    rsp.dst   = acks_.src_of(due);
+    rsp.ack   = true;
+    rsp.tag   = acks_.phase_of(due);
+    rsp.count = acks_.count(due);
+    NetRspOut.send(rsp, 1);
+    DT(4, this->name() << " acknowledge: " << rsp);
+  }
+  acks_.eval(SimPlatform::instance().cycles(), send_ack, count_store, head.src, head.tag);
 
   // Local-memory responses are never refused: their slot is already held.
   if (!LmemRspIn.empty()) {
     auto& rsp = LmemRspIn.peek();
     uint32_t s = uint32_t(rsp.tag);
-    // An async access's complete_tx answers too, past the slot tags; it is dropped.
+    // A complete_tx answers too, past the slot tags; it is dropped.
     if (s >= slots_.size()) {
       LmemRspIn.pop();
       __assert(LmemRspIn.empty(), "ingress: two local-memory responses in one cycle");
@@ -233,6 +277,7 @@ void DlmemIngress::on_tick() {
     }
     __assert(s < slots_.size() && slots_[s].busy, "ingress: response for a free slot");
     slots_[s].data = rsp.data;
+    slots_[s].done = true;
     done_.push_back(s);
     __assert(done_.size() <= slots_.size(), "ingress: completion FIFO overflow");
     LmemRspIn.pop();
@@ -240,11 +285,11 @@ void DlmemIngress::on_tick() {
   }
 
 #ifdef VX_CFG_EXT_DXA_ENABLE
-  if (SlotIn.size() != 0 || LmemDmaOut.size() != 0) {
+  if (SlotIn.size() != 0 || line_cx_.bytes != 0 || done_cx_.bytes != 0) {
     return;
   }
 #endif
-  if (NetReqIn.size() == 0 && LmemRspIn.size() == 0 && done_.empty()) {
+  if (NetReqIn.size() == 0 && LmemRspIn.size() == 0 && done_.empty() && acks_.empty()) {
     this->tick_sleep();
   }
 }
@@ -257,49 +302,14 @@ bool DlmemIngress::cx_valid() const {
   return slot.mbar && !slot.cx_sent;
 }
 
-// Its response, tagged past the slots, is dropped.
-MemReq DlmemIngress::complete_tx(uint32_t s) const {
-  const auto& slot = slots_.at(s);
-  const uint32_t off = uint32_t(slot.mbar_addr & (VX_CFG_MEM_BLOCK_SIZE - 1));
+// A tag past the slots drops the response.
+MemReq DlmemIngress::complete_tx(uint64_t addr, uint32_t bytes, uint32_t tag, uint64_t uuid) const {
+  const uint32_t off = uint32_t(addr & (VX_CFG_MEM_BLOCK_SIZE - 1));
   auto blk = make_mem_block();
   std::memset(blk->data(), 0, blk->size());
-  const uint64_t bytes = slot.bytes;
-  std::memcpy(blk->data() + off, &bytes, sizeof(bytes));
-  MemReq req(MemOp::MBAR_COMPLETE_TX, config_.lmem_base + slot.mbar_addr, blk, uint64_t(0xff) << off,
-             uint32_t(slots_.size() + s), 0, slot.uuid);
+  const uint64_t add = bytes;
+  std::memcpy(blk->data() + off, &add, sizeof(add));
+  MemReq req(MemOp::MBAR_COMPLETE_TX, config_.lmem_base + addr, blk, uint64_t(0xff) << off, tag, 0, uuid);
   req.flags.local = 1;
   return req;
 }
-#ifdef VX_CFG_EXT_DXA_ENABLE
-// A cluster reduction's element: its atomic, then its complete_tx, then the
-// slot frees as posted, with no response.
-bool DlmemIngress::accept_dxa_red(const DlmemReqPkt& pkt) {
-  if (LmemDmaOut.size() != 0 || LmemReqOut.full() || this->cx_valid())
-    return false;
-  int32_t s = -1;
-  for (uint32_t i = 0; i < slots_.size(); ++i) {
-    if (!slots_[i].busy) {
-      s = i;
-      break;
-    }
-  }
-  if (s < 0)
-    return false;
-  this->check_slot(pkt);
-  auto& slot = slots_[s];
-  slot = Slot();
-  slot.busy      = true;
-  slot.posted    = true;
-  slot.mbar      = true;
-  slot.mbar_addr = pkt.mbar_addr;
-  slot.bytes     = __builtin_popcountll(pkt.byteen);
-  slot.uuid      = pkt.uuid;
-  MemReq req(pkt.op, config_.lmem_base + pkt.lmem_addr, pkt.data, pkt.byteen, uint32_t(s), pkt.hart_id, pkt.uuid);
-  req.flags = pkt.flags;
-  req.flags.local = 1;
-  req.flags.strsp = 0;
-  LmemReqOut.send(req, 1);
-  DT(3, this->name() << " dxa red in, slot" << s << ": " << pkt);
-  return true;
-}
-#endif

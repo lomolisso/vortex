@@ -89,6 +89,20 @@ INL bool bank_try_wait(uint64_t* obj, uint64_t tok) {
   return r != 0;
 }
 
+// bank_try_wait() right behind a store of byte `v` to `flag`, on a peer: the
+// peer learns that this warp is about to wait. All that the wait needs is in
+// registers before the store goes out, and the pair lies in one instruction
+// cache line, so nothing that depends on the memory system's load comes
+// between the two.
+INL bool bank_say_try_wait(uint64_t* obj, uint64_t tok, uint8_t* flag, uint32_t v) {
+  uint64_t r;
+  __asm__ volatile (".p2align 3\n\t"
+                    "sb %4, 0(%5)\n\t"
+                    ".insn r %1, 5, 0, %0, %2, %3"
+                    : "=r"(r) : "i"(RISCV_CUSTOM2), "r"(obj), "r"(tok), "r"(v), "r"(flag) : "memory");
+  return r != 0;
+}
+
 INL void ctx_init(Ctx& x, const rem_arg_t* arg) {
   x.k        = arg->k;
   x.rank     = vx_cluster_block_rank();
@@ -146,14 +160,15 @@ INL void poll_own(Ctx& x, uint64_t* obj, uint32_t p, F done) {
 // vortex::mbarrier::wait() on the block's own object, with the bank's answer
 // to each try_wait in sight: a wait is woken when a try_wait that suspended
 // the warp returns true before the time limit. Lane 0 notes the phases whose
-// wait was. A parity wait must be exactly one such try_wait.
-INL void wait_own(Ctx& x, uint64_t* obj, uint32_t n, uint32_t p, bool exact = false) {
+// wait was. A parity wait must be exactly one such try_wait. With a `flag` the
+// warp says 1 + p there right before it waits.
+INL void wait_own(Ctx& x, uint64_t* obj, uint32_t n, uint32_t p, bool exact = false, uint8_t* flag = nullptr) {
   const uint64_t tok = (uint64_t)(n & 1) << 63;
   ++x.waits;
   for (uint32_t c = 1;; ++c) {
     const uint64_t t0 = vx_rdcycle();
     const uint64_t t = tok | zero_after(t0);
-    const bool raw = bank_try_wait(obj, t);
+    const bool raw = flag ? bank_say_try_wait(obj, t, flag, p + 1) : bank_try_wait(obj, t);
     const bool done = raw || vx_mbar_test_wait(obj, t);
     const uint64_t dt = vx_rdcycle() - t0;
     if (!raw) {
@@ -524,7 +539,9 @@ static __attribute__((noinline)) void tx_late(Ctx& x, const TxPhase& t, uint32_t
     idle(delay);
     tx_post(x, t, last, mr::OP_ARRIVE_TX, vx_mbar_arrive_tx(obj, T), T);
   } else {
-    poll_own(x, x.lm + LM_FLAG, p, [&](uint64_t w) { return w > p; });
+    const uint64_t warps = ~uint64_t(0) >> (64 - 8 * (t.nthreads / t.nt));
+    const uint64_t said = (0x0101010101010101ull * (p + 1)) & warps;
+    poll_own(x, x.lm + LM_FLAG, p, [&](uint64_t w) { return (w & warps) == said; });
     idle(delay);
     const uint32_t X = share(TX_EXTRA, x.lane, t.nt);
     const uint64_t o1 = vx_mbar_complete_tx(obj, mine);
@@ -545,11 +562,15 @@ static __attribute__((noinline)) void tx_late(Ctx& x, const TxPhase& t, uint32_t
 // completes have driven tx negative. Odd phases: the next rank's warp 0
 // expects T(r) remotely (complete_tx of its own bytes, expect_tx of
 // TX_EXTRA, arrive_tx of T(r)), while the owner's warp 0 completes TX_EXTRA.
-// In odd phase p the expecting ops on rank T = (p / 2) % k come last: once
-// every warp of rank T is about to wait, rank T says so with a window store
-// to rank T + 1, whose warp 0 waits for it, then `delay` idle iterations
-// more, so they sleep, and then completes rank T's phase. The divergent
-// branches stay out of line (see tx_ops()).
+// In odd phase p the expecting ops on rank T = (p / 2) % k come last: rank
+// T + 1's warp 0 waits until every warp of rank T has said that it is about to
+// wait, then `delay` idle iterations more, so they sleep, and then completes
+// rank T's phase. Each warp says so with its own byte of the next rank's flag,
+// in the instruction before its try_wait: a warp that said it earlier may
+// still stand for a thousand cycles on a reload of its stack from global
+// memory, longer than the late ops take. Every rank says it in every phase,
+// which saves a branch. The divergent branches stay out of line (see
+// tx_ops()).
 __kernel void tx_k(rem_arg_t* __UNIFORM__ arg) {
   Ctx x;
   ctx_init(x, arg);
@@ -563,6 +584,7 @@ __kernel void tx_k(rem_arg_t* __UNIFORM__ arg) {
   meet_all(x, arg, 0);
   const uint32_t mine = TX_CHUNK * (1 + x.rank * x.nthreads + x.tid);
   auto done = reinterpret_cast<uint32_t*>(x.lm + LM_DONE);
+  auto say = reinterpret_cast<uint8_t*>(x.peer(x.lm + LM_FLAG, (x.rank + 1) % x.k)) + x.warp;
   for (uint32_t p = 0; p < x.R; ++p) {
     t.p = p;
     t.n = p >> 1;
@@ -588,13 +610,10 @@ __kernel void tx_k(rem_arg_t* __UNIFORM__ arg) {
     }
     // The warps start waiting together, once every thread of the block has
     // issued its ops, so no wait outlasts the time limit before the late op
-    // lands; on odd phases rank T then tells rank T + 1 with a window store
-    // that it is about to wait.
+    // lands.
     __atomic_fetch_add(done, 1u, __ATOMIC_RELAXED);
     poll_own(x, x.lm + LM_DONE, p, [&](uint64_t w) { return (uint32_t)w >= x.nthreads * (p + 1); });
-    if (odd && x.rank == late_tgt && x.warp == 0)
-      *x.vpeer(x.lm + LM_FLAG, (x.rank + 1) % x.k) = p + 1;
-    wait_own(x, x.lm + OBJ_FULL + t.s, t.n, p);
+    wait_own(x, x.lm + OBJ_FULL + t.s, t.n, p, false, say);
   }
   meet_all(x, arg, 1);
   finish(x, arg);

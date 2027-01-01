@@ -38,13 +38,18 @@ module VX_dlmem_lsu_xlate import VX_gpu_pkg::*; #(
     input  dlmem_row_t                      peer_wr_row,
     input  wire [LMEM_LOG:0]                peer_wr_stride,
 
-    // Per warp, no remote access awaits its completion and no local access its
-    // bank commit; fences wait for both.
+    // Per warp, no remote store waits to be sent, no other remote access for its
+    // answer and no local access for its bank commit; fences wait for all three.
     input  wire [NW-1:0]                    drained,
     input  wire [NW-1:0]                    lmem_acc_drained,
 
     VX_lsu_sched_if.slave                   in_if  [NB],
     VX_lsu_sched_if.master                  out_if [NB],
+
+    // Releases that also wait for the SM's stores into others (VX_dlmem_release).
+    output wire [NB-1:0]                    rel_request,
+    output wire [NB-1:0]                    rel_leave,
+    input  wire [NB-1:0]                    rel_granted,
 
     // Per-lane flags, qualified by out_if[b].req_valid.
     output wire [NB-1:0][NUM_LANES-1:0]     out_remote,
@@ -132,6 +137,9 @@ module VX_dlmem_lsu_xlate import VX_gpu_pkg::*; #(
             .stride          (stride),
             .drained         (drained),
             .lmem_acc_drained (lmem_acc_drained),
+            .rel_request     (rel_request[b]),
+            .rel_leave       (rel_leave[b]),
+            .rel_granted     (rel_granted[b]),
             .out_remote      (out_remote[b]),
             .out_oob         (out_oob[b]),
             .wt_inc_valid    (wt_inc_valid[b]),

@@ -1,6 +1,6 @@
 # Address Hashing
 
-Six functions spread addresses over the memory system. Each has its own setting in
+Seven functions spread addresses over the memory system. Each has its own setting in
 `VX_config.toml` and its own module in `hw/rtl/hash/`; `sw/common/vx_hash.h` is the C++ form of
 all of them, used by SimX, the memory models and the tests. Every function takes the address of a
 128-byte line and returns an index. No cache or network knows how an index was made: tags hold the
@@ -19,6 +19,7 @@ number and not from an address: `VX_CFG_HASH_SM_SRAM_SUB`, in `hw/rtl/mem/VX_sm_
 | `VX_CFG_HASH_L2_SET` | lane and set in an L2 slice | low bits above the slice number | polynomial remainder | sum of digits | `VX_hash_l2_set` |
 | `VX_CFG_HASH_L1_SET` | L1 tag set | low bits | XOR of digits | sum of digits | `VX_hash_l1_set` |
 | `VX_CFG_HASH_DRAM_BANK` | DRAM bank | plain bank | XOR of row digits | the H100's | C++ only |
+| `VX_CFG_HASH_SM2SM_PATH` | uplink of a packet between two SMs | low bits | XOR of the digits of line and target | | `VX_hash_sm2sm_path` |
 | `VX_CFG_HASH_GRANULE` | bytes that share a home partition (home value 1), 128 B to 1 GB | | | | |
 | `VX_CFG_HASH_SEED` | which function the rule draws (home and slice value 1) | | | | |
 
@@ -86,6 +87,10 @@ Steps, for a new value 3 of the home; the slice and the set functions work the s
    that gives two lines one place, and prints how evenly rows and strides load the slices.
 6. Optional: add the function to `hw/hash_golden/address_hash.py`, an independent model whose vectors
    the bench checks too.
+
+The path between two SMs may use the line and the target's number, nothing else: packets for one line of
+one SM keep their order only because they take one path. Any log2(uplinks) neighbouring line bits must
+reach all uplinks, which `make -C hw/unittest/sm2sm run` checks. The places are the ones of a set function.
 
 A DRAM bank function is five masks over the row number: add `VX_HASH_DRAM_BANK_3` in
 `sw/common/vx_hash.h` with its `#elif`, and raise the limit in the check `HASH_DRAM_BANK_KNOWN`.
