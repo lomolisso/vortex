@@ -802,9 +802,10 @@ NOC_XBAR_FENCES = ["expr: $VX_CFG_NOC_FENCES >= 2 and is_pow2($VX_CFG_NOC_FENCES
 # FLAT: one crossbar for all SMs of the GPC.
 VX_CFG_SM2SM_TOPOLOGY = "PLANES"
 # Links up and as many down, of a TPC to its CPC and of a CPC to its GPC. The H100 has 4 per CPC of 6 SMs.
-# The planes take a power of two of uplinks per CPC: the largest one its SMs can fill (a product, as #if has no clog2).
+# The planes get two uplinks per SM of the CPC: a hash picks the uplink, and with one per SM its collisions would leave
+# an SM three quarters of its port.
 VX_CFG_SM2SM_LINKS_PER_TPC = "expr: $VX_CFG_SOCKET_SIZE"
-VX_CFG_SM2SM_LINKS_PER_CPC = "expr: (1 + ($VX_CFG_SMS_PER_CPC >= 2)) * (1 + ($VX_CFG_SMS_PER_CPC >= 4)) * (1 + ($VX_CFG_SMS_PER_CPC >= 8)) * (1 + ($VX_CFG_SMS_PER_CPC >= 16)) * (1 + ($VX_CFG_SMS_PER_CPC >= 32)) if $VX_CFG_SM2SM_TOPOLOGY_PLANES else $VX_CFG_SMS_PER_CPC"
+VX_CFG_SM2SM_LINKS_PER_CPC = "expr: 2 * $VX_CFG_SMS_PER_CPC if $VX_CFG_SM2SM_TOPOLOGY_PLANES else $VX_CFG_SMS_PER_CPC"
 # Data bytes per flit, one flit per clock and direction: 32, 64 or 128. It has nothing to do with the links to the L2.
 VX_CFG_SM2SM_FLIT_BYTES = 32
 # The same of the links above a TPC and above a CPC. The modules' ports have a type for each; a slot that joins two widths does not exist yet.

@@ -1888,7 +1888,7 @@ tests:
     shape: {cores: 2, l2cache: true}
     args: "-m hold"
   # The other settings of the network between the SMs, on four SMs in two CPCs:
-  # every link 64 bytes wide, twice the uplinks per CPC, and one flat crossbar.
+  # every link 64 bytes wide, half the uplinks per CPC, and one flat crossbar.
   - id: sm2sm-w64-stress
     app: dlmem_stress
     drivers: [simx, rtlsim]
@@ -1903,19 +1903,19 @@ tests:
     touches: *dlmem_dxa_touches
     shape: {l2cache: true}
     args: "-M 0xF -s 4 -g 2 -d 5"
-  - id: sm2sm-links4-stress
+  - id: sm2sm-links2-stress
     app: dlmem_stress
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_LINKS_PER_CPC=4"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_LINKS_PER_CPC=2"
     touches: *dlmem_dxa_touches
     shape: {l2cache: true}
     args: "-k 4 -n 2 -i 6 -s 16 -d -r 5"
-  - id: sm2sm-links4-mcast
+  - id: sm2sm-links2-mcast
     app: dxa_copy_mcast
     drivers: [simx, rtlsim]
     tier: nightly
-    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_LINKS_PER_CPC=4"
+    configs+: "-DVX_CFG_EXT_A_ENABLE -DVX_CFG_EXT_DXA_ENABLE -DVX_CFG_CPCS_PER_GPC=2 -DVX_CFG_SMS_PER_TPC=2 -DVX_CFG_SM2SM_LINKS_PER_CPC=2"
     touches: *dlmem_dxa_touches
     shape: {l2cache: true}
     args: "-M 0xF -s 4 -g 2 -d 5"

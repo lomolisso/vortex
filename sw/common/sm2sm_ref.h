@@ -39,8 +39,8 @@ enum Topology { FLAT = 0, PLANES = 1 };
 struct NetCfg {
   uint32_t topology = PLANES;
   uint32_t cpcs = 4, tpcs = 2, sms = 2;             // CPCs, TPCs per CPC, SMs per TPC
-  uint32_t uplinks = 4;                             // per CPC
-  uint32_t planes  = 2;
+  uint32_t uplinks = 8;                             // per CPC
+  uint32_t planes  = 4;
   std::array<uint32_t, 3> depth{{16, 16, 16}};      // flits per input and class: CPC, plane, egress block
   std::array<uint32_t, 3> reads{{1, 1, 1}};         // of an input's store per cycle and class
   uint32_t wait = 4;                                // flits per class in front of an output's link

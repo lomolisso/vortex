@@ -1316,7 +1316,7 @@ run-noc-xbar:
 	$(MAKE) -C noc_xbar_chk clean
 
 # The network between the SMs of a GPC, RTL and SimX against sm2sm_ref.h: both
-# topologies, twice the uplinks, the other path hash, longer links, and the
+# topologies, half the uplinks, the other path hash, longer links, and the
 # smallest GPCs.
 define sm2sm_case
 	$(MAKE) -C sm2sm clean
@@ -1328,7 +1328,7 @@ SM2SM_GPC := -DVX_CFG_CPCS_PER_GPC=4 -DVX_CFG_TPCS_PER_CPC=2 -DVX_CFG_SMS_PER_TP
 SM2SM_1X1 := -DVX_CFG_TPCS_PER_CPC=1 -DVX_CFG_SMS_PER_TPC=1
 run-sm2sm:
 	$(call sm2sm_case,$(SM2SM_GPC))
-	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_LINKS_PER_CPC=8)
+	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_LINKS_PER_CPC=4)
 	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_TOPOLOGY=FLAT)
 	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_HASH_SM2SM_PATH=0)
 	$(call sm2sm_case,$(SM2SM_GPC) -DVX_CFG_SM2SM_STAGES_CPC=3 -DVX_CFG_SM2SM_DEPTH=32)
